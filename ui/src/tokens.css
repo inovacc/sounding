@@ -1,0 +1,100 @@
+/* Design tokens resolved from the company design file IG1gDRsAOOHHhyanW2ObUj
+   (Semantic collection, Light and Dark modes) on 2026-10-26. Names mirror the
+   Figma variable names with "/" replaced by "-". The accent is the App
+   collection's provisional mode until Sounding has its own. */
+
+:root {
+  --surface-bg: #ffffff;
+  --surface-panel: #ffffff;
+  --surface-panel-hi: #f7f7f5;
+  --surface-card: #ffffff;
+  --border-border: #dcdbd9;
+  --content-text: #3a383d;
+  --content-muted: #646163;
+  --status-ok: #306440;
+  --status-err: #a32c12;
+  --status-warn: #894b16;
+  --status-info: #2f5ca0;
+  --status-neutral: #4d4b4e;
+  --tint-ok-bg: #c3e6cd;
+  --tint-err-bg: #fdd4cd;
+  --tint-info-bg: #cbe2f9;
+  --nav-selected-bg: #dcdbd9;
+  --nav-selected-fg: #18171d;
+  --action-hover: #0505060f;
+  --accent: #0c6aed;
+  --on-accent: #ffffff;
+  --btn-bg: #ffffff;
+  --btn-bg-hover: #ecebea;
+  --btn-border: #c1bfbe;
+  --btn-fg: #3a383d;
+  --btn-disabled-fg: #747273;
+  --control-placeholder: #747273;
+  --focus-ring: #0c6aed;
+  --danger-hover-bg: #fcf1ef;
+  --danger-hover-fg: #a32c12;
+
+  --app-accent: #007b9b;
+  --app-on-accent: #ffffff;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-2-5: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --radius-sm: 4px;
+  --radius-full: 9999px;
+  --control-sm: 24px;
+  --control-md: 32px;
+
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-bg: #18171d;
+    --surface-panel: #18171d;
+    --surface-panel-hi: #28272d;
+    --surface-card: #3a383d;
+    --border-border: #4d4b4e;
+    --content-text: #ecebea;
+    --content-muted: #c1bfbe;
+    --status-ok: #91d4a8;
+    --status-err: #fcb5aa;
+    --status-warn: #e9be74;
+    --status-info: #9dc7f1;
+    --status-neutral: #c1bfbe;
+    --tint-ok-bg: #225131;
+    --tint-err-bg: #812713;
+    --tint-info-bg: #284779;
+    --nav-selected-bg: #28272d;
+    --nav-selected-fg: #ffffff;
+    --action-hover: #ffffff29;
+    --accent: #3484f4;
+    --on-accent: #18171d;
+    --btn-bg: #89888d66;
+    --btn-bg-hover: #89888da3;
+    --btn-border: #00000000;
+    --btn-fg: #ecebea;
+    --btn-disabled-fg: #8a8888;
+    --control-placeholder: #8a8888;
+    --focus-ring: #3484f4;
+    --danger-hover-bg: #ec5941a3;
+    --danger-hover-fg: #fcf1ef;
+    color-scheme: dark;
+  }
+}
+
+/* Text styles (Figma UI/* and Code/*). */
+.t-title { font: 600 15px/20px var(--font-ui); }
+.t-body { font: 400 13.5px/20px var(--font-ui); }
+.t-body-sm { font: 400 12px/16px var(--font-ui); }
+.t-label { font: 600 11px/16px var(--font-ui); }
+.t-button { font: 600 13px/20px var(--font-ui); }
+.t-button-sm { font: 600 12px/16px var(--font-ui); }
+/* Ligatures off: source must show the characters it contains ("<!--", "!=", "->"). */
+.t-code { font: 400 13px/20px var(--font-mono); font-variant-ligatures: none; }
+.t-code-badge { font: 700 10.5px/14px var(--font-mono); font-variant-ligatures: none; }

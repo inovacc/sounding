@@ -1,0 +1,478 @@
+//! External agents over MCP, Sounding's side (Lumi spec `14` §4.8, R-14.70: an agent's MCP
+//! commands go to the host's Lumi, which carries them out inside the host, in sight). The MCP
+//! bridge (`sounding mcp`, [`crate::bridge`]) connects to this instance's local endpoint, the named
+//! pipe `\\.\pipe\lumi-<instance>` listed in the per-user registry
+//! `%LOCALAPPDATA%\Lumi\instances\<instance>.json`; the messages are the spec's JSON-RPC lines.
+//!
+//! An agent pairs once by the eight-digit code Lumi's panel shows ([`crate::pairing`]); its token
+//! then opens every connection (`lumi.link.open`).
+//!
+//! As built (distances from the spec, recorded in `docs/lumi/`): the link is plaintext, with no
+//! Noise session; pairing is by the deprecated eight-digit code and bearer token, not the six-digit
+//! code over X25519, and no host credential confirms it (Sounding has none); every catalogued tool
+//! reads, and a pairing covers them all (no scope grants); calls are not written to an audit store.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::pairing::{Book, Claim, PAIRINGS_FILE, Peer, shown, token_hash};
+use crate::tools;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+/// The window's event for every step of an agent's session.
+pub(crate) const EVENT: &str = "lumi-agent";
+/// The product name this host answers a pairing with.
+const HOST_NAME: &str = "sounding";
+/// Longest line accepted from a bridge (the spec's agent request limit).
+const MAX_REQUEST: usize = 64 * 1024;
+/// Largest result returned (the spec's result limit).
+const MAX_RESULT: usize = 200_000;
+/// Calls per minute per session.
+const CALLS_PER_MINUTE: usize = 30;
+
+/// The pairings and paired agents, opened by [`start`].
+static BOOK: Mutex<Option<Book>> = Mutex::new(None);
+/// Minutes east of UTC of the person's clock, as the window last said.
+pub(crate) static UTC_OFFSET: AtomicI64 = AtomicI64::new(0);
+
+/// A ULID: 48 bits of milliseconds and 80 random bits, Crockford base 32.
+pub(crate) fn ulid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    const A: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+        & ((1 << 48) - 1);
+    let mut r: u128 = 0;
+    for _ in 0..2 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(ms);
+        r = (r << 64) | u128::from(h.finish());
+    }
+    let v = (ms << 80) | (r & ((1 << 80) - 1));
+    (0..26)
+        .rev()
+        .map(|i| char::from(A[usize::try_from((v >> (i * 5)) & 31).unwrap_or(0)]))
+        .collect()
+}
+
+/// The registry folder of running Lumi instances for this OS user.
+pub(crate) fn registry_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Lumi").join("instances"))
+}
+
+/// This installation's instance id, created once beside the index.
+fn instance_id(index_dir: &std::path::Path) -> String {
+    let file = index_dir.join("lumi-instance");
+    if let Ok(s) = std::fs::read_to_string(&file) {
+        let s = s.trim();
+        if s.len() == 26 && s.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return s.to_owned();
+        }
+    }
+    let id = ulid();
+    let _ = std::fs::write(&file, &id);
+    id
+}
+
+/// Starts listening for bridges and writes this instance's registry entry; returns the entry's
+/// path, to delete at exit.
+pub(crate) fn start(app: &AppHandle, index_dir: &std::path::Path) -> Option<PathBuf> {
+    *book() = Some(Book::open(index_dir.join(PAIRINGS_FILE)));
+    let instance = instance_id(index_dir);
+    let pipe = format!(r"\\.\pipe\lumi-{instance}");
+    let entry = registry_dir().map(|d| d.join(format!("{instance}.json")));
+    let app = app.clone();
+    let written = entry.clone();
+    // The pipe needs the async runtime's reactor, so it is created inside the task; the registry
+    // entry is written once it listens.
+    tauri::async_runtime::spawn(async move { serve(app, pipe, instance, written).await });
+    entry
+}
+
+fn register(path: &std::path::Path, instance: &str, pipe: &str) {
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let body = json!({ "instance": instance, "name": HOST_NAME, "pipe": pipe, "pid": std::process::id(), "started_at": started_at });
+    let ok = path
+        .parent()
+        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(path, body.to_string()).is_ok();
+    if !ok {
+        eprintln!(
+            "lumi agents: cannot write the registry entry {}",
+            path.display()
+        );
+    }
+}
+
+async fn serve(app: AppHandle, pipe: String, instance: String, entry: Option<PathBuf>) {
+    let mut server = match ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&pipe)
+    {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("lumi agents: cannot listen on {pipe}: {e}");
+            return;
+        }
+    };
+    if let Some(path) = &entry {
+        register(path, &instance, &pipe);
+    }
+    loop {
+        if server.connect().await.is_err() {
+            continue;
+        }
+        let conn = server;
+        server = match ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&pipe)
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("lumi agents: cannot reopen {pipe}: {e}");
+                return;
+            }
+        };
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { session(app, conn).await });
+    }
+}
+
+fn book() -> MutexGuard<'static, Option<Book>> {
+    BOOK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The person refuses pairing `pairing` in the window.
+pub(crate) fn refuse(app: &AppHandle, pairing: &str) -> bool {
+    let Some(name) = book().as_mut().and_then(|b| b.deny(pairing)) else {
+        return false;
+    };
+    step(app, "", &name, "refused", json!({ "pairing": pairing }));
+    true
+}
+
+/// The paired agents, oldest first.
+pub(crate) fn peers() -> Vec<Peer> {
+    book().as_ref().map(Book::peers).unwrap_or_default()
+}
+
+/// The person forgets a paired agent: its token is refused from now on, live sessions included.
+pub(crate) fn forget(token_sha256: &str) -> bool {
+    book().as_mut().is_some_and(|b| b.forget(token_sha256))
+}
+
+fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extra: Value) {
+    let mut v = json!({ "session": session, "agent": agent, "kind": kind });
+    if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    let _ = app.emit(EVENT, v);
+}
+
+fn error(id: &Value, code: i64, message: &str, data: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message, "data": data } })
+}
+
+/// A member named like a credential at any depth (R-14.20).
+fn carries_credential(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| {
+            matches!(
+                k.to_ascii_lowercase().as_str(),
+                "pin" | "credential" | "automationtoken"
+            ) || carries_credential(v)
+        }),
+        Value::Array(a) => a.iter().any(carries_credential),
+        _ => false,
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    let n = name.trim();
+    let folded = n.to_lowercase();
+    (1..=64).contains(&n.chars().count())
+        && !n.chars().any(char::is_control)
+        && folded != HOST_NAME
+        && !matches!(folded.as_str(), "you" | "tú" | "tu" | "yo")
+}
+
+async fn session(app: AppHandle, conn: NamedPipeServer) {
+    let id = ulid();
+    let (r, mut w) = tokio::io::split(conn);
+    let mut lines = BufReader::new(r).lines();
+    let mut agent: Option<Paired> = None;
+    let mut calls: Vec<std::time::Instant> = Vec::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let reply = if line.len() > MAX_REQUEST {
+            error(&Value::Null, -32602, "request too large", Value::Null)
+        } else {
+            match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => handle(&app, &id, &mut agent, &mut calls, &msg).await,
+                Err(_) => error(&Value::Null, -32700, "parse error", Value::Null),
+            }
+        };
+        let mut out = reply.to_string();
+        out.push('\n');
+        if w.write_all(out.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+    let voided = book().as_mut().map(|b| b.close(&id)).unwrap_or_default();
+    for (pairing, name) in voided {
+        step(&app, &id, &name, "expired", json!({ "pairing": pairing }));
+    }
+    if let Some(p) = agent {
+        step(&app, &id, &p.name, "closed", json!({}));
+    }
+}
+
+/// The agent a session speaks for, once paired or reconnected.
+struct Paired {
+    name: String,
+    token_sha256: String,
+}
+
+fn bring_forward(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+async fn handle(
+    app: &AppHandle,
+    session_id: &str,
+    agent: &mut Option<Paired>,
+    calls: &mut Vec<std::time::Instant>,
+    msg: &Value,
+) -> Value {
+    let id = &msg["id"];
+    let params = &msg["params"];
+    if carries_credential(params) {
+        return error(id, -31013, "gate.remote_refused", Value::Null);
+    }
+    match msg["method"].as_str() {
+        Some("lumi.pair.request") => {
+            let name = params["name"].as_str().unwrap_or("").trim().to_owned();
+            if !valid_name(&name) {
+                return error(id, -31002, "peer.refused", Value::Null);
+            }
+            if !params["protocols"]
+                .as_array()
+                .is_some_and(|p| p.iter().any(|v| v.as_i64() == Some(1)))
+            {
+                return error(id, -31012, "peer.protocol_mismatch", Value::Null);
+            }
+            let begun = book().as_mut().map_or(Err("no book"), |b| {
+                b.begin(session_id, &name, Instant::now())
+            });
+            match begun {
+                Ok((pairing, code)) => {
+                    bring_forward(app);
+                    step(
+                        app,
+                        session_id,
+                        &name,
+                        "pair",
+                        json!({ "pairing": pairing, "code": shown(&code), "seconds": crate::pairing::CODE_LIFETIME.as_secs() }),
+                    );
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "pairing": pairing, "name": HOST_NAME, "protocol": 1 } })
+                }
+                Err(_) => error(
+                    id,
+                    -31008,
+                    "peer.rate_limited",
+                    json!({ "retry_after_s": 60 }),
+                ),
+            }
+        }
+        Some("lumi.pair.claim") => {
+            let pairing = params["pairing"].as_str().unwrap_or("");
+            let mut guard = book();
+            let Some(b) = guard.as_mut() else {
+                return error(id, -31004, "peer.pairing_expired", Value::Null);
+            };
+            let name = b.asking(pairing);
+            let claimed = b.claim(pairing, params["code"].as_str(), Instant::now());
+            drop(guard);
+            let name = name.unwrap_or_default();
+            match claimed {
+                Claim::Paired(token) => {
+                    step(
+                        app,
+                        session_id,
+                        &name,
+                        "paired",
+                        json!({ "pairing": pairing }),
+                    );
+                    *agent = Some(Paired {
+                        name,
+                        token_sha256: token_hash(&token),
+                    });
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "token": token, "name": HOST_NAME, "protocol": 1 } })
+                }
+                Claim::NeedsCode => error(
+                    id,
+                    -31003,
+                    "peer.code_mismatch",
+                    json!({ "needs_code": true }),
+                ),
+                Claim::Wrong(left) => {
+                    step(
+                        app,
+                        session_id,
+                        &name,
+                        "wrong_code",
+                        json!({ "pairing": pairing, "tries_left": left }),
+                    );
+                    error(
+                        id,
+                        -31003,
+                        "peer.code_mismatch",
+                        json!({ "tries_left": left }),
+                    )
+                }
+                Claim::Gone(why) => {
+                    if !name.is_empty() {
+                        step(
+                            app,
+                            session_id,
+                            &name,
+                            "expired",
+                            json!({ "pairing": pairing }),
+                        );
+                    }
+                    error(id, -31004, "peer.pairing_expired", json!({ "why": why }))
+                }
+            }
+        }
+        Some("lumi.link.open") => {
+            let token = params["token"].as_str().unwrap_or("");
+            let found = book()
+                .as_mut()
+                .and_then(|b| b.agent_of(token, Instant::now()));
+            let Some(name) = found else {
+                return error(id, -31001, "peer.unknown", Value::Null);
+            };
+            step(app, session_id, &name, "resumed", json!({}));
+            *agent = Some(Paired {
+                name,
+                token_sha256: token_hash(token),
+            });
+            json!({ "jsonrpc": "2.0", "id": id, "result": { "paired": true, "name": HOST_NAME, "protocol": 1 } })
+        }
+        Some("lumi.call") => {
+            let still = agent
+                .as_ref()
+                .is_some_and(|p| book().as_ref().is_some_and(|b| b.holds(&p.token_sha256)));
+            let Some(name) = agent.as_ref().filter(|_| still).map(|p| p.name.clone()) else {
+                *agent = None;
+                return error(id, -31001, "peer.unknown", Value::Null);
+            };
+            let now = std::time::Instant::now();
+            calls.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            if calls.len() >= CALLS_PER_MINUTE {
+                return error(
+                    id,
+                    -31008,
+                    "peer.rate_limited",
+                    json!({ "retry_after_s": 60 }),
+                );
+            }
+            calls.push(now);
+            let tool = params["tool"].as_str().unwrap_or("").to_owned();
+            let args = params["args"].clone();
+            let call = ulid();
+            let follow = match (tools::tab_of(&tool, &args), tools::resolve(app, &args)) {
+                (Some(tab), Ok(r)) => json!({ "repo_id": r.id, "tab": tab }),
+                _ => Value::Null,
+            };
+            step(
+                app,
+                session_id,
+                &name,
+                "call",
+                json!({
+                    "call": call, "tool": tool, "label": tools::label(&tool), "args": args, "follow": follow,
+                }),
+            );
+            let offset = UTC_OFFSET.load(Ordering::Relaxed);
+            match tools::run(app, &tool, &args, offset).await {
+                Ok(json) => {
+                    let text = json.to_string();
+                    let truncated = text.len() > MAX_RESULT;
+                    let (json, bytes) = if truncated {
+                        (
+                            json!({ "truncated": true, "note": "El resultado superó 200 000 bytes y no se envió." }),
+                            text.len(),
+                        )
+                    } else {
+                        (json, text.len())
+                    };
+                    step(
+                        app,
+                        session_id,
+                        &name,
+                        "result",
+                        json!({ "call": call, "tool": tool, "bytes": bytes, "truncated": truncated, "answer": json["answer"] }),
+                    );
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true, "json": json, "kinds": [tool], "bytes": bytes, "truncated": truncated } })
+                }
+                Err(e) => {
+                    step(
+                        app,
+                        session_id,
+                        &name,
+                        "error",
+                        json!({ "call": call, "tool": tool, "message": e }),
+                    );
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": false, "error": e, "kinds": [tool], "bytes": 0, "truncated": false } })
+                }
+            }
+        }
+        _ => error(id, -32601, "method not found", Value::Null),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ulids_are_26_crockford_characters_and_differ() {
+        let a = ulid();
+        let b = ulid();
+        assert_eq!(a.len(), 26);
+        assert!(
+            a.chars()
+                .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c))
+        );
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_credential_member_is_found_at_any_depth() {
+        assert!(carries_credential(
+            &json!({ "args": { "x": [{ "PIN": "1" }] } })
+        ));
+        assert!(!carries_credential(&json!({ "args": { "pinned": true } })));
+    }
+
+    #[test]
+    fn a_name_equal_to_the_host_or_you_is_refused() {
+        assert!(valid_name("claude-code"));
+        assert!(!valid_name("Sounding"));
+        assert!(!valid_name("You"));
+        assert!(!valid_name(""));
+    }
+}

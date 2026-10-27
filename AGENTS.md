@@ -1,0 +1,49 @@
+# Sounding: agent instructions
+<!-- rev:002 (RFC 3339) 2026-10-27T00:52:58Z -->
+
+Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
+with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
+
+## Layout
+
+A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the one `allow` is the console attach in `crates/app/src/console.rs`:
+
+- `crates/domain`: pure types (commits, diffs, insights);
+- `crates/git`: the read-only git reader (libgit2);
+- `crates/index`: the SQLite index;
+- `crates/cli`: the command line (`scan`, `repos`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`;
+- `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
+- `ui/`: the React front end.
+
+## Commands
+
+| Purpose | Command |
+|---|---|
+| Format, lint, test | `cargo fmt --all --check` · `cargo clippy --workspace --all-targets --offline -- -D warnings` · `cargo test --workspace --offline` |
+| Type-check the UI | `npx --prefix ui tsc -b ui` |
+| Run in development | `cargo tauri dev` in `crates/app` |
+| Build the installer | `cargo tauri build --bundles nsis` (output `target\release\bundle\nsis\`) |
+
+## Boundaries
+
+- **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
+  analyses; tests run on throwaway copies.
+- **Lumi's rules come from the Lumi specification** at `B:\rust\lumi`, never from this code. A difference is a
+  distance recorded here, in [`docs/lumi/conformance/`](docs/lumi/conformance/), and never written into that tree.
+- **Secrets stay in the Windows Credential Manager** (the platform key: service `sounding`, user `ai.inovacc.dev`;
+  agent tokens: service `sounding agente`; the earlier `d-coder` and `d-coder agente` are read until 2026-11-26). Never print, log or commit one.
+- What leaves the machine goes to `ai.inovacc.dev` only, and only what README states.
+- Every crate keeps `publish = false`. Windows comes first; other platforms are deferred.
+- The visual design comes from the company Figma file `IG1gDRsAOOHHhyanW2ObUj`; the app is Sounding, never shown as
+  Inova Cloud.
+
+## Where it lives and how it ships
+
+Sounding is a product of the private monorepo (`apps/sounding`), its own cargo workspace. Only installers go public, to
+`inovacc/sounding`, through `.github/workflows/sounding-release.yml` on a `sounding/vX.Y.Z` tag: [`docs/RELEASING.md`](docs/RELEASING.md).
+
+## Records
+
+Defects to fix: [`docs/BUGS.md`](docs/BUGS.md). Future work: [`docs/BACKLOG.md`](docs/BACKLOG.md). Limitations
+accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). Living Markdown carries a `rev` tag under its H1, bumped on
+every edit.

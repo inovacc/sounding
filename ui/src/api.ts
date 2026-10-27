@@ -1,0 +1,223 @@
+// Typed wrappers over the Tauri commands in crates/app/src/main.rs. The shapes
+// mirror the serde output of the Rust types field for field.
+import { invoke } from "@tauri-apps/api/core";
+
+export interface RepositoryRow {
+  id: number;
+  root: string;
+  head: string | null;
+  head_ref: string | null;
+  commits: number;
+  files: number;
+  commits_truncated: boolean;
+  scanned_at: number;
+}
+
+export interface CommitInfo {
+  id: string;
+  parents: string[];
+  author_name: string;
+  author_email: string;
+  author_time: number;
+  committer_time: number;
+  summary: string;
+}
+
+export type DiffLineKind = "context" | "added" | "removed";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  old_no: number | null;
+  new_no: number | null;
+  text: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  lines: DiffLine[];
+}
+
+export type FileChangeKind = "added" | "deleted" | "modified" | "renamed" | "copied" | "typechange" | "other";
+
+export interface FileDiff {
+  path: string;
+  old_path: string | null;
+  change: FileChangeKind;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  truncated: boolean;
+  hunks: DiffHunk[];
+}
+
+export interface WorktreeDiff {
+  head: string | null;
+  files: FileDiff[];
+  files_truncated: boolean;
+}
+
+export interface Count {
+  label: string;
+  count: number;
+}
+
+export interface Insights {
+  metrics: {
+    commits: number;
+    authors: number;
+    first_commit: number | null;
+    last_commit: number | null;
+    top_authors: Count[];
+    by_month: Count[];
+    files: number;
+    total_bytes: number;
+    by_extension: { extension: string; files: number; bytes: number }[];
+  };
+  findings: Finding[];
+  per_kind: number;
+}
+
+export type FindingKind = "sensitive_name" | "large_file" | "binary" | "generated_folder";
+
+export interface Finding {
+  kind: FindingKind;
+  path: string;
+  size: number;
+}
+
+export interface Effort {
+  score: number;
+  tshirt: string;
+  size: string;
+  methodology: string;
+  dimensions: { dimension: string; score: number; weight: number; contribution: number; at: string | null }[];
+  functions: number;
+  code_lines: number;
+  public_items: number;
+  hotspot_count: number;
+  hotspot_code_share: number | null;
+  top_decile_decision_share: number | null;
+  mccabe: { median: number; p75: number; p90: number; p95: number; p99: number; max: number };
+  confidence: { value: number; analyzed: number; source_files: number; limitations: string[] };
+  languages: { language: string; files: number }[];
+  revision: { commit: string; branch: string | null; dirty: boolean };
+  hotspots: { function: string; score: number; tshirt: string; size: string; mccabe: number; cognitive: number; code_lines: number }[];
+}
+
+export interface KnowledgeDoc {
+  doc: string;
+  markdown: string;
+  head: string | null;
+  model: string;
+  generated_at: number;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  title: string;
+  doc: KnowledgeDoc | null;
+}
+
+export interface ChangeEstimate {
+  size: string;
+  tshirt: string;
+  score: number;
+  model: string;
+  factors: { name: string; input: string; score: number; weight: number; contribution: number }[];
+  affected: { targets: number; direct_importers: number; reachable_files: number; related_tests: number; packages: number };
+  effort: { status: string; reason?: string; [k: string]: unknown };
+  targets: { id: string; code_lines: number; score: number; size: string }[];
+  commits_matched: number;
+  candidates: number;
+}
+
+export interface LumiTurn {
+  role: "user" | "assistant";
+  content: string;
+  /** The panel's note that an image rode with this question; the image itself is not kept. */
+  attached?: boolean;
+}
+
+/** One image riding with the next question (base64); never stored. */
+export interface LumiImage {
+  mime_type: "image/png" | "image/jpeg";
+  data: string;
+}
+
+export interface LumiAnswer {
+  text: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cut_short: boolean;
+}
+
+export interface CommitDiff {
+  commit: string;
+  parent: string | null;
+  parent_count: number;
+  files: FileDiff[];
+  files_truncated: boolean;
+}
+
+export interface FileEntry {
+  path: string;
+  size: number;
+  blob_id: string;
+}
+
+export interface CommitHit {
+  repo_id: number;
+  oid: string;
+  summary: string;
+  author_name: string;
+  author_time: number;
+}
+
+export interface FileHit {
+  repo_id: number;
+  path: string;
+  size: number;
+}
+
+export interface SearchResult {
+  commits: CommitHit[];
+  files: FileHit[];
+}
+
+export interface ScanReport {
+  found: number;
+  saved: number;
+  failed: { root: string; error: string }[];
+}
+
+export const api = {
+  indexLocation: () => invoke<string>("index_location"),
+  repositories: () => invoke<RepositoryRow[]>("list_repositories"),
+  commits: (repoId: number, offset: number, limit: number) =>
+    invoke<CommitInfo[]>("list_commits", { repoId, offset, limit }),
+  commitDiff: (repoId: number, commit: string) => invoke<CommitDiff>("commit_diff", { repoId, commit }),
+  files: (repoId: number) => invoke<FileEntry[]>("list_files", { repoId }),
+  worktree: (repoId: number) => invoke<WorktreeDiff>("worktree_diff", { repoId }),
+  lumiStatus: () => invoke<boolean>("lumi_status"),
+  effort: (repoId: number) => invoke<Effort>("repository_effort", { repoId }),
+  estimateChange: (repoId: number, change: string, flags: { externalIntegration: boolean; schemaChange: boolean; migration: boolean }) =>
+    invoke<ChangeEstimate>("estimate_change", { repoId, change, ...flags }),
+  knowledge: (repoId: number) => invoke<KnowledgeEntry[]>("knowledge_list", { repoId }),
+  knowledgeGenerate: (repoId: number, doc: string) =>
+    invoke<KnowledgeDoc>("knowledge_generate", { repoId, doc, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
+  insights: (repoId: number) => invoke<Insights>("repository_insights", { repoId, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
+  lumiAsk: (repoId: number | null, turns: LumiTurn[], image: LumiImage | null = null) =>
+    invoke<LumiAnswer>("lumi_ask", { repoId, turns, utcOffsetMinutes: -new Date().getTimezoneOffset(), image }),
+  lumiCaptureScreen: () => invoke<LumiImage>("lumi_capture_screen"),
+  lumiReadImage: (path: string) => invoke<LumiImage>("lumi_read_image", { path }),
+  lumiTranscribe: (mimeType: string, data: string) => invoke<string>("lumi_transcribe", { audio: { mime_type: mimeType, data } }),
+  search: (query: string) => invoke<SearchResult>("search", { query }),
+  scanFolder: (path: string) => invoke<ScanReport>("scan_folder", { path }),
+  rescan: (repoIds: number[]) => invoke<ScanReport>("rescan_repositories", { repoIds }),
+  removeRepository: (repoId: number) => invoke<boolean>("remove_repository", { repoId }),
+};
+
+/** Tauri rejects with the command's error string; anything else is unexpected. */
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}
