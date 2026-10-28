@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=d-coder
+Comment=d-coder
+Exec=d-coder
+Icon=d-coder
+Categories=Utility;
+Terminal=false

@@ -2,5 +2,11 @@
 /.scripts
 /ui/node_modules
 /ui/dist
+/ui/out/selfcheck
 *.tsbuildinfo
 /crates/app/gen
+/ui/vendor/graphify
+/ui/vendor/codegraph
+/ui/vendor/understand-anything/homepage
+/docs/.project
+/ui/vendor/understand-anything/docs/benchmarks

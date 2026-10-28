@@ -10,10 +10,17 @@ mod bridge;
 mod capture;
 mod console;
 mod effort;
+mod github;
 mod kb;
+mod knowledge;
 mod lumi;
 mod pairing;
+mod selfcheck;
+mod sessions;
+mod splash;
 mod tools;
+
+use splash::{main_ready, splash_installing, splash_ready};
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -22,10 +29,10 @@ use std::sync::Mutex;
 use domain::{CommitDiff, CommitInfo, FileEntry, WorktreeDiff};
 use index::{CommitHit, FileHit, Index, RepositoryRow};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 struct AppState {
-    index: Mutex<Index>,
+    pub(crate) index: Mutex<Index>,
     index_path: String,
 }
 
@@ -52,6 +59,79 @@ fn with_index<T>(
     f(&idx).map_err(|e| report(&e))
 }
 
+fn requested_bug_id(turns: &[lumi::Turn]) -> Option<String> {
+    let prompt = turns
+        .last()
+        .filter(|turn| turn.role == "user")?
+        .content
+        .to_ascii_uppercase();
+    let start = prompt.find("BUG-")? + 4;
+    let digits: String = prompt[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(6)
+        .collect();
+    (digits.len() >= 3).then(|| format!("BUG-{digits}"))
+}
+
+/// Reads one matching issue entry from the selected repository's indexed HEAD.
+/// The document body stays on this machine and is returned directly to the Lumi panel.
+async fn local_bug_answer(
+    state: &AppState,
+    repo_id: i64,
+    bug_id: String,
+) -> Result<Option<lumi::Answer>, String> {
+    let (root, files) = with_index(state, |idx| {
+        Ok((idx.repository_root(repo_id)?, idx.files(repo_id)?))
+    })?;
+    let heading_id = bug_id.clone();
+    let found = tauri::async_runtime::spawn_blocking(
+        move || -> Result<Option<(String, String, bool)>, String> {
+            let doc = files
+                .iter()
+                .find(|file| file.path == "docs/BUGS.md")
+                .or_else(|| files.iter().find(|file| file.path == "BUGS.md"));
+            let Some(doc) = doc else {
+                return Ok(None);
+            };
+            let Some(markdown) = git::blob_text(Path::new(&root), &doc.blob_id, 512 * 1024)
+                .map_err(|e| report(&e))?
+            else {
+                return Ok(None);
+            };
+            let lines: Vec<&str> = markdown.lines().collect();
+            let heading = format!("## {heading_id}");
+            let Some(start) = lines.iter().position(|line| line.starts_with(&heading)) else {
+                return Ok(None);
+            };
+            let end = lines
+                .iter()
+                .enumerate()
+                .skip(start + 1)
+                .find_map(|(index, line)| line.starts_with("## ").then_some(index))
+                .unwrap_or(lines.len());
+            let mut section = lines[start..end].join("\n");
+            let truncated = section.chars().count() > 6_000;
+            if truncated {
+                section = section.chars().take(6_000).collect();
+            }
+            Ok(Some((doc.path.clone(), section, truncated)))
+        },
+    )
+    .await
+    .map_err(|e| report(&e))??;
+
+    Ok(found.map(|(path, section, truncated)| lumi::Answer {
+        text: format!("{section}\n\nFuente: `{path}` en el HEAD indexado. Este detalle se leyó localmente; no se envió a la plataforma.{ending}", ending = if truncated { "\n\n(Entrada recortada por longitud.)" } else { "" }),
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        cut_short: truncated,
+        selected_repo_id: None,
+        organization_view: None,
+        activities: vec![format!("Lumi leyó {bug_id} desde el HEAD local")],
+    }))
+}
+
 #[tauri::command]
 fn index_location(state: State<'_, AppState>) -> String {
     state.index_path.clone()
@@ -60,6 +140,42 @@ fn index_location(state: State<'_, AppState>) -> String {
 #[tauri::command]
 fn list_repositories(state: State<'_, AppState>) -> Result<Vec<RepositoryRow>, String> {
     with_index(&state, Index::repositories)
+}
+
+#[derive(Serialize)]
+struct GitHubRemoteRow {
+    repo_id: i64,
+    owner: Option<String>,
+    name: Option<String>,
+}
+
+/// Reads GitHub owner/name from each indexed repository's local remotes; no network calls.
+#[tauri::command]
+async fn github_remote_repositories(
+    state: State<'_, AppState>,
+) -> Result<Vec<GitHubRemoteRow>, String> {
+    let repos = with_index(&state, |idx| {
+        Ok(idx
+            .repositories()?
+            .into_iter()
+            .map(|repo| (repo.id, repo.root))
+            .collect::<Vec<_>>())
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        repos
+            .into_iter()
+            .map(|(repo_id, root)| {
+                let remote = git::github_repository(Path::new(&root)).ok().flatten();
+                GitHubRemoteRow {
+                    repo_id,
+                    owner: remote.as_ref().map(|remote| remote.owner.clone()),
+                    name: remote.map(|remote| remote.name),
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| report(&e))
 }
 
 #[tauri::command]
@@ -345,6 +461,81 @@ async fn knowledge_generate(
     Ok(saved)
 }
 
+/// Parses committed source files with Tree-sitter and keeps the graph in the local index.
+#[tauri::command]
+async fn knowledge_graph(
+    app: AppHandle,
+    repo_id: i64,
+) -> Result<knowledge::KnowledgeGraph, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        knowledge::ensure_graph(app.state::<AppState>(), repo_id)
+    })
+    .await
+    .map_err(|e| report(&e))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KnowledgeSourceFile {
+    path: String,
+    language: String,
+    content: String,
+    size_bytes: usize,
+    line_count: usize,
+}
+
+/// Reads an indexed HEAD blob for the Understand Anything code viewer.
+/// The browser can request only paths already present in Sounding's local index.
+#[tauri::command]
+async fn knowledge_source_file(
+    state: State<'_, AppState>,
+    repo_id: i64,
+    path: String,
+) -> Result<KnowledgeSourceFile, String> {
+    let (root, file) = with_index(&state, |idx| {
+        let root = idx.repository_root(repo_id)?;
+        let file = idx
+            .files(repo_id)?
+            .into_iter()
+            .find(|file| file.path == path);
+        Ok((root, file))
+    })?;
+    let file = file.ok_or_else(|| format!("El archivo {path} no está en el índice local."))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let content = git::blob_text(Path::new(&root), &file.blob_id, 2 * 1024 * 1024)
+            .map_err(|e| report(&e))?
+            .ok_or_else(|| format!("El archivo {path} supera el límite o no es texto UTF-8."))?;
+        let language = Path::new(&file.path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map_or("text", |extension| match extension {
+                "rs" => "rust",
+                "js" | "mjs" | "cjs" => "javascript",
+                "jsx" => "jsx",
+                "ts" | "mts" | "cts" => "typescript",
+                "tsx" => "tsx",
+                "json" => "json",
+                "md" => "markdown",
+                "py" => "python",
+                "go" => "go",
+                "css" => "css",
+                "html" => "markup",
+                "yaml" | "yml" => "yaml",
+                _ => "text",
+            })
+            .to_owned();
+        Ok(KnowledgeSourceFile {
+            path: file.path,
+            language,
+            size_bytes: content.len(),
+            line_count: content.lines().count(),
+            content,
+        })
+    })
+    .await
+    .map_err(|e| report(&e))?
+}
+
 /// Esfuerzo: the relative size of a change described in words.
 #[tauri::command]
 async fn estimate_change(
@@ -425,21 +616,95 @@ fn agent_clock(utc_offset_minutes: i64) {
     );
 }
 
+/// The repository the window has open, for what an agent session asks without naming one.
+#[tauri::command]
+fn agent_focus(repo_id: Option<i64>) {
+    agents::FOCUS.store(repo_id.unwrap_or(-1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The coding-assistant sessions of this machine and user (Lumi spec 14 section 4.13).
+#[tauri::command]
+fn session_list() -> Vec<sessions::Session> {
+    sessions::list()
+}
+
+/// The sessions the person lets act through Lumi, and until when.
+#[tauri::command]
+fn session_grants() -> Vec<sessions::Grant> {
+    sessions::grants()
+}
+
+/// The person lets a session act through Lumi for one or eight hours; its held messages run now.
+#[tauri::command]
+fn session_grant(app: tauri::AppHandle, session: String, hours: u64) -> Result<u64, String> {
+    sessions::grant(&app, &session, hours)
+}
+
+/// The person withdraws a session's grant.
+#[tauri::command]
+fn session_revoke(session: String) -> bool {
+    sessions::revoke(&session)
+}
+
+/// The person drops a held message without acting on it.
+#[tauri::command]
+fn session_ignore(app: tauri::AppHandle, message: String) -> bool {
+    sessions::ignore(&app, &message)
+}
+
 /// Whether Lumi has a platform credential on this machine.
 #[tauri::command]
 fn lumi_status() -> bool {
     lumi::configured()
 }
 
+/// Saves Lumi's API key directly in the Windows Credential Manager.
+#[tauri::command]
+async fn lumi_save_key(api_key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || lumi::save_credential(&api_key))
+        .await
+        .map_err(|e| report(&e))?
+}
+
+/// Verify and store a platform credential without returning or exposing its value.
+#[tauri::command]
+async fn lumi_configure_key(key: String) -> lumi::SetupResult {
+    tauri::async_runtime::spawn_blocking(move || lumi::configure_platform_credential(key))
+        .await
+        .unwrap_or(lumi::SetupResult::Unreachable)
+}
+
 /// Lumi answers the conversation's last question over a summary of the chosen repository.
 #[tauri::command]
 async fn lumi_ask(
+    app: AppHandle,
     state: State<'_, AppState>,
     repo_id: Option<i64>,
+    current_view: String,
     turns: Vec<lumi::Turn>,
     utc_offset_minutes: i64,
     image: Option<lumi::Image>,
 ) -> Result<lumi::Answer, String> {
+    if let (Some(repo_id), Some(bug_id)) = (repo_id, requested_bug_id(&turns))
+        && let Some(answer) = local_bug_answer(&state, repo_id, bug_id).await?
+    {
+        return Ok(answer);
+    }
+    let repositories = with_index(&state, Index::repositories)?
+        .into_iter()
+        .map(|row| lumi::RepositoryChoice {
+            id: row.id,
+            name: Path::new(&row.root).file_name().map_or_else(
+                || row.root.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            root: row.root,
+            branch: row
+                .head_ref
+                .as_deref()
+                .map(|branch| branch.trim_start_matches("refs/heads/").to_owned()),
+        })
+        .collect::<Vec<_>>();
     let context = match repo_id {
         Some(id) => {
             let (row, recent) = with_index(&state, |idx| {
@@ -466,9 +731,24 @@ async fn lumi_ask(
         }
         None => "No hay repositorio seleccionado.".to_owned(),
     };
-    tauri::async_runtime::spawn_blocking(move || lumi::ask(&turns, &context, image.as_ref()))
-        .await
-        .map_err(|e| report(&e))?
+    let current_view = match current_view.as_str() {
+        "Historial" | "Cambios" | "Archivos" | "Conocimiento" | "Hallazgos" | "Métricas"
+        | "Esfuerzo" | "MCP" => current_view,
+        _ => "Inicio".to_owned(),
+    };
+    let context = format!("{context}\nPantalla activa de Sounding: {current_view}.");
+    tauri::async_runtime::spawn_blocking(move || {
+        lumi::ask(
+            &app,
+            &turns,
+            &context,
+            image.as_ref(),
+            &repositories,
+            repo_id,
+        )
+    })
+    .await
+    .map_err(|e| report(&e))?
 }
 
 fn main() {
@@ -502,10 +782,14 @@ fn main() {
     };
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(state)
+        .manage(splash::SplashGate::default())
         .invoke_handler(tauri::generate_handler![
             index_location,
             list_repositories,
+            github_remote_repositories,
             list_commits,
             commit_diff,
             worktree_diff,
@@ -515,6 +799,8 @@ fn main() {
             rescan_repositories,
             remove_repository,
             lumi_status,
+            lumi_save_key,
+            lumi_configure_key,
             lumi_capture_screen,
             lumi_read_image,
             lumi_transcribe,
@@ -523,12 +809,33 @@ fn main() {
             estimate_change,
             knowledge_list,
             knowledge_generate,
+            knowledge_graph,
+            knowledge_source_file,
             lumi_ask,
             agent_refuse,
             agent_peers,
             agent_forget,
-            agent_clock
+            agent_clock,
+            splash_ready,
+            main_ready,
+            splash_installing,
+            agent_focus,
+            session_list,
+            session_grants,
+            session_grant,
+            session_revoke,
+            session_ignore
         ])
+        .setup(|app| {
+            let main_config = app.config().app.windows.first().ok_or_else(|| {
+                std::io::Error::other("Sounding main window is missing from configuration")
+            })?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), main_config)?
+                .visible(false)
+                .build()?;
+            splash::start_safety_timer(app.handle().clone());
+            Ok(())
+        })
         .build(tauri::generate_context!());
     let app = match result {
         Ok(a) => a,
@@ -540,11 +847,15 @@ fn main() {
     let entry = path
         .parent()
         .and_then(|dir| agents::start(app.handle(), dir));
+    if let Some(dir) = path.parent() {
+        sessions::start(app.handle(), dir, &agents::instance_id(dir));
+    }
     app.run(move |_, event| {
-        if let tauri::RunEvent::Exit = event
-            && let Some(e) = &entry
-        {
-            let _ = std::fs::remove_file(e);
+        if let tauri::RunEvent::Exit = event {
+            sessions::stop();
+            if let Some(e) = &entry {
+                let _ = std::fs::remove_file(e);
+            }
         }
     });
 }

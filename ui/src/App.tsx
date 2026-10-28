@@ -1,9 +1,9 @@
 // The workbench screen of Figma frame "D-coder · Workbench · History"
 // (IG1gDRsAOOHHhyanW2ObUj, node 273:2), backed by the local index and git.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type ScanReport, type SearchResult } from "./api";
+import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult } from "./api";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { AgentIcon, CloseIcon, HistoryIcon } from "./icons";
+import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WindowControls } from "./WindowControls";
 import { DiffView } from "./DiffView";
@@ -12,7 +12,9 @@ import { FindingsView, MetricsView } from "./Insights";
 import { EffortView } from "./EffortView";
 import { TabGuard } from "./TabGuard";
 import { KnowledgeView } from "./KnowledgeView";
-import { AgentSession, type AgentStep, type PairedAgent } from "./AgentSession";
+import { AgentSession, type AgentStep, type PairedAgent, type SessionGrant } from "./AgentSession";
+import { AgentMark, activeAgent } from "./agentMarks";
+import { UpdateCenter } from "./UpdateCenter";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -21,6 +23,20 @@ import { invoke } from "@tauri-apps/api/core";
 const APP = { name: "Sounding", initial: "S" };
 const PAGE = 200;
 const FILES_SHOWN = 2000;
+const THEME_KEY = "sounding.theme";
+const REPO_GROUPS_KEY = "sounding.repo-groups-collapsed";
+const REPO_SIDEBAR_KEY = "sounding.repo-sidebar-collapsed";
+type Theme = "light" | "dark";
+
+function readTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Fall back to the operating system preference when storage is unavailable.
+  }
+  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 // Lumi starts collapsed; its open state is remembered per window (spec/13 R-13.6).
 const LUMI_KEY = `lumi.open.${getCurrentWindow().label}`;
@@ -36,7 +52,29 @@ type Tab = (typeof TABS)[number];
 
 const short = (id: string | null | undefined) => (id ? id.slice(0, 10) : "—");
 const repoName = (root: string) => root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+const repoParent = (root: string) => {
+  const end = Math.max(root.lastIndexOf("/"), root.lastIndexOf("\\"));
+  return end < 0 ? "Repositorios" : root.slice(0, end) || root.slice(0, 1);
+};
+const repoParentKey = (root: string) => repoParent(root).replace(/\//g, "\\").toLocaleLowerCase();
 const branchName = (ref: string | null) => (ref ? ref.replace(/^refs\/heads\//, "") : "HEAD separado");
+
+function readCollapsedGroups(): Record<string, boolean> {
+  try {
+    const saved = localStorage.getItem(REPO_GROUPS_KEY);
+    return saved ? (JSON.parse(saved) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readRepoSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(REPO_SIDEBAR_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const rtf = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
 function ago(seconds: number): string {
@@ -64,6 +102,7 @@ function repoStatus(r: RepositoryRow): [string, BadgeKind] {
 }
 
 export function App() {
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [repos, setRepos] = useState<RepositoryRow[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [indexPath, setIndexPath] = useState("");
@@ -76,8 +115,16 @@ export function App() {
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [tab, setTab] = useState<Tab>("Historial");
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanTask, setScanTask] = useState<string | null>(null);
   const [scanNote, setScanNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
+  const [repoSidebarCollapsed, setRepoSidebarCollapsed] = useState(readRepoSidebarCollapsed);
+  const [repoView, setRepoView] = useState<"repositories" | "organizations">("repositories");
+  const [githubRemotes, setGithubRemotes] = useState<GitHubRemoteRow[] | null>(null);
+  const [githubRemotesLoading, setGithubRemotesLoading] = useState(false);
+  const [githubRemotesError, setGithubRemotesError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -92,16 +139,59 @@ export function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [lumiOpen, setLumiOpen] = useState(readLumiOpen);
   const [lumiConversation, setLumiConversation] = useState(0);
+  const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
+  const repoGroups = useMemo(() => {
+    const grouped = new Map<string, { parent: string; repos: RepositoryRow[] }>();
+    for (const repo of repos ?? []) {
+      const parent = repoParent(repo.root);
+      const key = repoParentKey(repo.root);
+      const group = grouped.get(key) ?? { parent, repos: [] };
+      group.repos.push(repo);
+      grouped.set(key, group);
+    }
+    return [...grouped.entries()]
+      .map(([key, group]) => ({ key, ...group, repos: group.repos.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es")) }))
+      .sort((a, b) => a.parent.localeCompare(b.parent, "es"));
+  }, [repos]);
+  const githubRemoteByRepo = useMemo(
+    () => new Map((githubRemotes ?? []).map((remote) => [remote.repo_id, remote])),
+    [githubRemotes],
+  );
+  const organizationGroups = useMemo(() => {
+    const groups = new Map<string, { owner: string; repos: RepositoryRow[] }>();
+    const withoutRemote: RepositoryRow[] = [];
+    for (const repo of repos ?? []) {
+      const remote = githubRemoteByRepo.get(repo.id);
+      if (!remote?.owner || !remote.name) {
+        withoutRemote.push(repo);
+        continue;
+      }
+      const key = remote.owner.toLocaleLowerCase();
+      const group = groups.get(key) ?? { owner: remote.owner, repos: [] };
+      group.repos.push(repo);
+      groups.set(key, group);
+    }
+    const organizations = [...groups.entries()]
+      .map(([key, group]) => ({ key, ...group, repos: group.repos.sort((a, b) => (githubRemoteByRepo.get(a.id)?.name ?? "").localeCompare(githubRemoteByRepo.get(b.id)?.name ?? "", "es")) }))
+      .sort((a, b) => a.owner.localeCompare(b.owner, "es"));
+    return { organizations, withoutRemote };
+  }, [repos, githubRemoteByRepo]);
   // An external agent's session (MCP through Lumi): its steps, and whether the window follows its reads.
   const [agentSteps, setAgentSteps] = useState<AgentStep[]>([]);
+  const busyAgent = activeAgent(agentSteps);
   const [follow, setFollow] = useState(true);
   const [peers, setPeers] = useState<PairedAgent[]>([]);
   const loadPeers = () => void invoke<PairedAgent[]>("agent_peers").then(setPeers, () => setPeers([]));
+  // Coding-assistant sessions the person lets act through Lumi (Lumi spec 14 section 4.13).
+  const [grants, setGrants] = useState<SessionGrant[]>([]);
+  const loadGrants = () => void invoke<SessionGrant[]>("session_grants").then(setGrants, () => setGrants([]));
   const followRef = useRef(follow);
   followRef.current = follow;
   useEffect(() => {
+    void invoke("main_ready");
     void invoke("agent_clock", { utcOffsetMinutes: -new Date().getTimezoneOffset() });
     loadPeers();
+    loadGrants();
     let unlisten: (() => void) | undefined;
     let live = true;
     listen<AgentStep>("lumi-agent", (e) => {
@@ -109,7 +199,8 @@ export function App() {
       if (s.kind === "pair") s.until = Date.now() + (s.seconds ?? 600) * 1000;
       setAgentSteps((all) => [...all, s].slice(-200));
       if (s.kind === "paired" || s.kind === "resumed") loadPeers();
-      if (s.kind === "pair" || s.kind === "call") setLumiOpen(true);
+      if (s.kind === "session_granted") loadGrants();
+      if (s.kind === "pair" || s.kind === "call" || s.kind === "session_message") setLumiOpen(true);
       if (s.kind === "call" && s.follow && followRef.current) {
         setRepoId(s.follow.repo_id);
         setTab(s.follow.tab as Tab);
@@ -127,6 +218,40 @@ export function App() {
       // Storage unavailable: the state lasts for this session only.
     }
   }, [lumiOpen]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // The theme still applies for this session.
+    }
+  }, [theme]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(REPO_GROUPS_KEY, JSON.stringify(collapsedGroups));
+    } catch {
+      // The collapsed state lasts for this session when storage is unavailable.
+    }
+  }, [collapsedGroups]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(REPO_SIDEBAR_KEY, repoSidebarCollapsed ? "1" : "0");
+    } catch {
+      // The collapsed state lasts for this session when storage is unavailable.
+    }
+  }, [repoSidebarCollapsed]);
+  useEffect(() => {
+    if (repoView !== "organizations" || !repos) return;
+    let live = true;
+    setGithubRemotesLoading(true);
+    setGithubRemotesError(null);
+    api.githubRemoteRepositories().then(
+      (rows) => live && setGithubRemotes(rows),
+      (error) => live && setGithubRemotesError(errorText(error)),
+    ).finally(() => live && setGithubRemotesLoading(false));
+    return () => {
+      live = false;
+    };
+  }, [repoView, repos]);
 
   const loadRepos = useCallback(() => {
     return api.repositories().then(
@@ -152,6 +277,7 @@ export function App() {
   const rescan = useCallback(
     async (ids: number[]) => {
       setScanning(true);
+      setScanTask(ids.length ? "Leyendo el repositorio seleccionado" : "Leyendo repositorios indexados");
       setScanNote({ text: ids.length ? "Actualizando el repositorio…" : "Actualizando todos los repositorios…", error: false });
       try {
         const r = await api.rescan(ids);
@@ -162,6 +288,7 @@ export function App() {
         setScanNote({ text: `No se pudo actualizar: ${errorText(e)}`, error: true });
       } finally {
         setScanning(false);
+        setScanTask(null);
       }
     },
     [loadRepos],
@@ -184,6 +311,7 @@ export function App() {
     const picked = await openDialog({ directory: true, multiple: false, title: "Carpeta con repositorios git" });
     if (typeof picked !== "string") return;
     setScanning(true);
+    setScanTask(`Buscando repositorios en ${picked}`);
     setScanNote({ text: `Escaneando ${picked}…`, error: false });
     try {
       const r = await api.scanFolder(picked);
@@ -193,6 +321,7 @@ export function App() {
       setScanNote({ text: `No se pudo escanear: ${errorText(e)}`, error: true });
     } finally {
       setScanning(false);
+      setScanTask(null);
     }
   }, [loadRepos]);
 
@@ -206,7 +335,18 @@ export function App() {
     api.search(q).then(setResults, (e) => setSearchError(errorText(e)));
   }, [query]);
 
+  const showOrganizationFromLumi = useCallback((owner: string) => {
+    setRepoSidebarCollapsed(false);
+    setRepoView("organizations");
+    const groupKey = `github:${owner.toLocaleLowerCase()}`;
+    setCollapsedGroups((state) => ({ ...state, [groupKey]: false }));
+  }, []);
+
   const repo = useMemo(() => repos?.find((r) => r.id === repoId) ?? null, [repos, repoId]);
+  // What an agent session asks about when it names no repository.
+  useEffect(() => {
+    void invoke("agent_focus", { repoId });
+  }, [repoId]);
 
   // Load the first page of commits whenever the repository changes.
   useEffect(() => {
@@ -349,7 +489,7 @@ export function App() {
   }, [repos]);
 
   return (
-    <div className="window">
+    <div className="window" data-theme={theme}>
       <header className="topbar" data-tauri-drag-region>
         <span className="app-mark t-title" aria-hidden="true" data-tauri-drag-region>
           {APP.initial}
@@ -368,53 +508,184 @@ export function App() {
           }}
         >
           <div className="search-input t-body">
-            <span aria-hidden="true">⌕</span>
+            <SearchIcon />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar commits y archivos en el índice…" aria-label="Buscar" />
           </div>
           <button className="search-submit t-button" type="submit">
             Buscar
           </button>
         </form>
-        {repos && (repos.length ? <Badge kind="success">Índice cargado</Badge> : <Badge kind="neutral">Índice vacío</Badge>)}
+        <UpdateCenter />
+        <button
+          className="icon-btn theme-toggle"
+          type="button"
+          title={`Cambiar a modo ${theme === "dark" ? "claro" : "oscuro"}`}
+          aria-label={`Cambiar a modo ${theme === "dark" ? "claro" : "oscuro"}`}
+          onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+        >
+          {theme === "dark" ? <SunIcon /> : <MoonIcon />}
+        </button>
         <WindowControls />
       </header>
 
       <div className="body">
-        <nav className="repos" aria-label="Repositorios">
+        <nav className={`repos${repoSidebarCollapsed ? " collapsed" : ""}`} aria-label="Repositorios">
           <div className="nav-head">
-            <span className="t-label muted section-label">REPOSITORIOS · {counts.total}</span>
-            <span className="nav-actions">
-              {!!repos?.length && (
-                <button className="btn btn-sm btn-ghost t-button-sm" type="button" onClick={() => rescan([])} disabled={scanning} title="Vuelve a leer todos los repositorios del índice">
-                  Actualizar
-                </button>
-              )}
-              <button className="btn btn-sm t-button-sm" type="button" onClick={addFolder} disabled={scanning}>
-                {scanning ? "Leyendo…" : "Añadir carpeta"}
+            <div className="nav-title-row">
+              {!repoSidebarCollapsed && <span className="t-label muted section-label">REPOSITORIOS · {counts.total}</span>}
+              <button
+                className="icon-btn repo-sidebar-toggle"
+                type="button"
+                aria-label={repoSidebarCollapsed ? "Expandir panel de repositorios" : "Contraer panel de repositorios"}
+                aria-expanded={!repoSidebarCollapsed}
+                title={repoSidebarCollapsed ? "Expandir repositorios" : "Contraer repositorios"}
+                onClick={() => setRepoSidebarCollapsed((collapsed) => !collapsed)}
+              >
+                {repoSidebarCollapsed ? <ChevronRightIcon size={16} /> : <ChevronLeftIcon size={16} />}
               </button>
-            </span>
+            </div>
+            {!repoSidebarCollapsed && (
+              <span className="nav-actions">
+                {!!repos?.length && (
+                  <button className="btn btn-sm btn-ghost t-button-sm" type="button" onClick={() => rescan([])} disabled={scanning} title="Vuelve a leer todos los repositorios del índice">
+                    Actualizar
+                  </button>
+                )}
+                <button className="btn btn-sm t-button-sm" type="button" onClick={addFolder} disabled={scanning}>
+                  {scanning ? "Leyendo…" : "Añadir carpeta"}
+                </button>
+              </span>
+            )}
+          </div>
+          {!repoSidebarCollapsed && <>
+          <div className="repo-view-tabs" role="tablist" aria-label="Vista de repositorios">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={repoView === "repositories"}
+              className={`repo-view-tab${repoView === "repositories" ? " active" : ""}`}
+              onClick={() => setRepoView("repositories")}
+            >
+              Repositorios
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={repoView === "organizations"}
+              className={`repo-view-tab${repoView === "organizations" ? " active" : ""}`}
+              onClick={() => setRepoView("organizations")}
+            >
+              Organizaciones
+            </button>
           </div>
           {scanNote && <div className={`t-body-sm ${scanNote.error ? "err" : "muted"} empty`}>{scanNote.text}</div>}
+          {scanning && (
+            <div className="scan-progress" role="status" aria-live="polite">
+              <div className="scan-progress-heading"><span className="scan-spinner" aria-hidden="true" />Escaneo en curso</div>
+              <div className="scan-progress-task">{scanTask}</div>
+              <div className="scan-progress-track" aria-hidden="true"><span /></div>
+              <div className="scan-progress-hint">Buscando repositorios y leyendo historial y archivos. El indicador termina al finalizar el recorrido.</div>
+            </div>
+          )}
           {reposError && <div className="t-body-sm err">No se pudo leer el índice: {reposError}</div>}
           {repos && repos.length === 0 && !scanning && (
             <div className="t-body-sm muted empty">El índice está vacío. Pulsa «Añadir carpeta» y elige una carpeta con repositorios git; se leen sin modificarlos.</div>
           )}
           <div className="repo-list">
-            {repos?.map((r) => {
-              const [label, kind] = repoStatus(r);
+            {repoView === "repositories" ? repoGroups.map((group) => {
+              const collapsed = collapsedGroups[group.key] ?? false;
               return (
-                <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
-                  <span className="repo-text">
-                    <span className="t-button name">{repoName(r.root)}</span>
-                    <span className="t-body-sm muted">
-                      {r.head ? `${branchName(r.head_ref)} · ${r.commits}${r.commits_truncated ? "+" : ""} commits` : "(sin commits)"}
-                    </span>
-                  </span>
-                  <Badge kind={kind}>{label}</Badge>
-                </button>
+                <section className="repo-group" key={group.key}>
+                  <button
+                    className="repo-group-toggle"
+                    type="button"
+                    aria-expanded={!collapsed}
+                    title={group.parent}
+                    onClick={() => setCollapsedGroups((state) => ({ ...state, [group.key]: !collapsed }))}
+                  >
+                    <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true"><ChevronDownIcon size={14} /></span>
+                    <span className="repo-group-name">{repoName(group.parent)}</span>
+                    <span className="repo-group-count">{group.repos.length}</span>
+                  </button>
+                  {!collapsed && group.repos.map((r) => {
+                    const [label, kind] = repoStatus(r);
+                    return (
+                      <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={`${r.root}\nÍndice Git local: historial y HEAD. Este estado no indica embeddings semánticos.`}>
+                        <span className="repo-text">
+                          <span className="t-button name">{repoName(r.root)}</span>
+                          <span className="t-body-sm muted">
+                            {r.head ? `${branchName(r.head_ref)} · ${r.commits}${r.commits_truncated ? "+" : ""} commits` : "(sin commits)"}
+                          </span>
+                        </span>
+                        <Badge kind={kind}>{label}</Badge>
+                      </button>
+                    );
+                  })}
+                </section>
               );
-            })}
+            }) : (
+              <>
+                {githubRemotesLoading && <div className="org-state t-body-sm muted" role="status"><span className="scan-spinner" aria-hidden="true" />Leyendo remotos GitHub locales…</div>}
+                {githubRemotesError && <div className="org-state t-body-sm err">No se pudieron leer los remotos: {githubRemotesError}</div>}
+                {!githubRemotesLoading && !githubRemotesError && organizationGroups.organizations.map((group) => {
+                  const groupKey = `github:${group.key}`;
+                  const collapsed = collapsedGroups[groupKey] ?? false;
+                  return (
+                    <section className="repo-group org-group" key={group.key}>
+                      <button
+                        className="repo-group-toggle"
+                        type="button"
+                        aria-expanded={!collapsed}
+                        title={`Repositorios de GitHub de ${group.owner}`}
+                        onClick={() => setCollapsedGroups((state) => ({ ...state, [groupKey]: !collapsed }))}
+                      >
+                        <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true"><ChevronDownIcon size={14} /></span>
+                        <span className="repo-group-name">{group.owner}</span>
+                        <span className="repo-group-count">{group.repos.length}</span>
+                      </button>
+                      {!collapsed && group.repos.map((r) => {
+                        const [label, kind] = repoStatus(r);
+                        const remoteName = githubRemoteByRepo.get(r.id)?.name ?? repoName(r.root);
+                        return (
+                          <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={`${githubRemoteByRepo.get(r.id)?.owner}/${remoteName}\n${r.root}`}>
+                            <span className="repo-text">
+                              <span className="t-button name">{remoteName}</span>
+                              <span className="t-body-sm muted">{r.root}</span>
+                            </span>
+                            <Badge kind={kind}>{label}</Badge>
+                          </button>
+                        );
+                      })}
+                    </section>
+                  );
+                })}
+                {!githubRemotesLoading && !githubRemotesError && organizationGroups.withoutRemote.length > 0 && (() => {
+                  const groupKey = "github:without-remote";
+                  const collapsed = collapsedGroups[groupKey] ?? false;
+                  return (
+                    <section className="repo-group org-group" key={groupKey}>
+                      <button className="repo-group-toggle" type="button" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((state) => ({ ...state, [groupKey]: !collapsed }))}>
+                        <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true">⌄</span>
+                        <span className="repo-group-name">Sin remoto GitHub</span>
+                        <span className="repo-group-count">{organizationGroups.withoutRemote.length}</span>
+                      </button>
+                      {!collapsed && organizationGroups.withoutRemote.map((r) => {
+                        const [label, kind] = repoStatus(r);
+                        return (
+                          <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
+                            <span className="repo-text"><span className="t-button name">{repoName(r.root)}</span><span className="t-body-sm muted">{r.root}</span></span>
+                            <Badge kind={kind}>{label}</Badge>
+                          </button>
+                        );
+                      })}
+                    </section>
+                  );
+                })()}
+                {!githubRemotesLoading && !githubRemotesError && repos?.length === 0 && <div className="t-body-sm muted empty">Aún no hay repositorios en el índice.</div>}
+              </>
+            )}
           </div>
+          </>}
         </nav>
 
         <main className="workbench">
@@ -521,7 +792,7 @@ export function App() {
             </TabGuard>
           ) : tab === "Conocimiento" && repoId !== null ? (
             <TabGuard key={`${tab}-${repoId}-${reloadKey}`}>
-              <KnowledgeView key={repoId} repoId={repoId} />
+              <KnowledgeView key={repoId} repoId={repoId} theme={theme} onAskLumi={(prompt) => { setLumiPrompt(prompt); setLumiOpen(true); }} />
             </TabGuard>
           ) : tab === "Esfuerzo" && repoId !== null ? (
             <TabGuard key={`${tab}-${repoId}-${reloadKey}`}>
@@ -533,24 +804,41 @@ export function App() {
             </TabGuard>
           ) : (
             <div className="split">
-              <div className="commit-list" ref={listRef} tabIndex={0} onKeyDown={onListKey} aria-label="Commits">
-                {commitsError && <div className="t-body-sm err pad">{commitsError}</div>}
-                {repo && !repo.head && <div className="t-body-sm muted pad">Este repositorio no tiene commits.</div>}
-                {commits.map((c) => (
-                  <button key={c.id} data-id={c.id} type="button" tabIndex={-1} className={`commit-row${c.id === commitId ? " selected" : ""}`} onClick={() => setCommitId(c.id)}>
-                    <span className="t-body summary">{c.summary}</span>
-                    <span className="meta">
-                      <span className="t-code-badge muted">{short(c.id)}</span>
-                      <span className="t-body-sm muted">
-                        {c.author_name} · {ago(c.author_time)}
-                      </span>
-                    </span>
+              <div className={`commit-list${historyCollapsed ? " collapsed" : ""}`} ref={listRef} tabIndex={0} onKeyDown={onListKey} aria-label="Commits">
+                <div className="commit-list-head">
+                  {!historyCollapsed && <span className="t-label muted">HISTORIAL · {commits.length}</span>}
+                  <button
+                    className="icon-btn"
+                    type="button"
+                    title={historyCollapsed ? "Expandir historial" : "Colapsar historial"}
+                    aria-label={historyCollapsed ? "Expandir historial" : "Colapsar historial"}
+                    aria-expanded={!historyCollapsed}
+                    onClick={() => setHistoryCollapsed((collapsed) => !collapsed)}
+                  >
+                    {historyCollapsed ? <ChevronRightIcon /> : <ChevronLeftIcon />}
                   </button>
-                ))}
-                {hasMore && (
-                  <button type="button" className="btn btn-sm t-button-sm more" onClick={loadMore}>
-                    Cargar {PAGE} más
-                  </button>
+                </div>
+                {!historyCollapsed && (
+                  <>
+                    {commitsError && <div className="t-body-sm err pad">{commitsError}</div>}
+                    {repo && !repo.head && <div className="t-body-sm muted pad">Este repositorio no tiene commits.</div>}
+                    {commits.map((c) => (
+                      <button key={c.id} data-id={c.id} type="button" tabIndex={-1} className={`commit-row${c.id === commitId ? " selected" : ""}`} onClick={() => setCommitId(c.id)}>
+                        <span className="t-body summary">{c.summary}</span>
+                        <span className="meta">
+                          <span className="t-code-badge muted">{short(c.id)}</span>
+                          <span className="t-body-sm muted">
+                            {c.author_name} · {ago(c.author_time)}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
+                    {hasMore && (
+                      <button type="button" className="btn btn-sm t-button-sm more" onClick={loadMore}>
+                        Cargar {PAGE} más
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -591,10 +879,10 @@ export function App() {
                 <span className="t-body-sm muted">Asistente de IA</span>
               </span>
               <span className="lumi-actions">
-                <button className="btn btn-sm t-button-sm" type="button" onClick={() => setLumiConversation((n) => n + 1)}>
+                <button className="btn btn-sm t-button-sm" type="button" onClick={() => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setLumiConversation((n) => n + 1); }}>
                   Nueva conversación
                 </button>
-                <button className="icon-btn" type="button" aria-label="Historial de conversaciones" disabled>
+                <button className="icon-btn" type="button" aria-label="Recargar historial local de Lumi" title="Recargar historial local" onClick={() => window.dispatchEvent(new Event("sounding:lumi-history"))}>
                   <HistoryIcon />
                 </button>
                 <button className="icon-btn" type="button" aria-label="Contraer Lumi" onClick={() => setLumiOpen(false)}>
@@ -608,25 +896,42 @@ export function App() {
                 {commit ? ` · Commit: ${short(commit.id)}` : ""}
               </span>
             </div>
-            {(agentSteps.length > 0 || peers.length > 0) && (
+            {(agentSteps.length > 0 || peers.length > 0 || grants.length > 0) && (
               <AgentSession
                 steps={agentSteps}
                 peers={peers}
+                grants={grants}
+                onGrant={(session, hours) => void invoke("session_grant", { session, hours }).then(loadGrants, loadGrants)}
+                onIgnore={(message) => void invoke("session_ignore", { message })}
+                onRevoke={(session) => void invoke("session_revoke", { session }).then(loadGrants)}
                 follow={follow}
                 onFollow={setFollow}
                 onClear={() => setAgentSteps([])}
                 onForget={(tokenSha256) => void invoke("agent_forget", { tokenSha256 }).then(loadPeers)}
               />
             )}
-            <LumiChat key={`${repoId}-${lumiConversation}`} repoId={repoId} />
+            <LumiChat key={lumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
           </aside>
         )}
 
-        {/* Lumi/Edge tab (149:195), Busy=false: fixed over the right edge, centred on the window, while a repository is open (R-13.5). */}
-        {!lumiOpen && repo && (
-          <button type="button" className="lumi-tab" onClick={() => setLumiOpen(true)} aria-label="Abrir Lumi Agent" aria-expanded={false}>
+        {/* Lumi/Edge tab (149:195), Busy=false: fixed over the right edge, centred on the window (R-13.5). While an
+            agent talks to Lumi or Lumi works for it, the tab carries that agent's product mark, not verified, after
+            the label (Busy=peer 165:2003; operator, 2026-10-28: "muévelo al final del texto"). */}
+        {!lumiOpen && (
+          <button
+            type="button"
+            className={`lumi-tab${busyAgent ? " busy" : ""}`}
+            onClick={() => setLumiOpen(true)}
+            aria-label={busyAgent ? `Abrir Lumi Agent: ${busyAgent.name || "un agente"} está con Lumi` : "Abrir Lumi Agent"}
+            aria-expanded={false}
+          >
             <AgentIcon />
             <span className="t-label">Lumi Agent</span>
+            {busyAgent && (
+              <span className="lumi-tab-peer">
+                <AgentMark name={busyAgent.name} session={busyAgent.session} />
+              </span>
+            )}
           </button>
         )}
       </div>
@@ -635,6 +940,7 @@ export function App() {
         <span className="grow">
           {counts.total} repositorios · {counts.indexed} indexados · {counts.empty} vacíos · {counts.partial} parciales
         </span>
+        {repos && (repos.length ? <Badge kind="success">Índice cargado</Badge> : <Badge kind="neutral">Índice vacío</Badge>)}
       </footer>
     </div>
   );

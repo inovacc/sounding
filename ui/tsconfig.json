@@ -11,7 +11,12 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["vite/client"]
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client"],
+    "paths": {
+      "@understand-anything/core": ["./vendor/understand-anything/understand-anything-plugin/packages/core/src/index.ts"],
+      "@understand-anything/core/*": ["./vendor/understand-anything/understand-anything-plugin/packages/core/src/*"]
+    }
   },
   "include": ["src"]
 }

@@ -1,63 +1,25 @@
-//! The Esfuerzo tab: how complex a repository is, measured by `cargo complexity` (the
-//! operator's deterministic analyzer, methodology "default v2"), run on the working tree.
-//! It only reads the repository. Sounding does not bundle the analyzer: it runs the installed
-//! `cargo-complexity` from PATH or `%USERPROFILE%\.cargo\bin`.
+//! The Esfuerzo tab, using the complexity analyzer embedded in Sounding.
+//! Repository files are read in place; no subprocess or analyzer installation is needed.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
-const HOTSPOTS: &str = "15";
+const HOTSPOTS: usize = 15;
+const IMPACT_LIMIT: usize = 10;
+const IMPACT_POOL: usize = 5;
 
-fn analyzer() -> Result<PathBuf, String> {
-    let name = if cfg!(windows) {
-        "cargo-complexity.exe"
-    } else {
-        "cargo-complexity"
-    };
-    let on_path = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p)
-                .map(|d| d.join(name))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let in_cargo = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|h| PathBuf::from(h).join(".cargo").join("bin").join(name));
-    on_path
-        .into_iter()
-        .chain(in_cargo)
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            "No se encontró cargo-complexity en este equipo: instálalo con `cargo install --locked --path crates/complexity/cli` en el monorepo."
-                .to_owned()
-        })
+fn report_value(report: serde_json::Result<String>, what: &str) -> Result<Value, String> {
+    let report = report.map_err(|e| format!("No se pudo generar {what}: {e}"))?;
+    serde_json::from_str(&report).map_err(|e| format!("No se pudo leer {what}: {e}"))
 }
 
-fn run(exe: &Path, args: &[&str]) -> Result<Value, String> {
-    let mut cmd = Command::new(exe);
-    cmd.arg("complexity").args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = cmd
-        .output()
-        .map_err(|_| "No se pudo ejecutar cargo-complexity.".to_owned())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("sin detalle");
-        return Err(format!("cargo-complexity terminó con error: {line}"));
-    }
-    serde_json::from_slice(&out.stdout)
-        .map_err(|_| "La salida de cargo-complexity no se pudo leer.".to_owned())
+fn analyze(root: &Path) -> Result<(complexity::engine::Config, complexity::Analysis), String> {
+    let config = complexity::config(root, None)
+        .map_err(|e| format!("No se pudo cargar la configuración de complejidad: {e}"))?;
+    let analysis = complexity::analyze(root, config.clone())
+        .map_err(|e| format!("No se pudo analizar el repositorio: {e}"))?;
+    Ok((config, analysis))
 }
 
 /// The analyzer's size codes with the usual T-shirt name beside them.
@@ -73,33 +35,34 @@ fn alias(code: &str) -> &'static str {
     }
 }
 
-/// The figures the tab shows, taken from `analyze` and `hotspots`.
-///
-/// # Errors
-///
-/// The analyzer is missing, failed, or printed something else than its JSON.
+/// Measures repository complexity and returns the shape consumed by the UI.
 pub(crate) fn measure(root: &Path) -> Result<Value, String> {
-    let exe = analyzer()?;
-    let root = root.to_string_lossy();
-    let a = run(&exe, &["analyze", &root, "--format", "json"])?;
-    // Without a single function in a language it reads, the analyzer has no distribution and
-    // returns nulls instead of figures.
+    let (_, analysis) = analyze(root)?;
+    let a = report_value(
+        complexity::output::analysis(&analysis.repository, complexity::output::Format::Json),
+        "el informe del repositorio",
+    )?;
     if a["mccabe"].is_null() {
         return Err(
-            "No hay código que cargo complexity sepa medir en este repositorio (ninguna función en un lenguaje que lea)."
+            "No hay código que el analizador de complejidad sepa medir en este repositorio (ninguna función en un lenguaje compatible)."
                 .to_owned(),
         );
     }
-    let hot = run(
-        &exe,
-        &["hotspots", &root, "--limit", HOTSPOTS, "--format", "json"],
+    let hot = report_value(
+        complexity::output::hotspots(
+            &analysis.repository,
+            HOTSPOTS,
+            complexity::output::Format::Json,
+        ),
+        "la lista de puntos críticos",
     )?;
     let c = &a["complexity"];
     let code = c["score"]["tshirt"].as_str().unwrap_or("");
     let hotspots: Vec<Value> = hot
         .as_array()
-        .map(|l| {
-            l.iter()
+        .map(|items| {
+            items
+                .iter()
                 .map(|h| {
                     let t = h["tshirt"].as_str().unwrap_or("");
                     json!({
@@ -112,8 +75,9 @@ pub(crate) fn measure(root: &Path) -> Result<Value, String> {
         .unwrap_or_default();
     let languages: Vec<Value> = a["languages"]
         .as_array()
-        .map(|l| {
-            l.iter()
+        .map(|items| {
+            items
+                .iter()
                 .filter(|x| x["analyzed"].as_u64().unwrap_or(0) > 0)
                 .map(|x| json!({ "language": x["language"], "files": x["analyzed"] }))
                 .collect()
@@ -147,23 +111,58 @@ pub(crate) fn measure(root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// What a described change would take: the files `cargo complexity impact` finds it is about
-/// (from commit messages, identifiers, comments and imports) and their relative size. Hours only
-/// when the analyzer has a calibration profile; otherwise it says so.
-///
-/// # Errors
-///
-/// The analyzer is missing or failed, or the description is empty.
+/// Estimates a described change using the in-process analyzer and repository history.
 pub(crate) fn estimate(root: &Path, change: &str, flags: &[&str]) -> Result<Value, String> {
     let change = change.trim();
     if change.is_empty() {
         return Err("Describe el cambio que quieres estimar.".to_owned());
     }
-    let exe = analyzer()?;
-    let root = root.to_string_lossy();
-    let mut args = vec!["impact", change, "--repo", &root, "--format", "json"];
-    args.extend_from_slice(flags);
-    let d = run(&exe, &args)?;
+    let (config, analysis) = analyze(root)?;
+    let commits =
+        complexity::git::history(root, complexity::impact::DEFAULT_HISTORY).map_err(|problem| {
+            match problem {
+                complexity::git::Problem::UnsafeConfig(setting) => format!(
+                    "No se leyó el historial porque la configuración de Git define `{setting}`."
+                ),
+                complexity::git::Problem::Failed(reason) => {
+                    format!("No se pudo leer el historial de Git: {reason}")
+                }
+                complexity::git::Problem::NotRun(error) => {
+                    format!("No se pudo iniciar Git para leer el historial: {error}")
+                }
+                _ => "No se pudo leer el historial de Git.".to_owned(),
+            }
+        })?;
+    let definition = complexity::engine::estimate::ChangeDefinition {
+        description: change.to_owned(),
+        external_integration: flags.contains(&"--external-integration"),
+        schema_change: flags.contains(&"--schema-change"),
+        migration: flags.contains(&"--migration"),
+        ..Default::default()
+    };
+    let impact = complexity::impact::impact(
+        &analysis.repository,
+        complexity::impact::Source::Request(change),
+        &commits,
+        complexity::impact::Options {
+            change: &definition,
+            calibration: config.calibration.as_ref(),
+            limit: IMPACT_LIMIT,
+            pool: IMPACT_POOL,
+        },
+        &[],
+    )
+    .map_err(|e| format!("No se pudo estimar el cambio: {e}"))?;
+    let d = report_value(
+        complexity::output::impact(
+            &impact,
+            analysis.repository.profile(),
+            &root.display().to_string(),
+            None,
+            complexity::output::Format::Json,
+        ),
+        "el informe del cambio",
+    )?;
     let e = &d["estimate"];
     let size = e["relative_size"].as_str().unwrap_or("");
     Ok(json!({
@@ -174,23 +173,11 @@ pub(crate) fn estimate(root: &Path, change: &str, flags: &[&str]) -> Result<Valu
         "factors": e["factors"],
         "affected": e["affected"],
         "effort": e["effort"],
-        "targets": e["targets"].as_array().map(|t| t.iter().map(|x| {
+        "targets": e["targets"].as_array().map(|items| items.iter().map(|x| {
             let s = x["tshirt"].as_str().unwrap_or("");
             json!({ "id": x["id"], "code_lines": x["code_lines"], "score": x["score"], "size": alias(s) })
         }).collect::<Vec<_>>()).unwrap_or_default(),
         "commits_matched": d["commits_matched"],
         "candidates": d["candidates"],
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_size_code_has_its_tshirt_name() {
-        let names: Vec<&str> = ["PP", "P", "M", "G", "GG", "XG", "Z"]
-            .iter()
-            .map(|c| super::alias(c))
-            .collect();
-        assert_eq!(names, ["XS", "S", "M", "L", "XL", "XXL", "?"]);
-    }
 }

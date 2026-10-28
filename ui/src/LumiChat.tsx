@@ -2,13 +2,14 @@
 // operator's AI platform with a summary of the chosen repository; the conversation lives in this panel
 // only, and "Nueva conversación" (a new key from App) starts an empty one. An image (a screen
 // capture, a dropped or a pasted file) rides with the next question only and is never kept.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorText, type LumiImage, type LumiTurn } from "./api";
 import { CameraIcon, MicIcon } from "./icons";
 import { useVoice } from "./useVoice";
 
 const MAX_CHARS = 4000;
+type SetupState = "idle" | "verifying" | "stored" | "rejected" | "unreachable" | "malformed";
 
 // The model writes light Markdown: **bold**, *italic* and `code` are shown as such, as text
 // elements (never as HTML); everything else stays as written.
@@ -21,15 +22,61 @@ function inline(text: string) {
   });
 }
 
-export function LumiChat({ repoId }: { repoId: number | null }) {
-  const [turns, setTurns] = useState<LumiTurn[]>([]);
+export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled }: { repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
+  type ChatItem = LumiTurn | { role: "activity"; content: string; at: number };
+  const [conversationId, setConversationId] = useState(() => sessionStorage.getItem("sounding.lumi.conversation-id") ?? "0");
+  const conversationKey = `sounding.lumi.conversation.${conversationId}`;
+  const [turns, setTurns] = useState<ChatItem[]>(() => {
+    try { return JSON.parse(localStorage.getItem(conversationKey) ?? "[]") as ChatItem[]; } catch { return []; }
+  });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
+  const [setupState, setSetupState] = useState<SetupState>("idle");
+  const keyInput = useRef<HTMLInputElement>(null);
   const [image, setImage] = useState<LumiImage | null>(null);
   const [capturing, setCapturing] = useState(false);
+  const [historyItems, setHistoryItems] = useState<{ id: string; preview: string; count: number }[] | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  const lastContext = useRef<string | null>(null);
+  useEffect(() => {
+    if (!prefillPrompt) return;
+    setDraft(prefillPrompt.slice(0, MAX_CHARS));
+    setError(null);
+    onPromptPrefilled?.();
+  }, [prefillPrompt, onPromptPrefilled]);
+  useEffect(() => {
+    const context = `${currentView}|${repoId ?? "none"}`;
+    if (lastContext.current !== null && lastContext.current !== context) {
+      const [oldView] = lastContext.current.split("|");
+      const name = repoId === null ? "sin repositorio" : `repositorio #${repoId}`;
+      const movement = oldView === currentView ? `contexto actualizado: ${currentView}` : `contexto actualizado: ${oldView} → ${currentView}`;
+      setTurns((items) => [...items, { role: "activity", content: `Lumi · ${movement} · ${name}`, at: Date.now() }]);
+    }
+    lastContext.current = context;
+  }, [currentView, repoId]);
+  useEffect(() => { localStorage.setItem(conversationKey, JSON.stringify(turns.slice(-200))); }, [conversationKey, turns]);
+  useEffect(() => {
+    const startNew = () => { setTurns([]); };
+    const restoreHistory = () => {
+      const keys = Object.keys(localStorage).filter((key) => key.startsWith("sounding.lumi.conversation."));
+      const items = keys.map((key) => {
+        try {
+          const saved = JSON.parse(localStorage.getItem(key) ?? "[]") as ChatItem[];
+          const lastUser = [...saved].reverse().find((turn) => turn.role === "user");
+          return { id: key.slice("sounding.lumi.conversation.".length), preview: lastUser?.content ?? "Conversación vacía", count: saved.filter((turn) => turn.role !== "activity").length };
+        } catch { return null; }
+      }).filter((item): item is { id: string; preview: string; count: number } => item !== null).sort((a, b) => b.id.localeCompare(a.id));
+      setHistoryItems(items);
+    };
+    window.addEventListener("sounding:lumi-new", startNew);
+    window.addEventListener("sounding:lumi-history", restoreHistory);
+    return () => {
+      window.removeEventListener("sounding:lumi-new", startNew);
+      window.removeEventListener("sounding:lumi-history", restoreHistory);
+    };
+  }, [conversationKey]);
   const voice = useVoice(useCallback((text: string) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text).slice(0, MAX_CHARS)), []));
 
   // A file dropped anywhere on the window while Lumi is open rides with the next question.
@@ -84,18 +131,50 @@ export function LumiChat({ repoId }: { repoId: number | null }) {
   const question = draft.trim();
   const canSend = configured === true && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
 
+  async function submitPlatformKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const field = keyInput.current;
+    if (!field || setupState === "verifying") return;
+    const key = field.value;
+    field.value = "";
+    setSetupState("verifying");
+    try {
+      const result = await api.lumiConfigureKey(key);
+      if (result === "stored") {
+        const present = await api.lumiStatus().catch(() => false);
+        setConfigured(present);
+        setSetupState(present ? "stored" : "unreachable");
+      } else {
+        setSetupState(result);
+      }
+    } catch {
+      setSetupState("unreachable");
+    } finally {
+      field.value = "";
+    }
+  }
+
   async function send() {
     if (!canSend) return;
     const sent = image;
-    const next: LumiTurn[] = [...turns, { role: "user", content: question, attached: sent !== null }];
+    const next: ChatItem[] = [...turns, { role: "user", content: question, attached: sent !== null }];
+    const history = next.filter((turn): turn is LumiTurn => turn.role === "user" || turn.role === "assistant");
     setTurns(next);
     setDraft("");
     setImage(null);
     setError(null);
     setBusy(true);
     try {
-      const a = await api.lumiAsk(repoId, next, sent);
-      setTurns([...next, { role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text }]);
+      const a = await api.lumiAsk(repoId, history, sent, currentView);
+      if (a.selected_repo_id !== undefined) onSelectRepository?.(a.selected_repo_id);
+      if (a.organization_view) onShowOrganization?.(a.organization_view);
+      const activity: ChatItem[] = (a.activities ?? []).map((content) => ({ role: "activity", content, at: Date.now() }));
+      if (a.activities?.includes("Lumi analizó el mapa local del repositorio")) {
+        window.dispatchEvent(new Event("sounding:knowledge-map-updated"));
+      }
+      if (a.organization_view) activity.push({ role: "activity", content: `Lumi · abrió la organización @${a.organization_view}`, at: Date.now() });
+      if (a.selected_repo_id !== undefined) activity.push({ role: "activity", content: `Lumi · seleccionó el repositorio #${a.selected_repo_id}`, at: Date.now() });
+      setTurns([...next, ...activity, { role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text }]);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -106,15 +185,63 @@ export function LumiChat({ repoId }: { repoId: number | null }) {
   return (
     <>
       <div className="lumi-messages" aria-live="polite">
-        {turns.length === 0 && configured === false && (
-          <p className="t-body-sm muted">
-            Lumi no tiene clave de IA en este equipo: guárdala en el Administrador de credenciales de Windows (servicio sounding, usuario ai.inovacc.dev).
-          </p>
+        {historyItems && <div className="lumi-history-list" aria-label="Conversaciones guardadas">
+          <span className="t-label muted">Historial local</span>
+          {historyItems.length === 0 ? <span className="t-body-sm muted">Aún no hay conversaciones guardadas.</span> : historyItems.map((item) => (
+            <button key={item.id} className="btn btn-sm t-body-sm lumi-history-item" type="button" onClick={() => {
+              sessionStorage.setItem("sounding.lumi.conversation-id", item.id);
+              setConversationId(item.id);
+              try { setTurns(JSON.parse(localStorage.getItem(`sounding.lumi.conversation.${item.id}`) ?? "[]") as ChatItem[]); } catch { setTurns([]); }
+              setHistoryItems(null);
+            }}>
+              <span>{item.preview}</span><span className="muted">{item.count} mensajes</span>
+            </button>
+          ))}
+          <button className="btn btn-sm t-button-sm" type="button" onClick={() => setHistoryItems(null)}>Cerrar historial</button>
+        </div>}
+        {configured === false && (
+          <section className="lumi-setup-card" aria-labelledby="lumi-setup-title">
+            <h3 id="lumi-setup-title" className="t-title">No se detectó una clave de plataforma</h3>
+            <p className="t-body-sm">
+              Obtén una clave en la consola de la plataforma. Abre <span className="lumi-platform-url">https://platform.inovacc.dev</span>,
+              entra en “AI services” / “Serviços de IA” y elige “Create service” / “Criar serviço”.
+              Activa las capacidades “Chat” y “Knowledge” / “Conhecimento”. Copia la clave cuando aparezca: el secreto se muestra una sola vez.
+            </p>
+            <p className="t-body-sm muted">
+              La comprobación envía una solicitud sin modelo ni mensajes. La clave se guarda en el Administrador de credenciales de Windows solo después de aceptarla.
+            </p>
+            <form className="lumi-setup-form" onSubmit={(event) => void submitPlatformKey(event)}>
+              <label className="t-label" htmlFor="lumi-platform-key">Clave de plataforma</label>
+              <input
+                ref={keyInput}
+                id="lumi-platform-key"
+                className="lumi-setup-input t-body"
+                type="password"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-label="Clave de plataforma"
+                disabled={setupState === "verifying"}
+              />
+              {setupState === "verifying" && <p className="t-body-sm muted" role="status">Verificando la clave…</p>}
+              {setupState === "rejected" && <p className="t-body-sm err" role="alert">La plataforma rechazó la clave. Comprueba que la copiaste correctamente e inténtalo de nuevo.</p>}
+              {setupState === "malformed" && <p className="t-body-sm err" role="alert">El formato de la clave no es válido. Revísala e inténtalo de nuevo.</p>}
+              {setupState === "unreachable" && <p className="t-body-sm err" role="alert">No se pudo comprobar la clave ahora. No se guardó; puedes volver a intentarlo.</p>}
+              <button className="btn btn-sm btn-accent t-button-sm" type="submit" disabled={setupState === "verifying"}>
+                {setupState === "verifying" ? "Verificando…" : "Verificar y guardar"}
+              </button>
+            </form>
+          </section>
+        )}
+        {setupState === "stored" && configured === true && (
+          <div className="lumi-setup-card t-body-sm" role="status">
+            La clave se guardó en el Administrador de credenciales. Ya puedes hablar con Lumi.
+          </div>
         )}
         {turns.map((t, i) => (
           <div key={i} className={`lumi-msg ${t.role} t-body`}>
             {t.role === "assistant" ? inline(t.content) : t.content}
-            {t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
+            {"attached" in t && t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
           </div>
         ))}
         {busy && <div className="lumi-msg assistant t-body muted">Lumi está pensando…</div>}
@@ -146,7 +273,7 @@ export function LumiChat({ repoId }: { repoId: number | null }) {
           </div>
         )}
         <textarea
-          className="t-body"
+          className="t-body lumi-input"
           placeholder="Pregunta o pide un análisis…"
           aria-label="Mensaje para Lumi"
           value={draft}

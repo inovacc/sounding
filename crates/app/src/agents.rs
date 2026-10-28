@@ -39,6 +39,8 @@ const CALLS_PER_MINUTE: usize = 30;
 static BOOK: Mutex<Option<Book>> = Mutex::new(None);
 /// Minutes east of UTC of the person's clock, as the window last said.
 pub(crate) static UTC_OFFSET: AtomicI64 = AtomicI64::new(0);
+/// The repository the window has open (its index id), or -1 when none, as the window last said.
+pub(crate) static FOCUS: AtomicI64 = AtomicI64::new(-1);
 
 /// A ULID: 48 bits of milliseconds and 80 random bits, Crockford base 32.
 pub(crate) fn ulid() -> String {
@@ -67,7 +69,7 @@ pub(crate) fn registry_dir() -> Option<PathBuf> {
 }
 
 /// This installation's instance id, created once beside the index.
-fn instance_id(index_dir: &std::path::Path) -> String {
+pub(crate) fn instance_id(index_dir: &std::path::Path) -> String {
     let file = index_dir.join("lumi-instance");
     if let Ok(s) = std::fs::read_to_string(&file) {
         let s = s.trim();
@@ -170,7 +172,7 @@ pub(crate) fn forget(token_sha256: &str) -> bool {
     book().as_mut().is_some_and(|b| b.forget(token_sha256))
 }
 
-fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extra: Value) {
+pub(crate) fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extra: Value) {
     let mut v = json!({ "session": session, "agent": agent, "kind": kind });
     if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
         o.extend(e);
@@ -241,7 +243,7 @@ struct Paired {
     token_sha256: String,
 }
 
-fn bring_forward(app: &AppHandle) {
+pub(crate) fn bring_forward(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -403,7 +405,7 @@ async fn handle(
                 &name,
                 "call",
                 json!({
-                    "call": call, "tool": tool, "label": tools::label(&tool), "args": args, "follow": follow,
+                    "call": call, "tool": tool, "label": tools::label(&tool), "follow": follow,
                 }),
             );
             let offset = UTC_OFFSET.load(Ordering::Relaxed);
@@ -424,7 +426,7 @@ async fn handle(
                         session_id,
                         &name,
                         "result",
-                        json!({ "call": call, "tool": tool, "bytes": bytes, "truncated": truncated, "answer": json["answer"] }),
+                        json!({ "call": call, "tool": tool, "bytes": bytes, "truncated": truncated }),
                     );
                     json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": true, "json": json, "kinds": [tool], "bytes": bytes, "truncated": truncated } })
                 }

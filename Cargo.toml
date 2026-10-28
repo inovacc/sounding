@@ -13,11 +13,14 @@ domain = { path = "crates/domain" }
 git = { path = "crates/git" }
 index = { path = "crates/index" }
 cli = { path = "crates/cli" }
+complexity = { path = "../../crates/complexity/complexity" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
@@ -29,9 +32,13 @@ base64 = "0.23"
 tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
 xcap = "0.9"
 getrandom = "0.3"
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Foundation"] }
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tree-sitter = "0.27"
+tree-sitter-javascript = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23.2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

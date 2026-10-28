@@ -6,8 +6,12 @@ import "@fontsource/inter/600.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/700.css";
 import "./tokens.css";
+import "@xyflow/react/dist/style.css";
 import "./app.css";
 import { App } from "./App";
+import { StartupSplash } from "./StartupSplash";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauri } from "@tauri-apps/api/core";
 
 // Native behaviour: the browser's context menu appears only where text is edited, and images and
 // links are not dragged out of the window.
@@ -21,8 +25,9 @@ document.addEventListener("dragstart", (e) => {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing from index.html");
+const splashPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).has("splashscreen-preview");
 createRoot(root).render(
   <StrictMode>
-    <App />
+    {(isTauri() && getCurrentWindow().label === "splashscreen") || splashPreview ? <StartupSplash /> : <App />}
   </StrictMode>,
 );

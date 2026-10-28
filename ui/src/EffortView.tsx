@@ -1,6 +1,6 @@
-// The Esfuerzo tab: the repository's complexity as `cargo complexity` measures it — an overall
-// score from 0 to 100 with its T-shirt size, what each dimension contributed, and the hotspot
-// functions. Measured on demand from the working tree; nothing is written to the repository.
+// The Esfuerzo tab: the repository's complexity measured by Sounding's embedded analyzer — an
+// overall score from 0 to 100 with its T-shirt size, what each dimension contributed, and the
+// hotspot functions. Measured on demand from the working tree; nothing is written to the repository.
 import { useEffect, useState } from "react";
 import { api, errorText, type ChangeEstimate, type Effort } from "./api";
 import { BarChart, TshirtScale } from "./Charts";
@@ -35,7 +35,7 @@ export function EffortView({ repoId, reloadKey }: { repoId: number; reloadKey: n
   }, [repoId, reloadKey]);
 
   if (error) return <div className="t-body-sm err pad">No se pudo medir la complejidad: {error}</div>;
-  if (!data) return <div className="t-body-sm muted pad">Midiendo la complejidad del código (cargo complexity)…</div>;
+  if (!data) return <div className="t-body-sm muted pad">Midiendo la complejidad del código…</div>;
   const pct = (n: number | null | undefined) => (n == null ? "—" : `${n.toFixed(1)} %`);
   return (
     <div className="results insights" aria-label="Esfuerzo">
@@ -46,7 +46,7 @@ export function EffortView({ repoId, reloadKey }: { repoId: number; reloadKey: n
             Complejidad {data.score.toFixed(1)} / 100 · talla {data.size}
           </span>
           <span className="t-body-sm muted">
-            Medido con cargo complexity ({data.methodology}) sobre {data.revision.branch ?? "HEAD"} {data.revision.commit.slice(0, 10)}
+            Medido con el analizador integrado ({data.methodology}) sobre {data.revision.branch ?? "HEAD"} {data.revision.commit.slice(0, 10)}
             {data.revision.dirty ? " con cambios sin confirmar" : ""}. La talla mide la complejidad del código, no horas: convertirla en tiempo requiere
             calibrarla con el historial del equipo.
           </span>
@@ -142,7 +142,7 @@ function ChangeEstimator({ repoId }: { repoId: number }) {
     <section className="estimator" aria-label="Estimar un cambio">
       <span className="t-title text">Estimar un cambio</span>
       <span className="t-body-sm muted">
-        Describe el cambio con las palabras del código (nombres de módulos, funciones, pantallas). cargo complexity busca los archivos de los que trata en
+        Describe el cambio con las palabras del código (nombres de módulos, funciones, pantallas). Sounding busca los archivos de los que trata en
         el código, los comentarios y los commits, y mide cuánto cuesta tocarlos. Todo se calcula en este equipo.
       </span>
       <div className="estimator-row">

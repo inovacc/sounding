@@ -1,10 +1,11 @@
 # Sounding
-<!-- rev:009 (RFC 3339) 2026-10-27T00:52:58Z -->
+<!-- rev:017 (RFC 3339) 2026-10-28T12:19:10Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
-modified; what a scan reads is kept in a local SQLite index. Everything works offline except Lumi, the assistant
-panel on the right, which answers through the operator's AI platform (`ai.inovacc.dev`).
+modified; what a scan reads is kept in a local SQLite index. Everything works offline except Lumi, optional semantic
+indexing/search in Conocimiento (both use the operator's AI platform, `ai.inovacc.dev`), and update checks/downloads
+from Sounding's public GitHub releases.
 
 ## Install
 
@@ -21,23 +22,39 @@ which Windows 11 ships.
    against HEAD. **Archivos** lists the files at HEAD, with a filter. **Hallazgos** lists paths worth a look (names
    that usually hold secrets, large files, binaries, dependency or build folders); **Métricas** shows commits by month
    and author and size by extension, as D3 charts that grow into place (not under reduced motion), with a
-   tooltip on hover and a table for screen readers. **Esfuerzo** measures the code's complexity with `cargo complexity` (score
+   tooltip on hover and a table for screen readers. **Esfuerzo** measures the code's complexity with Sounding's integrated analyzer (score
    0–100 and T-shirt size XS–XXL, by dimension, with the hotspot functions) and sizes a change described in words
-   (the files it is about and its relative size; hours only with a calibration). **Conocimiento** holds documents
-   Lumi writes on request — what the repository is and does and does not, its version history, and the C4 model's
-   context, container and component levels with diagrams — kept in the index until rewritten.
-3. **Buscar** (top bar) finds commits by summary or id prefix and files by path, across all indexed repositories.
-4. **Lumi** opens from the tab on the right edge; whether it is open is remembered. Ask about the open
+   (the files it is about and its relative size; hours only with a calibration). **Conocimiento** includes a local
+   Tree-sitter code map, separate Understand Anything, Graphify and CodeGraph visualizations, semantic symbol search
+   through the platform's vector service, and documents Lumi writes on request. See [Knowledge and semantic search](docs/KNOWLEDGE.md)
+   for the data flow and configuration.
+3. **Buscar** (top bar) finds commits by summary or id prefix and files by path, across all indexed repositories. The icon beside the search switches between light and dark mode.
+4. **Lumi** opens from the tab on the right edge, whether or not you have indexed repositories; whether it is open is remembered. It receives the active Sounding section with each question. It can select another indexed repository and, when asked, read that repository's pull requests, issues, and comments through the official GitHub API using the authenticated `gh` CLI. The results are sent to `ai.inovacc.dev` for Lumi to analyze. Keep `gh` installed and authenticated with `gh auth login`. Ask about the open
    repository: Lumi sends your question and a summary of it (branch, HEAD, the last 30 commits with their author,
    the names and line counts of uncommitted changes) to `ai.inovacc.dev`, never a file's content, and changes
-   nothing. Its key is read from the Windows Credential Manager, entry service `sounding`, user `ai.inovacc.dev` (a key saved under the earlier service name `d-coder` is still read until 2026-11-26).
+   nothing. GitHub descriptions are not retrieved for lists; comment text is fetched only when requested. The requested GitHub results are sent to `ai.inovacc.dev` for analysis. If no platform key is detected, the chat shows a setup card: open https://platform.inovacc.dev, choose “AI services” / “Serviços de IA”, then “Create service” / “Criar serviço”, enable the “Chat” and “Knowledge” / “Conhecimento” capabilities, and copy the secret when it is shown (the platform shows it once). Paste it into the separate masked field in Lumi. Sounding checks the key with a request that has no model or messages, then saves it in Windows Credential Manager (service `sounding`, user `ai.inovacc.dev`) only for the accepted validation statuses. The existing Credential Manager entry still works, including a key under the earlier service name `d-coder` until 2026-11-26. The assumption that a validation error means the key authenticated is unproven until tried against the real platform with a real key; a 2xx response is treated as unreachable and is never saved.
    The camera button attaches a capture of the screen (Sounding's window left out), sent with the question; an image
    can also be pasted or dropped. The microphone's recording is sent to `ai.inovacc.dev` to be transcribed into the
    box. Neither the image nor the recording is kept.
 5. **Agents** reach Lumi through MCP: register `sounding mcp` (the installed `sounding.exe` with the argument `mcp`)
    as a stdio server in the agent. The first time, the Lumi panel shows an eight-digit code: read it to the agent,
    which presents it (`pair_claim`); the pairing is kept until you press Olvidar under "Agentes emparejados". Each
-   call shows in the panel and, with Seguir on, moves the window to what it reads. The tools only read.
+   call shows in the panel and, with Seguir on, moves the window to what it reads. The tools only read. Two of them are for agents
+   only: `search_code` counts and locates literal text in the files at HEAD (where and how often, never the text
+   itself), and `map_repository` outlines folders, languages, build manifests, tests and CI from the index.
+6. **Claude Code sessions** on this machine can write to Lumi: Lumi appears among them as `sounding-lumi`. A
+   session's first message waits in the panel until you press Permitir 1 h or Permitir 8 h (or Ignorar); with that
+   permission Lumi does what it asks and replies to that session. Asked for a self-check, Lumi runs every window
+   command, agent tool, command-line subcommand and its own tools once against one repository, compares each with
+   `git` and `gh`, and replies with PASA / FALLA / OMITIDO per component (what writes or sends is not run).
+
+An agent or session that talks to Lumi is shown with its product's logo (Claude, Codex, Gemini, Cursor, GitHub
+Copilot; a generic icon otherwise), marked "no verificado" because the product is only what the agent declares; while
+it is with Lumi, the logo also sits on the Lumi tab.
+
+**Configuración** (gear in the top bar) opens update controls. Installed builds check for a signed release at startup,
+then hourly for six checks and every two hours after that. If one is available, Sounding shows its changelog while it
+downloads and installs, then restarts. Development builds do not auto-install. Updates need an internet connection.
 
 The index lives at `%LOCALAPPDATA%\Sounding\index.sqlite`. Deleting that file empties the app; the repositories are
 untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved there on first start.
@@ -49,8 +66,19 @@ untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved
 
 ## Requirements
 
-Esfuerzo runs the installed `cargo-complexity` (`cargo install --locked --path crates/complexity/cli` in the
-monorepo); without it the tab says so. Lumi and Conocimiento need the platform key in the Windows Credential Manager.
+Esfuerzo includes the complexity analyzer in Sounding; it does not need a separate CLI installation. Its estimates show hours only when the repository has a `[calibration]` section in `complexity.toml`. Lumi and Conocimiento need the platform key in the Windows Credential Manager. Conocimiento's semantic indexing also needs `SOUNDING_ORGANIZATION_ID`, an enabled and ready platform vector database, and explicit confirmation before uploading symbol paths and signatures. The source files and graph stay local; embeddings and vectors are stored by the platform, not on the device. See [Knowledge and semantic search](docs/KNOWLEDGE.md).
+
+## Visual self-check
+
+To walk the seven main tabs and Lumi in a real WebView2 window, capture screenshots and write a JSON report:
+
+```powershell
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+cargo tauri dev --manifest-path crates/app/Cargo.toml
+```
+
+In another terminal, run `npm run selfcheck --prefix ui`. Images and `report.json` go to `ui/out/selfcheck/`.
+The check navigates the UI and reads rendered text/layout only; it does not invoke repository-writing commands.
 
 ## Build
 
@@ -60,5 +88,5 @@ Releases: [`docs/RELEASING.md`](docs/RELEASING.md).
 ## Known limitations
 
 See [`docs/ISSUES.md`](docs/ISSUES.md): Lumi keeps no
-conversation history and takes no actions, an agent pairs by an eight-digit code over a plaintext local link, search does not look inside files, and very large diffs and histories are
-capped.
+conversation history and takes no actions, an agent pairs by an eight-digit code over a plaintext local link, **Buscar** does not look inside files (only an agent's `search_code` does), and very
+large diffs and histories are capped.

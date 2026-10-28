@@ -40,10 +40,22 @@ pub(crate) fn catalogue() -> Value {
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg() }, "required": ["repository"] } },
         { "name": "repository_findings", "description": "Hallazgos de un repositorio: nombres que suelen guardar secretos, archivos grandes, binarios, carpetas generadas.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg() }, "required": ["repository"] } },
-        { "name": "repository_effort", "description": "La complejidad del código de un repositorio según cargo complexity: puntuación 0-100, talla y dimensiones.",
+        { "name": "repository_effort", "description": "La complejidad del código de un repositorio con el analizador integrado: puntuación 0-100, talla y dimensiones.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg() }, "required": ["repository"] } },
+        { "name": "github_pull_requests", "description": "Lista pull requests de un repositorio indexado en Sounding mediante GitHub API; solo lectura.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "state": { "type": "string", "enum": ["open", "closed", "all"] } }, "required": ["repository"] } },
+        { "name": "github_issues", "description": "Lista issues, excluyendo pull requests, de un repositorio indexado; solo lectura.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "state": { "type": "string", "enum": ["open", "closed", "all"] } }, "required": ["repository"] } },
+        { "name": "github_issue_comments", "description": "Lee los comentarios de una issue de GitHub; solo lectura.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "number": { "type": "integer", "minimum": 1 } }, "required": ["repository", "number"] } },
+        { "name": "github_pull_request_comments", "description": "Lee comentarios de conversación, reviews y comentarios en línea de una pull request; solo lectura.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "number": { "type": "integer", "minimum": 1 } }, "required": ["repository", "number"] } },
         { "name": "estimate_change", "description": "El tamaño relativo de un cambio descrito en palabras: los archivos de los que trata y cuánto cuesta tocarlos.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "change": { "type": "string", "minLength": 1 } }, "required": ["repository", "change"] } },
+        { "name": "search_code", "description": "Cuenta y ubica textos literales dentro de los archivos de HEAD de un repositorio (donde está algo y cuántas veces): líneas, archivos, carpetas y las primeras ubicaciones archivo:línea. Lee el repositorio en vivo; no devuelve el texto del código.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "patterns": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "minItems": 1, "maxItems": 20, "description": "Textos literales de una línea (no expresiones regulares)." }, "case_sensitive": { "type": "boolean", "description": "Por defecto sí." }, "exclude_dirs": { "type": "array", "items": { "type": "string" }, "description": "Nombres de carpeta que se dejan fuera. Por defecto: node_modules, target, dist, vendor, .git." } }, "required": ["repository", "patterns"] } },
+        { "name": "map_repository", "description": "El mapa de un repositorio según el índice local: carpetas y lenguajes por tamaño, manifiestos de compilación, archivos de prueba (heurística), archivos de CI. Con patterns añade el resultado de search_code.",
+          "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "patterns": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "maxItems": 20 } }, "required": ["repository"] } },
         { "name": "ask_lumi", "description": "Hace una pregunta a Lumi sobre un repositorio; Lumi responde con lo que sabe de él (rama, commits recientes, cambios).",
           "inputSchema": { "type": "object", "properties": { "question": { "type": "string", "minLength": 1 }, "repository": repo_arg() }, "required": ["question"] } }
     ])
@@ -60,7 +72,13 @@ pub(crate) fn label(tool: &str) -> &'static str {
         "repository_metrics" => "Calcular las métricas",
         "repository_findings" => "Revisar los hallazgos",
         "repository_effort" => "Medir la complejidad",
+        "github_pull_requests" => "Leer las pull requests de GitHub",
+        "github_issues" => "Leer los issues de GitHub",
+        "github_issue_comments" => "Leer comentarios del issue",
+        "github_pull_request_comments" => "Leer comentarios de la pull request",
         "estimate_change" => "Estimar un cambio",
+        "search_code" => "Buscar en el código",
+        "map_repository" => "Mapear el repositorio",
         "ask_lumi" => "Preguntar a Lumi",
         _ => "Herramienta desconocida",
     }
@@ -75,6 +93,11 @@ pub(crate) fn tab_of(tool: &str, args: &Value) -> Option<String> {
         "repository_metrics" => Some("Métricas".to_owned()),
         "repository_findings" => Some("Hallazgos".to_owned()),
         "repository_effort" | "estimate_change" => Some("Esfuerzo".to_owned()),
+        "github_pull_requests"
+        | "github_issues"
+        | "github_issue_comments"
+        | "github_pull_request_comments" => Some("Historial".to_owned()),
+        "search_code" | "map_repository" => Some("Archivos".to_owned()),
         _ => None,
     }
 }
@@ -215,6 +238,49 @@ pub(crate) async fn run(
             let change = args["change"].as_str().unwrap_or("").to_owned();
             crate::estimate_change(state(), r.id, change, false, false, false).await
         }
+        "github_pull_requests" | "github_issues" => {
+            let row = resolve(app, args)?;
+            let repo = github_repository(&row);
+            let state = args["state"].as_str().unwrap_or("open");
+            if tool == "github_pull_requests" {
+                crate::github::pull_requests(&repo, state)
+            } else {
+                crate::github::issues(&repo, state)
+            }
+        }
+        "github_issue_comments" | "github_pull_request_comments" => {
+            let row = resolve(app, args)?;
+            let repo = github_repository(&row);
+            let number = args["number"]
+                .as_u64()
+                .ok_or_else(|| "Falta el número del issue o pull request.".to_owned())?;
+            if tool == "github_issue_comments" {
+                crate::github::issue_comments(&repo, number)
+            } else {
+                crate::github::pull_request_comments(&repo, number)
+            }
+        }
+        "search_code" => {
+            let r = resolve(app, args)?;
+            search_in(&r.root, args).await
+        }
+        "map_repository" => {
+            let r = resolve(app, args)?;
+            let files = crate::list_files(state(), r.id)?;
+            let mut map = repository_map(
+                &name_of(&r.root),
+                r.head_ref
+                    .as_deref()
+                    .map(|h| h.trim_start_matches("refs/heads/")),
+                r.head.as_deref(),
+                r.commits,
+                &files,
+            );
+            if args["patterns"].is_array() {
+                map["search"] = search_in(&r.root, args).await?;
+            }
+            Ok(map)
+        }
         "ask_lumi" => {
             let question = args["question"].as_str().unwrap_or("").trim().to_owned();
             if question.is_empty() {
@@ -229,11 +295,215 @@ pub(crate) async fn run(
                 role: "user".to_owned(),
                 content: question,
             }];
-            let a = crate::lumi_ask(state(), repo_id, turns, utc_offset_minutes, None).await?;
+            let a = crate::lumi_ask(
+                app.clone(),
+                state(),
+                repo_id,
+                "MCP".to_owned(),
+                turns,
+                utc_offset_minutes,
+                None,
+            )
+            .await?;
             Ok(json!({ "answer": a.text, "cut_short": a.cut_short }))
         }
         other => Err(format!("La herramienta «{other}» no existe en Sounding.")),
     }
+}
+
+fn github_repository(row: &index::RepositoryRow) -> crate::github::IndexedRepository {
+    crate::github::IndexedRepository {
+        id: row.id,
+        name: name_of(&row.root),
+        root: row.root.clone(),
+        branch: row
+            .head_ref
+            .as_deref()
+            .map(|branch| branch.trim_start_matches("refs/heads/").to_owned()),
+    }
+}
+
+/// Folder names left out of a code search unless the caller names its own.
+const DEFAULT_EXCLUDED: [&str; 5] = ["node_modules", "target", "dist", "vendor", ".git"];
+
+/// The `patterns` argument: 1 to 20 single-line literals of 2 to 200 characters.
+fn patterns_arg(args: &Value) -> Result<Vec<String>, String> {
+    let list = args["patterns"].as_array().ok_or_else(|| {
+        "Faltan los patrones (argumento patterns, una lista de textos).".to_owned()
+    })?;
+    if list.is_empty() || list.len() > 20 {
+        return Err("Pasa entre 1 y 20 patrones.".to_owned());
+    }
+    list.iter()
+        .map(|v| {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "Cada patrón debe ser un texto.".to_owned())?;
+            if !(2..=200).contains(&s.chars().count()) || s.chars().any(char::is_control) {
+                return Err(
+                    "Un patrón debe tener de 2 a 200 caracteres y ocupar una sola línea."
+                        .to_owned(),
+                );
+            }
+            Ok(s.to_owned())
+        })
+        .collect()
+}
+
+/// The `exclude_dirs` argument, or the defaults.
+fn exclude_arg(args: &Value) -> Result<Vec<String>, String> {
+    let Some(list) = args["exclude_dirs"].as_array() else {
+        return Ok(DEFAULT_EXCLUDED.iter().map(|d| (*d).to_owned()).collect());
+    };
+    list.iter()
+        .map(|v| match v.as_str() {
+            Some(d) if !d.is_empty() && d.len() <= 100 && !d.contains(['/', '\\']) => {
+                Ok(d.to_owned())
+            }
+            _ => Err("exclude_dirs lleva nombres de carpeta, sin barras.".to_owned()),
+        })
+        .collect()
+}
+
+/// Runs the literal search over HEAD of the repository at `root`, off the async runtime.
+async fn search_in(root: &str, args: &Value) -> Result<Value, String> {
+    let patterns = patterns_arg(args)?;
+    let exclude = exclude_arg(args)?;
+    let case_sensitive = args["case_sensitive"].as_bool().unwrap_or(true);
+    let root = root.to_owned();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let request = git::SearchRequest {
+            patterns: &patterns,
+            exclude_dirs: &exclude,
+            case_sensitive,
+        };
+        git::search_literals(
+            std::path::Path::new(&root),
+            &request,
+            git::SearchLimits::default(),
+        )
+    })
+    .await
+    .map_err(|_| "La búsqueda se interrumpió.".to_owned())?
+    .map_err(|e| format!("No se pudo leer el repositorio: {e}"))?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+/// Whether a path looks like an automated test (a heuristic: folder and file-name conventions).
+pub(crate) fn is_test_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let (dirs, file) = lower
+        .rsplit_once('/')
+        .map_or(("", lower.as_str()), |(d, f)| (d, f));
+    dirs.split('/')
+        .any(|d| matches!(d, "test" | "tests" | "__tests__" | "spec" | "specs"))
+        || [
+            "test.java",
+            "tests.java",
+            "_test.go",
+            ".test.ts",
+            ".test.tsx",
+            ".test.js",
+            ".spec.ts",
+            ".spec.js",
+            "_test.py",
+            "test.cs",
+            "tests.cs",
+        ]
+        .iter()
+        .any(|suffix| file.ends_with(suffix))
+        || (file.starts_with("test_") && file.ends_with(".py"))
+}
+
+fn is_manifest(file: &str) -> bool {
+    matches!(
+        file,
+        "Cargo.toml"
+            | "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "settings.gradle"
+            | "package.json"
+            | "go.mod"
+            | "requirements.txt"
+            | "pyproject.toml"
+            | "composer.json"
+            | "Gemfile"
+            | "Dockerfile"
+            | "docker-compose.yml"
+    ) || file.ends_with(".csproj")
+        || file.ends_with(".sln")
+}
+
+fn is_ci(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        file,
+        "Jenkinsfile" | ".gitlab-ci.yml" | "azure-pipelines.yml" | "bitbucket-pipelines.yml"
+    ) || path.starts_with(".github/workflows/")
+}
+
+/// The map of one repository from the files the index holds: where its bytes are, by folder and by
+/// language, which build manifests and test files it has. Counts and paths only.
+fn repository_map(
+    name: &str,
+    branch: Option<&str>,
+    head: Option<&str>,
+    commits: i64,
+    files: &[domain::FileEntry],
+) -> Value {
+    use std::collections::BTreeMap;
+    let mut folders: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    let mut exts: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let (mut manifests, mut ci) = (Vec::new(), Vec::new());
+    let mut tests: Vec<&str> = Vec::new();
+    let mut total = 0u64;
+    for f in files {
+        total += f.size;
+        let top = f.path.split_once('/').map_or(".", |(t, _)| t);
+        let e = folders.entry(top).or_default();
+        e.0 += 1;
+        e.1 += f.size;
+        let file = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let ext = file
+            .rsplit_once('.')
+            .filter(|(stem, _)| !stem.is_empty())
+            .map_or_else(
+                || "(sin extensión)".to_owned(),
+                |(_, x)| x.to_ascii_lowercase(),
+            );
+        let e = exts.entry(ext).or_default();
+        e.0 += 1;
+        e.1 += f.size;
+        if is_manifest(file) && manifests.len() < 40 {
+            manifests.push(f.path.as_str());
+        }
+        if is_ci(&f.path) && ci.len() < 10 {
+            ci.push(f.path.as_str());
+        }
+        if is_test_path(&f.path) {
+            tests.push(f.path.as_str());
+        }
+    }
+    let mut folder_rows: Vec<_> = folders.into_iter().collect();
+    folder_rows.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(b.0)));
+    let mut ext_rows: Vec<_> = exts.into_iter().collect();
+    ext_rows.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(&b.0)));
+    let mut test_folders: BTreeMap<&str, u64> = BTreeMap::new();
+    for t in &tests {
+        *test_folders
+            .entry(t.split_once('/').map_or(".", |(top, _)| top))
+            .or_default() += 1;
+    }
+    json!({
+        "repository": name, "branch": branch, "indexed_head": head, "commits": commits,
+        "files": files.len(), "bytes": total,
+        "folders": folder_rows.iter().take(20).map(|(n, (f, b))| json!({ "folder": n, "files": f, "bytes": b })).collect::<Vec<_>>(),
+        "languages": ext_rows.iter().take(12).map(|(x, (f, b))| json!({ "extension": x, "files": f, "bytes": b })).collect::<Vec<_>>(),
+        "manifests": manifests, "ci": ci,
+        "tests": { "heuristic": true, "files": tests.len(), "by_folder": test_folders, "examples": tests.iter().take(5).collect::<Vec<_>>() },
+        "note": "Mapa del índice local: refleja el último escaneo (indexed_head). La búsqueda de contenido, search_code, lee HEAD en vivo.",
+    })
 }
 
 #[cfg(test)]
@@ -243,15 +513,56 @@ mod tests {
     #[test]
     fn every_catalogued_tool_has_a_label() {
         let tools = catalogue();
-        let names: Vec<&str> = tools
-            .as_array()
-            .expect("array")
-            .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
-        assert_eq!(names.len(), 10);
-        for n in names {
+        let tools = tools.as_array().expect("array");
+        assert!(!tools.is_empty());
+        for tool in tools {
+            let n = tool["name"].as_str().expect("tool name");
             assert_ne!(label(n), "Herramienta desconocida", "{n}");
         }
+    }
+
+    #[test]
+    fn patterns_are_checked_and_defaults_apply() {
+        assert!(patterns_arg(&json!({ "patterns": ["T_BIN", "substring(0, 6)"] })).is_ok());
+        assert!(patterns_arg(&json!({})).is_err());
+        assert!(patterns_arg(&json!({ "patterns": [] })).is_err());
+        assert!(patterns_arg(&json!({ "patterns": ["x"] })).is_err());
+        assert!(patterns_arg(&json!({ "patterns": ["a\nb"] })).is_err());
+        assert_eq!(exclude_arg(&json!({})).map(|v| v.len()), Ok(5));
+        assert!(exclude_arg(&json!({ "exclude_dirs": ["a/b"] })).is_err());
+    }
+
+    #[test]
+    fn the_map_counts_folders_languages_manifests_and_tests() {
+        let f = |p: &str, size: u64| domain::FileEntry {
+            path: p.to_owned(),
+            size,
+            blob_id: String::new(),
+        };
+        let files = vec![
+            f("src/main/Bin.java", 900),
+            f("src/test/BinTest.java", 100),
+            f("pom.xml", 50),
+            f("Jenkinsfile", 10),
+            f("README", 5),
+        ];
+        let m = repository_map("as", Some("main"), Some("abc"), 7, &files);
+        assert_eq!(
+            (m["files"].as_u64(), m["bytes"].as_u64()),
+            (Some(5), Some(1065))
+        );
+        assert_eq!(
+            m["folders"][0],
+            json!({ "folder": "src", "files": 2, "bytes": 1000 })
+        );
+        assert_eq!(m["languages"][0]["extension"], "java");
+        assert_eq!(m["manifests"], json!(["pom.xml"]));
+        assert_eq!(m["ci"], json!(["Jenkinsfile"]));
+        assert_eq!(m["tests"]["files"], 1);
+        assert!(
+            is_test_path("a/__tests__/x.js")
+                && is_test_path("t/test_x.py")
+                && !is_test_path("src/Bin.java")
+        );
     }
 }

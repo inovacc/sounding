@@ -20,9 +20,12 @@ domain.workspace = true
 git.workspace = true
 index.workspace = true
 cli.workspace = true
+complexity.workspace = true
 serde.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-updater.workspace = true
+tauri-plugin-process.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
 keyring.workspace = true
@@ -32,6 +35,10 @@ image.workspace = true
 tokio.workspace = true
 getrandom.workspace = true
 sha2.workspace = true
+tree-sitter.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

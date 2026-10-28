@@ -11,6 +11,15 @@ const svg = (size: number, body: ReactNode) => (
   </svg>
 );
 
+export const SearchIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <>
+      <circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="m10.5 10.5 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </>,
+  );
+
 export const AgentIcon = ({ size = 16 }: P) =>
   svg(
     size,
@@ -40,6 +49,59 @@ export const CloseIcon = ({ size = 16 }: P) =>
       clipRule="evenodd"
       d="M4.28 3.22C4.13 3.08 3.94 3.01 3.75 3.01C3.56 3.02 3.37 3.1 3.23 3.23C3.1 3.37 3.02 3.56 3.01 3.75C3.01 3.94 3.08 4.13 3.22 4.28L6.94 8L3.22 11.72C3.14 11.78 3.08 11.87 3.04 11.96C3 12.05 2.98 12.15 2.98 12.25C2.97 12.35 2.99 12.45 3.03 12.54C3.07 12.64 3.12 12.72 3.2 12.79C3.27 12.87 3.35 12.92 3.45 12.96C3.54 13 3.64 13.02 3.74 13.01C3.84 13.01 3.94 12.99 4.03 12.95C4.12 12.91 4.21 12.85 4.28 12.78L8 9.06L11.72 12.78C11.78 12.85 11.87 12.91 11.96 12.95C12.05 12.99 12.15 13.01 12.25 13.01C12.35 13.02 12.45 13 12.54 12.96C12.64 12.92 12.72 12.87 12.79 12.79C12.87 12.72 12.92 12.64 12.96 12.54C13 12.45 13.02 12.35 13.01 12.25C13.01 12.15 12.99 12.05 12.95 11.96C12.91 11.87 12.85 11.78 12.78 11.72L9.06 8L12.78 4.28C12.91 4.13 12.98 3.94 12.98 3.75C12.97 3.56 12.89 3.37 12.76 3.23C12.62 3.1 12.43 3.02 12.24 3.01C12.05 3.01 11.86 3.08 11.72 3.22L8 6.94L4.28 3.22Z"
     />,
+  );
+
+export const SunIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <>
+      <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.5" />
+      <path
+        d="M8 1.5v1.25M8 13.25v1.25M14.5 8h-1.25M2.75 8H1.5m11.1-4.6-.88.88M4.28 11.72l-.88.88m9.2 0-.88-.88M4.28 4.28l-.88-.88"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </>,
+  );
+
+export const MoonIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <path
+      d="M13.7 10.15A6 6 0 0 1 5.85 2.3 6 6 0 1 0 13.7 10.15Z"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />,
+  );
+
+export const SettingsIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <>
+      <path d="M6.55 1.5h2.9l.39 1.67c.38.14.73.34 1.04.6l1.67-.4 1.45 2.5-1.28 1.15c.06.41.06.83 0 1.24L14 9.4l-1.45 2.5-1.67-.4c-.31.26-.66.46-1.04.6l-.39 1.67h-2.9l-.39-1.67c-.38-.14-.73-.34-1.04-.6l-1.67.4L2 9.4l1.28-1.14a4.4 4.4 0 0 1 0-1.25L2 5.86l1.45-2.5 1.67.4c.31-.26.66-.46 1.04-.6L6.55 1.5Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <circle cx="8" cy="7.99" r="2.05" stroke="currentColor" strokeWidth="1.3" />
+    </>,
+  );
+
+export const ChevronLeftIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <path d="m10 3.5-4.5 4.5 4.5 4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  );
+
+export const ChevronRightIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <path d="m6 3.5 4.5 4.5L6 12.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
+  );
+
+export const ChevronDownIcon = ({ size = 16 }: P) =>
+  svg(
+    size,
+    <path d="m3.5 6 4.5 4.5L12.5 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />,
   );
 
 export const CameraIcon = ({ size = 16 }: P) =>

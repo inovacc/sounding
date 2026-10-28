@@ -1,15 +1,15 @@
 # Backlog
-<!-- rev:002 (RFC 3339) 2026-10-27T00:52:58Z -->
+<!-- rev:005 (RFC 3339) 2026-10-28T11:52:19Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
 | Id | Since | Work | Source |
 |---|---|---|---|
-| B-1 | 2026-10-26 | Simulate a feature across repositories: which repositories it touches and how they depend on each other, the complexity impact in each (`cargo complexity`), and the effort in hours by Prumo's method | Operator, 2026-10-26: *"Terminar MCP y luego esto"*; *"prumo en su logica ya resolvio eso"* |
+| B-1 | 2026-10-26 | Simulate a feature across repositories: which repositories it touches and how they depend on each other, the complexity impact in each (`cargo complexity`), and the effort in hours by Prumo's method. **Partly delivered 2026-10-27** (operator's order, *"Medir primero"*): the measuring side, `search_code` and `map_repository` for agents, and Prumo's `estimate_change`. Still open: Prumo's Lumi asking Sounding directly, and the cross-repository dependencies and complexity impact | Operator, 2026-10-26: *"Terminar MCP y luego esto"*; *"prumo en su logica ya resolvio eso"* |
 | B-2 | 2026-10-26 | Pair agents as the Lumi specification requires: a six-digit code over X25519 with a commitment round, confirmed with a Sounding credential (a PIN Sounding does not have yet), and a Noise session bound to the agent's key. It replaces the eight-digit code and bearer token, which the spec deprecates for new pairings | `spec/14` section 4.1 step 4, section 4.8 step 1; [conformance reading](lumi/conformance/2026-10-26-sounding-capture-voice-mcp.md) |
 | B-3 | 2026-10-26 | Scope grants per tool and repository for paired agents | `spec/14` section 4.3; reading above |
 | B-4 | 2026-10-26 | Lumi sessions and records: conversations that survive "Nueva conversación" and a restart, and audit rows for agent calls | `spec/08`; `ISSUES.md` I-8 |
 | B-5 | 2026-10-26 | A Sounding mode in the Figma `App` collection, so the app stops using the provisional accent | `ISSUES.md` I-4 |
 | B-6 | 2026-10-26 | Remove what reads the product's earlier name: the `%LOCALAPPDATA%\d-coder` folder move (`crates/index`), the `d-coder` and `d-coder agente` credential services (`crates/app/src/lumi.rs`, `bridge.rs`). Deprecated 2026-10-26, removal 2026-11-26 or later, in a cleanup commit of its own | Breaking-change policy (30 days) |
-| B-7 | 2026-10-26 | Self-update: register the Tauri updater plugin (the signing key and public key already exist) and publish a `latest.json`, so an installed copy finds a new release | `docs/RELEASING.md` |
-| B-8 | 2026-10-26 | Link Lumi with the Claude Code sessions on this machine (list, be listed, send, receive), as `spec/14` section 4.13 proposes; the "lumi" session asked for it | Cross-session request, 2026-10-26 |
+| B-8 | 2026-10-26 | Link Lumi with the Claude Code sessions on this machine (list, be listed, send, receive), as `spec/14` section 4.13 proposes; the "lumi" session asked for it. **Built 2026-10-28, not yet observed in use**: Lumi is listed as `sounding-lumi`, holds a session's message until the person grants that session for 1 or 8 hours, then acts and replies; on order it runs the self-check and replies with the report (`ISSUES.md` I-15). Still open: the conformance reading for section 4.13 | Cross-session request, 2026-10-26; operator, 2026-10-28 (*"Permiso por sesión"*) |
+| B-9 | 2026-10-28 | Exercise Knowledge end to end in the desktop app with an authorized platform organization: configure the organization ID, confirm signature upload, index and search a real repository, and check stale-vector cleanup. Also decide whether the Graphify and CodeGraph views should remain Sounding adapters or invoke their imported upstream analyzers. | Alignment, 2026-10-27; current platform organization and desktop runtime have not been exercised |

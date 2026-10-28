@@ -13,6 +13,12 @@ export interface RepositoryRow {
   scanned_at: number;
 }
 
+export interface GitHubRemoteRow {
+  repo_id: number;
+  owner: string | null;
+  name: string | null;
+}
+
 export interface CommitInfo {
   id: string;
   parents: string[];
@@ -118,6 +124,38 @@ export interface KnowledgeEntry {
   doc: KnowledgeDoc | null;
 }
 
+export interface KnowledgeGraphNode {
+  id: string;
+  label: string;
+  kind: string;
+  path: string;
+  line: number;
+  content: string | null;
+}
+
+export interface KnowledgeGraphEdge {
+  source: string;
+  target: string;
+  kind: string;
+}
+
+export interface KnowledgeGraph {
+  repo_id: number;
+  repository_name: string;
+  head: string;
+  truncated: boolean;
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+}
+
+export interface KnowledgeSourceFile {
+  path: string;
+  language: string;
+  content: string;
+  sizeBytes: number;
+  lineCount: number;
+}
+
 export interface ChangeEstimate {
   size: string;
   tshirt: string;
@@ -149,7 +187,12 @@ export interface LumiAnswer {
   prompt_tokens: number;
   completion_tokens: number;
   cut_short: boolean;
+  selected_repo_id?: number;
+  organization_view?: string;
+  activities: string[];
 }
+
+export type LumiSetupResult = "stored" | "rejected" | "unreachable" | "malformed";
 
 export interface CommitDiff {
   commit: string;
@@ -193,21 +236,27 @@ export interface ScanReport {
 export const api = {
   indexLocation: () => invoke<string>("index_location"),
   repositories: () => invoke<RepositoryRow[]>("list_repositories"),
+  githubRemoteRepositories: () => invoke<GitHubRemoteRow[]>("github_remote_repositories"),
   commits: (repoId: number, offset: number, limit: number) =>
     invoke<CommitInfo[]>("list_commits", { repoId, offset, limit }),
   commitDiff: (repoId: number, commit: string) => invoke<CommitDiff>("commit_diff", { repoId, commit }),
   files: (repoId: number) => invoke<FileEntry[]>("list_files", { repoId }),
   worktree: (repoId: number) => invoke<WorktreeDiff>("worktree_diff", { repoId }),
   lumiStatus: () => invoke<boolean>("lumi_status"),
+  lumiSaveKey: (apiKey: string) => invoke<void>("lumi_save_key", { apiKey }),
+  lumiConfigureKey: (key: string) => invoke<LumiSetupResult>("lumi_configure_key", { key }),
   effort: (repoId: number) => invoke<Effort>("repository_effort", { repoId }),
   estimateChange: (repoId: number, change: string, flags: { externalIntegration: boolean; schemaChange: boolean; migration: boolean }) =>
     invoke<ChangeEstimate>("estimate_change", { repoId, change, ...flags }),
   knowledge: (repoId: number) => invoke<KnowledgeEntry[]>("knowledge_list", { repoId }),
+  knowledgeGraph: (repoId: number) => invoke<KnowledgeGraph>("knowledge_graph", { repoId }),
+  knowledgeSourceFile: (repoId: number, path: string) =>
+    invoke<KnowledgeSourceFile>("knowledge_source_file", { repoId, path }),
   knowledgeGenerate: (repoId: number, doc: string) =>
     invoke<KnowledgeDoc>("knowledge_generate", { repoId, doc, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
   insights: (repoId: number) => invoke<Insights>("repository_insights", { repoId, utcOffsetMinutes: -new Date().getTimezoneOffset() }),
-  lumiAsk: (repoId: number | null, turns: LumiTurn[], image: LumiImage | null = null) =>
-    invoke<LumiAnswer>("lumi_ask", { repoId, turns, utcOffsetMinutes: -new Date().getTimezoneOffset(), image }),
+  lumiAsk: (repoId: number | null, turns: LumiTurn[], image: LumiImage | null = null, currentView = "Inicio") =>
+    invoke<LumiAnswer>("lumi_ask", { repoId, turns, utcOffsetMinutes: -new Date().getTimezoneOffset(), image, currentView }),
   lumiCaptureScreen: () => invoke<LumiImage>("lumi_capture_screen"),
   lumiReadImage: (path: string) => invoke<LumiImage>("lumi_read_image", { path }),
   lumiTranscribe: (mimeType: string, data: string) => invoke<string>("lumi_transcribe", { audio: { mime_type: mimeType, data } }),

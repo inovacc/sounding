@@ -5,13 +5,45 @@
 //! so a path outside an authorized root is never reached by walking upward.
 
 mod diff;
+mod search;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub use diff::{DiffLimits, commit_diff, worktree_diff};
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot};
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
+pub use search::{
+    Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
+};
+
+// libgit2 exposes owner validation as a process-wide option, not a per-repository
+// setting. Serialize every open and turn the check off only for that open; restore
+// it before releasing the lock. Paths passed to `open` come from an explicit scan
+// request or the local index populated by one.
+static REPOSITORY_OPEN_LOCK: Mutex<()> = Mutex::new(());
+
+struct OwnerValidationGuard;
+
+impl OwnerValidationGuard {
+    #[allow(unsafe_code)]
+    fn disable_for_explicit_open() -> Result<Self, git2::Error> {
+        // SAFETY: REPOSITORY_OPEN_LOCK is held by the caller; this crate is the
+        // only libgit2 repository opener in Sounding. Drop restores validation.
+        unsafe { git2::opts::set_verify_owner_validation(false)? };
+        Ok(Self)
+    }
+}
+
+impl Drop for OwnerValidationGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: the guard is created only while REPOSITORY_OPEN_LOCK is held,
+        // and its lifetime ends before the lock guard is dropped.
+        let _ = unsafe { git2::opts::set_verify_owner_validation(true) };
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -26,12 +58,38 @@ pub enum GitError {
     },
     #[error("git read failed")]
     Git(#[from] git2::Error),
+    #[error("repository open lock poisoned")]
+    OpenLockPoisoned,
 }
 
 /// Limits applied to one scan.
 #[derive(Debug, Clone, Copy)]
 pub struct ScanLimits {
     pub max_commits: usize,
+}
+
+/// GitHub owner and repository parsed from an existing local Git remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubRepository {
+    pub owner: String,
+    pub name: String,
+}
+
+/// One matching line in an indexed HEAD blob; the source text itself is not returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSearchHit {
+    pub path: String,
+    pub line: usize,
+    pub matched_terms: Vec<String>,
+    pub score: usize,
+}
+
+/// Bounded result from searching committed text blobs in a repository's indexed HEAD.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSearchResult {
+    pub hits: Vec<CodeSearchHit>,
+    pub files_searched: usize,
+    pub truncated: bool,
 }
 
 impl Default for ScanLimits {
@@ -93,6 +151,10 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
 
 fn open(path: &Path) -> Result<Repository, GitError> {
     let root = canonical_root(path)?;
+    let _lock = REPOSITORY_OPEN_LOCK
+        .lock()
+        .map_err(|_| GitError::OpenLockPoisoned)?;
+    let _owner_validation = OwnerValidationGuard::disable_for_explicit_open()?;
     Repository::open_ext(
         &root,
         RepositoryOpenFlags::NO_SEARCH,
@@ -101,6 +163,58 @@ fn open(path: &Path) -> Result<Repository, GitError> {
     .map_err(|e| match e.code() {
         ErrorCode::NotFound => GitError::NotARepository { path: root },
         _ => GitError::Git(e),
+    })
+}
+
+/// Reads a repository's configured GitHub remote without making a network request.
+/// `origin` is preferred; another configured GitHub remote is used if origin is absent.
+///
+/// # Errors
+/// Fails if the path cannot be opened or Git cannot read its remote configuration.
+pub fn github_repository(path: &Path) -> Result<Option<GitHubRepository>, GitError> {
+    let repo = open(path)?;
+    let remotes = repo.remotes()?;
+    let mut names = remotes
+        .iter()
+        .flatten()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    names.sort_by_key(|name| name != "origin");
+    for name in names {
+        let remote = repo.find_remote(&name)?;
+        if let Some(url) = remote.url()
+            && let Some(repository) = parse_github_remote(url)
+        {
+            return Ok(Some(repository));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_github_remote(url: &str) -> Option<GitHubRepository> {
+    let path = if let Some((_, rest)) = url.split_once("://") {
+        let (authority, path) = rest.split_once('/')?;
+        let host = authority.rsplit('@').next()?;
+        host.eq_ignore_ascii_case("github.com").then_some(path)?
+    } else if let Some((authority, path)) = url.split_once(':') {
+        let host = authority.rsplit('@').next()?;
+        host.eq_ignore_ascii_case("github.com").then_some(path)?
+    } else {
+        return None;
+    };
+    let path = path
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(path.trim_end_matches('/'));
+    let mut parts = path.split('/');
+    let owner = parts.next()?.trim();
+    let name = parts.next()?.trim();
+    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(GitHubRepository {
+        owner: owner.to_owned(),
+        name: name.to_owned(),
     })
 }
 
@@ -124,6 +238,125 @@ pub fn blob_text(path: &Path, blob_id: &str, max_bytes: usize) -> Result<Option<
         Err(_) => return Ok(None),
     };
     Ok(Some(text.to_owned()))
+}
+
+/// Searches a bounded set of text blobs from an indexed HEAD. Only matching paths and line
+/// numbers leave this function; source lines are never returned. The repository is opened once.
+///
+/// # Errors
+/// Fails when the repository path cannot be opened.
+pub fn search_head(
+    path: &Path,
+    files: &[FileEntry],
+    terms: &[String],
+    max_results: usize,
+) -> Result<CodeSearchResult, GitError> {
+    const MAX_FILES: usize = 10_000;
+    const MAX_BLOB_BYTES: u64 = 512 * 1024;
+    const MAX_TERMS: usize = 8;
+
+    let terms: Vec<(String, String)> = terms
+        .iter()
+        .take(MAX_TERMS)
+        .filter_map(|term| {
+            let term = term.trim();
+            (term.chars().count() >= 2 && term.chars().count() <= 64)
+                .then(|| (term.to_owned(), term.to_lowercase()))
+        })
+        .collect();
+    if terms.is_empty() {
+        return Ok(CodeSearchResult {
+            hits: Vec::new(),
+            files_searched: 0,
+            truncated: false,
+        });
+    }
+
+    let repo = open(path)?;
+    let mut hits = Vec::new();
+    let candidates = files.iter().take(MAX_FILES);
+    let mut files_searched = 0;
+    for file in candidates {
+        if file.size > MAX_BLOB_BYTES || !is_searchable_text(&file.path) {
+            continue;
+        }
+        files_searched += 1;
+        let Ok(oid) = Oid::from_str(&file.blob_id) else {
+            continue;
+        };
+        let Ok(blob) = repo.find_blob(oid) else {
+            continue;
+        };
+        if blob.is_binary() {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(blob.content()) else {
+            continue;
+        };
+        let mut best: Option<(usize, usize, Vec<String>)> = None;
+        for (line_index, line) in text.lines().enumerate() {
+            let lowered = line.to_lowercase();
+            let matched: Vec<String> = terms
+                .iter()
+                .filter(|(_, needle)| lowered.contains(needle))
+                .map(|(original, _)| original.clone())
+                .collect();
+            if best
+                .as_ref()
+                .is_none_or(|(score, _, _)| matched.len() > *score)
+            {
+                best = Some((matched.len(), line_index + 1, matched));
+            }
+        }
+        if let Some((score, line, matched_terms)) = best.filter(|(score, _, _)| *score > 0) {
+            hits.push(CodeSearchHit {
+                path: file.path.clone(),
+                line,
+                matched_terms,
+                score,
+            });
+        }
+    }
+    hits.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    hits.truncate(max_results.clamp(1, 20));
+    Ok(CodeSearchResult {
+        hits,
+        files_searched,
+        truncated: files.len() > MAX_FILES,
+    })
+}
+
+fn is_searchable_text(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "rs" | "js"
+                    | "jsx"
+                    | "ts"
+                    | "tsx"
+                    | "py"
+                    | "go"
+                    | "java"
+                    | "kt"
+                    | "cs"
+                    | "cpp"
+                    | "h"
+                    | "hpp"
+                    | "md"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "json"
+            )
+        })
 }
 
 /// Reads HEAD, references, the HEAD tree's files and up to

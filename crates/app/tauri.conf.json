@@ -23,7 +23,21 @@
         "height": 900,
         "minWidth": 1024,
         "minHeight": 640,
-        "decorations": false
+        "maximized": true,
+        "decorations": false,
+        "create": false
+      },
+      {
+        "label": "splashscreen",
+        "title": "Sounding",
+        "width": 420,
+        "height": 260,
+        "resizable": false,
+        "decorations": false,
+        "center": true,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "visible": true
       }
     ],
     "security": {
@@ -32,6 +46,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "nsis"
     ],
@@ -40,5 +55,12 @@
       "icons/128x128.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1NzkyMUY4RkUwNUVCOEIKUldTTDZ3WCsrQ0Y1OWFPRFJzdVk1YnRlR0tCdkhPMU1LT3NCZzBmMXhVYVZNM1VWUkQ4YWszMFMK",
+      "endpoints": ["https://github.com/inovacc/sounding/releases/latest/download/latest.json"],
+      "windows": { "installMode": "quiet" }
+    }
   }
 }

@@ -18,6 +18,8 @@ pub enum IndexError {
     SchemaTooNew { found: i64, supported: i64 },
     #[error("repository {0} is not in the index")]
     UnknownRepository(String),
+    #[error("embedding vector is empty or contains a non-finite value")]
+    InvalidEmbedding,
 }
 
 /// Ordered migrations; entry `n` moves the schema from version `n` to `n + 1`.
@@ -69,6 +71,33 @@ CREATE TABLE knowledge (
     generated_at INTEGER NOT NULL,
     PRIMARY KEY (repo_id, doc)
 );
+",
+    r"
+CREATE TABLE knowledge_graphs (
+    repo_id      INTEGER PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+    head         TEXT NOT NULL,
+    graph_json   TEXT NOT NULL,
+    generated_at INTEGER NOT NULL
+);
+CREATE TABLE knowledge_embeddings (
+    repo_id      INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    node_id      TEXT NOT NULL,
+    head         TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    dimensions   INTEGER NOT NULL,
+    vector       BLOB NOT NULL,
+    PRIMARY KEY (repo_id, node_id)
+);
+CREATE INDEX knowledge_embeddings_by_head ON knowledge_embeddings(repo_id, head);
+",
+    r"
+CREATE TABLE knowledge_vector_refs (
+    repo_id    INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    head       TEXT NOT NULL,
+    vector_id  TEXT NOT NULL,
+    PRIMARY KEY (repo_id, head, vector_id)
+);
+CREATE INDEX knowledge_vector_refs_by_repo ON knowledge_vector_refs(repo_id, head);
 ",
 ];
 
@@ -150,6 +179,14 @@ pub struct FileHit {
     pub repo_id: i64,
     pub path: String,
     pub size: i64,
+}
+
+/// An embedding vector kept only in Sounding's local SQLite index.
+#[derive(Debug, Clone)]
+pub struct KnowledgeEmbedding {
+    pub node_id: String,
+    pub model: String,
+    pub vector: Vec<f32>,
 }
 
 /// `q` as a LIKE operand matched literally, with `\` as the escape character.
@@ -345,6 +382,184 @@ impl Index {
              ON CONFLICT(repo_id, doc) DO UPDATE SET markdown = excluded.markdown, head = excluded.head,
              model = excluded.model, generated_at = excluded.generated_at",
             params![repo_id, doc.doc, doc.markdown, doc.head, doc.model, doc.generated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Loads the parsed source graph only when it describes the repository's current HEAD.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn knowledge_graph(&self, repo_id: i64, head: &str) -> Result<Option<String>, IndexError> {
+        self.conn
+            .query_row(
+                "SELECT graph_json FROM knowledge_graphs WHERE repo_id = ?1 AND head = ?2",
+                params![repo_id, head],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Replaces the local graph for a repository at the stated HEAD.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn save_knowledge_graph(
+        &self,
+        repo_id: i64,
+        head: &str,
+        graph_json: &str,
+        generated_at: i64,
+    ) -> Result<(), IndexError> {
+        self.conn.execute(
+            "INSERT INTO knowledge_graphs (repo_id, head, graph_json, generated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(repo_id) DO UPDATE SET head = excluded.head, graph_json = excluded.graph_json,
+             generated_at = excluded.generated_at",
+            params![repo_id, head, graph_json, generated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the local embeddings for one repository snapshot in a single transaction.
+    ///
+    /// # Errors
+    /// Fails on invalid vectors or any SQLite error.
+    pub fn replace_knowledge_embeddings(
+        &mut self,
+        repo_id: i64,
+        head: &str,
+        embeddings: &[KnowledgeEmbedding],
+    ) -> Result<(), IndexError> {
+        if embeddings
+            .iter()
+            .any(|e| e.vector.is_empty() || e.vector.iter().any(|value| !value.is_finite()))
+        {
+            return Err(IndexError::InvalidEmbedding);
+        }
+        if let Some(first) = embeddings.first()
+            && embeddings.iter().any(|embedding| {
+                embedding.model != first.model || embedding.vector.len() != first.vector.len()
+            })
+        {
+            return Err(IndexError::InvalidEmbedding);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM knowledge_embeddings WHERE repo_id = ?1",
+            [repo_id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO knowledge_embeddings (repo_id, node_id, head, model, dimensions, vector)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for embedding in embeddings {
+                let bytes: Vec<u8> = embedding
+                    .vector
+                    .iter()
+                    .flat_map(|value| value.to_le_bytes())
+                    .collect();
+                stmt.execute(params![
+                    repo_id,
+                    embedding.node_id,
+                    head,
+                    embedding.model,
+                    embedding.vector.len() as i64,
+                    bytes
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reads vectors matching the exact current repository snapshot.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error or corrupt stored vector.
+    pub fn knowledge_embeddings(
+        &self,
+        repo_id: i64,
+        head: &str,
+    ) -> Result<Vec<KnowledgeEmbedding>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT node_id, model, dimensions, vector FROM knowledge_embeddings
+             WHERE repo_id = ?1 AND head = ?2 ORDER BY node_id",
+        )?;
+        let rows = stmt.query_map(params![repo_id, head], |row| {
+            let node_id = row.get(0)?;
+            let model = row.get(1)?;
+            let dimensions: i64 = row.get(2)?;
+            let bytes: Vec<u8> = row.get(3)?;
+            let expected_bytes = usize::try_from(dimensions)
+                .ok()
+                .and_then(|dimensions| dimensions.checked_mul(4));
+            if expected_bytes != Some(bytes.len()) || dimensions <= 0 {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            let vector = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk))
+                .collect();
+            Ok(KnowledgeEmbedding {
+                node_id,
+                model,
+                vector,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Lists platform vector IDs recorded for a repository, excluding the active HEAD.
+    /// These are synchronization references only; vector values and source text stay in the platform.
+    pub fn obsolete_knowledge_vector_ids(
+        &self,
+        repo_id: i64,
+        active_head: &str,
+    ) -> Result<Vec<String>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT vector_id FROM knowledge_vector_refs WHERE repo_id = ?1 AND head != ?2 ORDER BY vector_id",
+        )?;
+        let rows = stmt.query_map(params![repo_id, active_head], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records current platform vector IDs locally for later stale-vector cleanup.
+    pub fn save_knowledge_vector_ids(
+        &mut self,
+        repo_id: i64,
+        head: &str,
+        vector_ids: &[String],
+    ) -> Result<(), IndexError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM knowledge_vector_refs WHERE repo_id = ?1 AND head = ?2",
+            params![repo_id, head],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO knowledge_vector_refs (repo_id, head, vector_id) VALUES (?1, ?2, ?3)",
+            )?;
+            for vector_id in vector_ids {
+                stmt.execute(params![repo_id, head, vector_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Forgets old remote IDs after the platform confirms their deletion.
+    pub fn clear_obsolete_knowledge_vector_ids(
+        &mut self,
+        repo_id: i64,
+        active_head: &str,
+    ) -> Result<(), IndexError> {
+        self.conn.execute(
+            "DELETE FROM knowledge_vector_refs WHERE repo_id = ?1 AND head != ?2",
+            params![repo_id, active_head],
         )?;
         Ok(())
     }
