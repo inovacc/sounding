@@ -1,15 +1,24 @@
 # Knowledge and semantic search
-<!-- rev:002 (RFC 3339) 2026-10-28T15:53:36Z -->
+<!-- rev:003 (RFC 3339) 2026-10-28T22:01:35Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
 ## Views
 
 - **Understand Anything** is the local graph of supported source files. Extraction is the `codegraph` crate of inovacc/crates, CodeGraph's kernel ported to Rust: 20 languages (TypeScript, JavaScript, Java, Python, Go, C, C++, Rust, C#, Ruby, PHP, Swift, Kotlin, R, Lua, Luau, Scala, Dart, with TSX and JSX), their declarations and the edges inside each file. Edges across files are Sounding's interim step, not CodeGraph's resolver: a call, extension, implementation, instantiation or function reference becomes an edge only when exactly one declaration in the repository carries that name. Parameters and import/export statements are not drawn. Limits are 2,000 files, 256 KiB per file, 32 MiB total input and 30,000 graph items; larger inputs may be marked partial, and files the extractor cannot read are counted (`skipped_files`). A map saved by an earlier extractor is rebuilt on its next use.
-- **Graphify** renders a Sounding view of the most-connected nodes and their local graph relationships (up to 36 nodes and 120 edges on screen).
-- **CodeGraph** groups local graph nodes by repository folder to show module relationships (up to 32 groups).
+- **Graphify** is the original Graphify page (`graph.html`, its communities, search and node panel), unchanged.
+- **CodeGraph** is the original CodeGraph viewer (Steps, Entry points, Map, Symbol, Flow, Dead code), unchanged.
 
-The Understand Anything viewer and its local layer/tour heuristics are imported under `ui/vendor/understand-anything/`; Sounding adapts its locally parsed graph into that viewer. Graphify and CodeGraph upstream repositories are also present under `ui/vendor/` with their pinned source commits and licences recorded in each `UPSTREAM.toml`. Their current screens are Sounding adapters over the local graph. CodeGraph's extraction kernel runs (ported, above); its TypeScript resolution and Graphify's Python analyzers are not ported yet. The node views use React Flow.
+The Understand Anything viewer and its local layer/tour heuristics are imported under `ui/vendor/understand-anything/`; Sounding adapts its locally parsed graph into that viewer. Graphify and CodeGraph upstream repositories are present under `ui/vendor/` with their pinned source commits and licences recorded in each `UPSTREAM.toml`, and run from there as they are.
+
+All three views follow the repository selected in Sounding and show that repository only:
+
+- Understand Anything receives the selected repository's graph (`knowledge_graph(repoId)`) by `postMessage`.
+- For Graphify and CodeGraph (`crates/app/src/original_views.rs`), Sounding writes a copy of the selected repository's indexed `HEAD` under `<index dir>/views/<repository>-<head>/` (the repository itself is only read), runs `graphify extract --code-only` + `graphify cluster-only` and `codegraph init` over that copy the first time, and starts CodeGraph's viewer for that copy. The tab frames one loopback gateway, `127.0.0.1:5180`, which answers for the selected copy only: `/graphify/graph.html` is its Graphify page, everything else goes to its CodeGraph viewer. Selecting another repository stops the previous viewer (and the process it relaunches itself as) before anything else. Responses are not cached and may be framed by Sounding's window only.
+- Telemetry (`DO_NOT_TRACK`, `CODEGRAPH_TELEMETRY=0`) and every Graphify LLM backend (`GRAPHIFY_BACKEND=none`) are off. Graphify's page loads its graph library from unpkg.com, as upstream does.
+- Development builds only, for now: the tools run from the source checkout (CodeGraph's built `dist/`, Graphify's `.venv`), and CodeGraph needs Node 22 (it refuses newer majors), taken from `SOUNDING_NODE22` or `<index dir>/tools/node22/node.exe`.
+
+CodeGraph's extraction kernel also runs in Rust (ported, above); its TypeScript resolution and Graphify's Python analyzers are not ported yet. The node views use React Flow.
 
 Lumi-authored documents (repository overview, history and C4 diagrams) remain in the local SQLite index. Generating those documents uses the separate Lumi documentation flow described in [`ISSUES.md`](ISSUES.md).
 

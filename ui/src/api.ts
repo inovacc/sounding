@@ -141,6 +141,13 @@ export interface KnowledgeGraphEdge {
   kind: string;
 }
 
+/** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
+export interface OriginalViewStatus {
+  state: "preparing" | "ready" | "failed";
+  step: string;
+  url: string | null;
+}
+
 export interface KnowledgeGraph {
   repo_id: number;
   repository_name: string;
@@ -255,6 +262,8 @@ export const api = {
     invoke<ChangeEstimate>("estimate_change", { repoId, change, ...flags }),
   knowledge: (repoId: number) => invoke<KnowledgeEntry[]>("knowledge_list", { repoId }),
   knowledgeGraph: (repoId: number) => invoke<KnowledgeGraph>("knowledge_graph", { repoId }),
+  originalView: (repoId: number, tool: "codegraph" | "graphify", retry = false) =>
+    invoke<OriginalViewStatus>("original_view", { repoId, tool, retry }),
   knowledgeSourceFile: (repoId: number, path: string) =>
     invoke<KnowledgeSourceFile>("knowledge_source_file", { repoId, path }),
   knowledgeGenerate: (repoId: number, doc: string) =>

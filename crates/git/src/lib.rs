@@ -1,7 +1,8 @@
 //! Read-only access to local Git repositories.
 //!
 //! Nothing in this crate writes to a repository: no index refresh, no checkout,
-//! no ref update. Repositories are opened without searching parent directories,
+//! no ref update. The one writer, [`export_head`], writes only into a new directory
+//! it is given, never into the source. Repositories are opened without searching parent directories,
 //! so a path outside an authorized root is never reached by walking upward.
 
 mod diff;
@@ -238,6 +239,71 @@ pub fn blob_text(path: &Path, blob_id: &str, max_bytes: usize) -> Result<Option<
         Err(_) => return Ok(None),
     };
     Ok(Some(text.to_owned()))
+}
+
+/// Writes the tree of commit `head` of the repository at `path` into the new directory `dest`, then makes `dest` a
+/// repository of its own whose one commit is that tree, so a tool that expects a Git root can index the copy. The
+/// source repository is only read; everything is written under `dest`, which must not exist yet. Submodule entries
+/// are skipped. Returns the number of files written.
+///
+/// # Errors
+/// Fails when `path` is not a repository, `head` is not a commit in it, `dest` already exists, or a file cannot be
+/// written.
+pub fn export_head(path: &Path, head: &str, dest: &Path) -> Result<usize, GitError> {
+    let repo = open(path)?;
+    let tree = repo.find_commit(Oid::from_str(head)?)?.tree()?;
+    let io = |source: std::io::Error| GitError::Path {
+        path: dest.to_owned(),
+        source,
+    };
+    if dest.exists() {
+        return Err(io(std::io::Error::from(std::io::ErrorKind::AlreadyExists)));
+    }
+    fs::create_dir_all(dest).map_err(io)?;
+    let mut written = 0;
+    let mut failure: Option<GitError> = None;
+    let walked = tree.walk(TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() != Some(ObjectType::Blob) {
+            return git2::TreeWalkResult::Ok;
+        }
+        let Some(name) = entry.name() else {
+            return git2::TreeWalkResult::Ok;
+        };
+        let target = dest.join(dir).join(name);
+        let result = repo
+            .find_blob(entry.id())
+            .map_err(GitError::from)
+            .and_then(|blob| {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(io)?;
+                }
+                fs::write(&target, blob.content()).map_err(io)
+            });
+        match result {
+            Ok(()) => {
+                written += 1;
+                git2::TreeWalkResult::Ok
+            }
+            Err(e) => {
+                failure = Some(e);
+                git2::TreeWalkResult::Abort
+            }
+        }
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    walked?;
+
+    let copy = Repository::init(dest)?;
+    let mut index = copy.index()?;
+    index.add_all(["*"].iter(), git2::IndexAddOption::FORCE, None)?;
+    index.write()?;
+    let tree = copy.find_tree(index.write_tree()?)?;
+    let signature = git2::Signature::now("sounding", "sounding@localhost")?;
+    let message = format!("HEAD {head}");
+    copy.commit(Some("HEAD"), &signature, &signature, &message, &tree, &[])?;
+    Ok(written)
 }
 
 /// Searches a bounded set of text blobs from an indexed HEAD. Only matching paths and line

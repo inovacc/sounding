@@ -14,6 +14,7 @@ mod github;
 mod kb;
 mod knowledge;
 mod lumi;
+mod original_views;
 mod pairing;
 mod selfcheck;
 mod sessions;
@@ -474,6 +475,52 @@ async fn knowledge_graph(
     .map_err(|e| report(&e))?
 }
 
+/// Selects `repo_id` for the original CodeGraph or Graphify view and says whether it is ready (with the frame's
+/// address), being prepared, or failed. Only the selected repository is ever served to the frame.
+#[tauri::command]
+async fn original_view(
+    app: AppHandle,
+    repo_id: i64,
+    tool: String,
+    retry: bool,
+) -> Result<original_views::ViewStatus, String> {
+    let tool = original_views::Tool::parse(&tool).ok_or("Herramienta desconocida.")?;
+    let state = app.state::<AppState>();
+    let (root, row) = with_index(&state, |idx| {
+        Ok((
+            idx.repository_root(repo_id)?,
+            idx.repositories()?.into_iter().find(|r| r.id == repo_id),
+        ))
+    })?;
+    let row = row.ok_or("El repositorio ya no está en el índice.")?;
+    let head = row
+        .head
+        .ok_or("El repositorio no tiene un HEAD confirmado.")?;
+    let views_dir = Path::new(&state.index_path)
+        .parent()
+        .map(|dir| dir.join("views"))
+        .ok_or("No se encontró la carpeta del índice.")?;
+    let name = Path::new(&root)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("repo{repo_id}"));
+    tauri::async_runtime::spawn_blocking(move || {
+        original_views::open(
+            &original_views::Selection {
+                repo_id,
+                name: &name,
+                root: Path::new(&root),
+                head: &head,
+                views_dir: &views_dir,
+            },
+            tool,
+            retry,
+        )
+    })
+    .await
+    .map_err(|e| report(&e))
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct KnowledgeSourceFile {
@@ -811,6 +858,7 @@ fn main() {
             knowledge_generate,
             knowledge_graph,
             knowledge_source_file,
+            original_view,
             lumi_ask,
             agent_refuse,
             agent_peers,
@@ -850,9 +898,11 @@ fn main() {
     if let Some(dir) = path.parent() {
         sessions::start(app.handle(), dir, &agents::instance_id(dir));
     }
+    original_views::start_gateway();
     app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             sessions::stop();
+            original_views::stop();
             if let Some(e) = &entry {
                 let _ = std::fs::remove_file(e);
             }

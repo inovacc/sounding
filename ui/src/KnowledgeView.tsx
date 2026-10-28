@@ -130,7 +130,7 @@ export function KnowledgeView({
         {current === "understand" ? (
           <KnowledgeGraphView graph={graph} loading={graphLoading} error={graphError} theme={theme} onAskLumi={onAskLumi} />
         ) : current === "graphify" || current === "codegraph" ? (
-          <OriginalToolView tool={current} />
+          <OriginalToolView repoId={repoId} tool={current} />
         ) : entry ? (
           <>
             <div className="commit-header">
