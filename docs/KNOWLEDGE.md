@@ -1,15 +1,15 @@
 # Knowledge and semantic search
-<!-- rev:001 (RFC 3339) 2026-10-28T10:50:13Z -->
+<!-- rev:002 (RFC 3339) 2026-10-28T15:53:36Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
 ## Views
 
-- **Understand Anything** is the local Tree-sitter graph of supported source files. It currently parses Rust, JavaScript, TypeScript and TSX declarations and some unambiguous call relationships. Limits are 2,000 files, 256 KiB per file, 32 MiB total input and 30,000 graph items; larger inputs may be marked partial.
+- **Understand Anything** is the local graph of supported source files. Extraction is the `codegraph` crate of inovacc/crates, CodeGraph's kernel ported to Rust: 20 languages (TypeScript, JavaScript, Java, Python, Go, C, C++, Rust, C#, Ruby, PHP, Swift, Kotlin, R, Lua, Luau, Scala, Dart, with TSX and JSX), their declarations and the edges inside each file. Edges across files are Sounding's interim step, not CodeGraph's resolver: a call, extension, implementation, instantiation or function reference becomes an edge only when exactly one declaration in the repository carries that name. Parameters and import/export statements are not drawn. Limits are 2,000 files, 256 KiB per file, 32 MiB total input and 30,000 graph items; larger inputs may be marked partial, and files the extractor cannot read are counted (`skipped_files`). A map saved by an earlier extractor is rebuilt on its next use.
 - **Graphify** renders a Sounding view of the most-connected nodes and their local graph relationships (up to 36 nodes and 120 edges on screen).
 - **CodeGraph** groups local graph nodes by repository folder to show module relationships (up to 32 groups).
 
-The Understand Anything viewer and its local layer/tour heuristics are imported under `ui/vendor/understand-anything/`; Sounding adapts its locally parsed graph into that viewer. Graphify and CodeGraph upstream repositories are also present under `ui/vendor/` with their pinned source commits and licences recorded in each `UPSTREAM.toml`. Their current screens are Sounding adapters over the local graph; they do not execute the imported upstream analyzers. The node views use React Flow.
+The Understand Anything viewer and its local layer/tour heuristics are imported under `ui/vendor/understand-anything/`; Sounding adapts its locally parsed graph into that viewer. Graphify and CodeGraph upstream repositories are also present under `ui/vendor/` with their pinned source commits and licences recorded in each `UPSTREAM.toml`. Their current screens are Sounding adapters over the local graph. CodeGraph's extraction kernel runs (ported, above); its TypeScript resolution and Graphify's Python analyzers are not ported yet. The node views use React Flow.
 
 Lumi-authored documents (repository overview, history and C4 diagrams) remain in the local SQLite index. Generating those documents uses the separate Lumi documentation flow described in [`ISSUES.md`](ISSUES.md).
 

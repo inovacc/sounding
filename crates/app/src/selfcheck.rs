@@ -640,9 +640,14 @@ fn saved_graph(
     serde_json::from_str(&json).ok()
 }
 
-/// The extensions the knowledge graph parses (Rust, JavaScript, TypeScript), written here apart from
-/// its own grammar table so the check does not read its answer from the code it checks.
-const GRAPH_EXT: [&str; 9] = ["rs", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
+/// The extensions the knowledge graph parses (CodeGraph's kernel: 20 languages), written here apart from
+/// its own extension table so the check does not read its answer from the code it checks.
+const GRAPH_EXT: [&str; 42] = [
+    "ts", "mts", "cts", "tsx", "js", "mjs", "cjs", "xsjs", "xsjslib", "jsx", "py", "pyw", "go",
+    "rs", "java", "c", "h", "cpp", "cc", "cxx", "hpp", "hxx", "metal", "cu", "cuh", "cs", "php",
+    "module", "install", "theme", "inc", "rb", "rake", "swift", "kt", "kts", "dart", "r", "scala",
+    "sc", "lua", "luau",
+];
 
 /// A small text file of the repository's HEAD, to read back through the window.
 fn small_text_blob(blobs: &[(String, u64)]) -> Option<&str> {
@@ -1191,9 +1196,10 @@ pub(crate) async fn run(
                                 let eligible: BTreeSet<&str> = b
                                     .iter()
                                     .map(|x| x.0.as_str())
-                                    .filter(|p| p.rsplit_once('.').is_some_and(|(_, x)| GRAPH_EXT.contains(&x)) && !crate::knowledge::ignored_path(p))
+                                    .filter(|p| p.rsplit_once('.').is_some_and(|(_, x)| GRAPH_EXT.contains(&x.to_ascii_lowercase().as_str())) && !crate::knowledge::ignored_path(p))
                                     .collect();
-                                let saved = saved_graph(app, r.id, &head).map(|s| (s.nodes.len(), s.edges.len()));
+                                // A map saved by an earlier extractor is rebuilt on its next use; it is not compared.
+                                let saved = saved_graph(app, r.id, &head).filter(|s| s.parser == g.parser).map(|s| (s.nodes.len(), s.edges.len()));
                                 let fresh = (g.nodes.len(), g.edges.len());
                                 let tail = match saved {
                                     Some(s) if s == fresh => "; el mapa guardado coincide",
@@ -1208,6 +1214,8 @@ pub(crate) async fn run(
                                     pass(format!("{} de {} archivos de código (cortado en el límite); {} nodos, {} aristas{tail}", parsed.len(), eligible.len(), fresh.0, fresh.1))
                                 } else if parsed.len() == eligible.len() {
                                     pass(format!("{} archivos de código, los que git tiene; {} nodos, {} aristas{tail}", parsed.len(), fresh.0, fresh.1))
+                                } else if parsed.len() + g.skipped_files == eligible.len() {
+                                    pass(format!("{} de {} archivos de código; {} el extractor no los pudo leer y lo dice; {} nodos, {} aristas{tail}", parsed.len(), eligible.len(), g.skipped_files, fresh.0, fresh.1))
                                 } else {
                                     fail(format!("{} archivos analizados sin aviso de corte; git tiene {} del tipo que se analiza{tail}", parsed.len(), eligible.len()))
                                 }

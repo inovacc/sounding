@@ -131,6 +131,8 @@ export interface KnowledgeGraphNode {
   path: string;
   line: number;
   content: string | null;
+  /** On file nodes: the language the extractor read the file as. */
+  language?: string;
 }
 
 export interface KnowledgeGraphEdge {
@@ -144,6 +146,9 @@ export interface KnowledgeGraph {
   repository_name: string;
   head: string;
   truncated: boolean;
+  /** Files the extractor could not read. */
+  skipped_files?: number;
+  parser?: string;
   nodes: KnowledgeGraphNode[];
   edges: KnowledgeGraphEdge[];
 }

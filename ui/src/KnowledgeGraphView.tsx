@@ -4,21 +4,34 @@ import { generateHeuristicTour } from "@understand-anything/core/analyzer/tour-g
 import type { EdgeType, KnowledgeGraph as UnderstandAnythingGraph, NodeType } from "@understand-anything/core/types";
 import { api, errorText, type KnowledgeGraph as SoundingGraph } from "./api";
 
-const fileExtensions: Record<string, string> = {
-  rs: "Rust", js: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", jsx: "JavaScript",
-  ts: "TypeScript", mts: "TypeScript", cts: "TypeScript", tsx: "TypeScript",
+/** Display names for the languages the extractor reports on file nodes. */
+const languageNames: Record<string, string> = {
+  typescript: "TypeScript", tsx: "TypeScript", javascript: "JavaScript", jsx: "JavaScript", java: "Java",
+  python: "Python", go: "Go", c: "C", cpp: "C++", rust: "Rust", csharp: "C#", ruby: "Ruby", php: "PHP",
+  swift: "Swift", kotlin: "Kotlin", r: "R", lua: "Lua", luau: "Luau", scala: "Scala", dart: "Dart",
 };
 
 const MAX_DASHBOARD_NODES = 750;
 const MAX_DASHBOARD_EDGES = 2_500;
 
+/** CodeGraph's node kinds, drawn with the viewer's node types. */
 function nodeType(kind: string): NodeType {
   if (kind === "file") return "file";
-  if (["function_item", "function_declaration", "method_definition"].includes(kind)) return "function";
-  if (["struct_item", "enum_item", "trait_item", "class_declaration", "interface_declaration"].includes(kind)) return "class";
-  if (kind === "mod_item") return "module";
-  if (["const_item", "static_item", "type_item", "type_alias_declaration", "enum_declaration"].includes(kind)) return "config";
+  if (["function", "method"].includes(kind)) return "function";
+  if (["class", "struct", "interface", "trait", "protocol", "enum", "union", "component"].includes(kind)) return "class";
+  if (["module", "namespace"].includes(kind)) return "module";
+  if (["constant", "type_alias", "enum_member", "route"].includes(kind)) return "config";
   return "concept";
+}
+
+/** CodeGraph's edge kinds, drawn with the viewer's edge types. */
+function edgeType(kind: string): EdgeType {
+  if (kind === "calls" || kind === "instantiates") return "calls";
+  if (kind === "extends") return "inherits";
+  if (kind === "implements") return "implements";
+  if (kind === "imports") return "imports";
+  if (kind === "references" || kind === "type_of" || kind === "returns") return "depends_on";
+  return "contains";
 }
 
 function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
@@ -30,7 +43,7 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
     ...(node.line > 0 ? { lineRange: [node.line, node.line] as [number, number] } : {}),
     summary: node.kind === "file"
       ? `Source file from indexed HEAD: ${node.path}`
-      : node.content?.trim() || `Tree-sitter ${node.kind.replaceAll("_", " ")} in ${node.path}:${node.line}`,
+      : node.content?.trim() || `${node.kind.replaceAll("_", " ")} in ${node.path}:${node.line}`,
     tags: node.kind === "file" ? [] : [node.kind.replaceAll("_", " ")],
     complexity: "simple" as const,
   }));
@@ -39,19 +52,18 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
     .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
     .slice(0, MAX_DASHBOARD_EDGES)
     .map((edge) => {
-      const type: EdgeType = edge.kind === "calls" ? "calls" : "contains";
+      const type = edgeType(edge.kind);
       return {
         source: edge.source,
         target: edge.target,
         type,
         direction: "forward" as const,
-        weight: edge.kind === "calls" ? 0.8 : 1,
+        weight: type === "contains" ? 1 : 0.8,
       };
     });
-  const languages = [...new Set(source.nodes.filter((node) => node.kind === "file").map((node) => {
-    const extension = node.path.split(".").pop()?.toLowerCase() ?? "";
-    return fileExtensions[extension];
-  }).filter((language): language is string => Boolean(language)))].sort();
+  const languages = [...new Set(source.nodes.filter((node) => node.kind === "file").map((node) =>
+    node.language ? languageNames[node.language] ?? node.language : undefined,
+  ).filter((language): language is string => Boolean(language)))].sort();
 
   const graph: UnderstandAnythingGraph = {
     version: "1.0.0",
@@ -60,7 +72,7 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
       name: source.repository_name || "Repositorio local",
       languages,
       frameworks: [],
-      description: "Structure parsed locally from the indexed Git HEAD by Sounding with Tree-sitter.",
+      description: "Structure extracted locally from the indexed Git HEAD by Sounding with CodeGraph's kernel (Rust port).",
       analyzedAt: new Date().toISOString(),
       gitCommitHash: source.head,
     },

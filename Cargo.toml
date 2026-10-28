@@ -35,10 +35,10 @@ getrandom = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Foundation"] }
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-tree-sitter = "0.27"
-tree-sitter-javascript = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-typescript = "0.23.2"
+# CodeGraph's extraction kernel, ported to Rust in inovacc/crates (`codegraph/`). TEMPORARY path to a local clone of
+# that repository on branch feat/codegraph: the monorepo mounts inovacc/crates as a submodule at crates/inovacc only
+# on branch chore/crates-inovacc-submodule, not yet on main. Repoint to ../../crates/inovacc/codegraph when it lands.
+codegraph = { path = "../../../rust/inovacc-crates/codegraph" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

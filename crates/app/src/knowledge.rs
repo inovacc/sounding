@@ -2,8 +2,13 @@
 //!
 //! The parser reads blobs from the indexed Git HEAD and never walks or changes the working tree.
 //! Only the separate, confirmed vector-indexing flow sends bounded symbol signatures and paths.
+//!
+//! Extraction is the `codegraph` crate of inovacc/crates, the Rust port of CodeGraph's kernel (20 languages).
+//! Linking references across files is Sounding's own interim step: a name used in one file becomes an edge
+//! when exactly one declaration in the repository carries that name. CodeGraph's real resolver is TypeScript
+//! upstream and is ported in a later slice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
@@ -11,7 +16,6 @@ use domain::FileEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
-use tree_sitter::{Language, Node, Parser};
 
 const MAX_FILES: usize = 2_000;
 const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -21,6 +25,18 @@ const VECTOR_BATCH: usize = 100;
 const MAX_EMBEDDING_SYMBOLS: usize = 2_000;
 const MAX_SEARCH_RESULTS: usize = 10;
 const API_URL: &str = "https://ai.inovacc.dev";
+/// Which extractor built a cached graph; a cache from another one is rebuilt.
+const PARSER: &str = "codegraph@31ec908";
+/// Node kinds left out of the view: parameters, and the import/export statements that the edges already carry.
+const HIDDEN_KINDS: [&str; 3] = ["parameter", "import", "export"];
+/// Unresolved-reference kinds that become an edge when the name matches one declaration in the repository.
+const LINKED_REFERENCES: [&str; 5] = [
+    "calls",
+    "extends",
+    "implements",
+    "instantiates",
+    "function_ref",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct KnowledgeGraph {
@@ -29,6 +45,11 @@ pub(crate) struct KnowledgeGraph {
     pub(crate) repository_name: String,
     pub(crate) head: String,
     pub(crate) truncated: bool,
+    /// Files the extractor could not read (nested too deeply, or an extraction error), counted, never hidden.
+    #[serde(default)]
+    pub(crate) skipped_files: usize,
+    #[serde(default)]
+    pub(crate) parser: String,
     pub(crate) nodes: Vec<GraphNode>,
     pub(crate) edges: Vec<GraphEdge>,
 }
@@ -41,6 +62,9 @@ pub(crate) struct GraphNode {
     pub(crate) path: String,
     pub(crate) line: usize,
     pub(crate) content: Option<String>,
+    /// The file's language (on file nodes), as the extractor names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,39 +74,10 @@ pub(crate) struct GraphEdge {
     pub(crate) kind: String,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Grammar {
-    Rust,
-    JavaScript,
-    TypeScript,
-    Tsx,
-}
-
-impl Grammar {
-    fn for_path(path: &str) -> Option<Self> {
-        match Path::new(path).extension()?.to_str()? {
-            "rs" => Some(Self::Rust),
-            "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
-            "ts" | "mts" | "cts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::Tsx),
-            _ => None,
-        }
-    }
-
-    fn language(self) -> Language {
-        match self {
-            Self::Rust => tree_sitter_rust::LANGUAGE.into(),
-            Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-        }
-    }
-}
-
 /// Parses source files committed at `head` and creates a bounded local graph.
 ///
 /// # Errors
-/// Returns a descriptive error when a grammar cannot be initialized or a Git blob cannot be read.
+/// Returns a descriptive error when a Git blob cannot be read.
 pub(crate) fn parse_repository(
     repo_id: i64,
     head: &str,
@@ -98,27 +93,27 @@ pub(crate) fn parse_repository(
             .unwrap_or_else(|| "Repositorio local".to_owned()),
         head: head.to_owned(),
         truncated: false,
+        skipped_files: 0,
+        parser: PARSER.to_owned(),
         nodes: Vec::new(),
         edges: Vec::new(),
     };
-    let mut remaining = MAX_TOTAL_BYTES;
-    let mut parsed = Vec::new();
-    let eligible_files = files
+    let eligible: Vec<(&FileEntry, &'static str)> = files
         .iter()
-        .filter(|file| Grammar::for_path(&file.path).is_some() && !ignored_path(&file.path))
-        .count();
-    graph.truncated = eligible_files > MAX_FILES;
+        .filter(|file| !ignored_path(&file.path))
+        .filter_map(|file| {
+            codegraph::language_for_path(&file.path).map(|language| (file, language))
+        })
+        .collect();
+    graph.truncated = eligible.len() > MAX_FILES;
 
-    for file in files.iter().take(MAX_FILES) {
-        let Some(grammar) = Grammar::for_path(&file.path) else {
-            continue;
-        };
-        if ignored_path(&file.path) {
-            continue;
-        }
-        if remaining == 0 {
+    let mut remaining = MAX_TOTAL_BYTES;
+    let mut node_ids: HashSet<String> = HashSet::new();
+    let mut references: Vec<codegraph::Reference> = Vec::new();
+    for (file, language) in eligible.into_iter().take(MAX_FILES) {
+        if remaining == 0 || graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
             graph.truncated = true;
-            continue;
+            break;
         }
         let max_bytes = MAX_FILE_BYTES.min(remaining);
         if file.size > max_bytes as u64 {
@@ -130,53 +125,116 @@ pub(crate) fn parse_repository(
             continue;
         };
         remaining = remaining.saturating_sub(source.len());
-
-        let mut parser = Parser::new();
-        parser
-            .set_language(&grammar.language())
-            .map_err(|error| format!("Tree-sitter grammar could not be loaded: {error}"))?;
-        let Some(tree) = parser.parse(&source, None) else {
+        let Ok(extraction) = codegraph::extract_file(&file.path, &source, language) else {
+            graph.skipped_files += 1;
             continue;
         };
-        parsed.push((file.path.clone(), source, grammar, tree));
+        add_extraction(&mut graph, &mut node_ids, extraction, &mut references);
     }
+    link_references(&mut graph, &node_ids, &references);
+    Ok(graph)
+}
 
-    for (path, source, grammar, tree) in &parsed {
-        let file_id = format!("file:{path}");
+/// Adds one file's extraction: its visible nodes, and the edges inside the file whose two ends are visible.
+fn add_extraction(
+    graph: &mut KnowledgeGraph,
+    node_ids: &mut HashSet<String>,
+    extraction: codegraph::Extraction,
+    references: &mut Vec<codegraph::Reference>,
+) {
+    let path = extraction.file_path;
+    let mut kept: HashSet<String> = HashSet::new();
+    for node in extraction.nodes {
+        if HIDDEN_KINDS.contains(&node.kind) {
+            continue;
+        }
+        let is_file = node.kind == "file";
+        kept.insert(node.id.clone());
         graph.nodes.push(GraphNode {
-            id: file_id.clone(),
-            label: path.rsplit('/').next().unwrap_or(path).to_owned(),
-            kind: "file".to_owned(),
+            label: if is_file {
+                path.rsplit('/').next().unwrap_or(&path).to_owned()
+            } else {
+                node.name
+            },
+            kind: node.kind.to_owned(),
             path: path.clone(),
-            line: 1,
-            content: None,
+            line: node.start_line as usize,
+            content: if is_file {
+                None
+            } else {
+                node.signature
+                    .map(|signature| signature.chars().take(4_000).collect())
+            },
+            language: is_file.then(|| extraction.language.clone()),
+            id: node.id,
         });
+    }
+    for edge in extraction.edges {
+        if kept.contains(&edge.source) && kept.contains(&edge.target) {
+            graph.edges.push(GraphEdge {
+                source: edge.source,
+                target: edge.target,
+                kind: edge.kind.to_owned(),
+            });
+        }
+    }
+    references.extend(
+        extraction
+            .unresolved_references
+            .into_iter()
+            .filter(|reference| LINKED_REFERENCES.contains(&reference.reference_kind))
+            .filter(|reference| kept.contains(&reference.from_node_id)),
+    );
+    node_ids.extend(kept);
+}
 
-        let mut symbols: HashMap<String, Vec<String>> = HashMap::new();
-        collect_declarations(
-            tree.root_node(),
-            source.as_bytes(),
-            *grammar,
-            path,
-            &file_id,
-            &mut graph,
-            &mut symbols,
-        );
-        collect_calls(
-            tree.root_node(),
-            source.as_bytes(),
-            *grammar,
-            path,
-            &file_id,
-            &symbols,
-            &mut graph,
-        );
-        if graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
+/// Sounding's interim cross-file link: a reference becomes an edge when exactly one visible declaration in the
+/// repository carries the referenced name (its last segment, for qualified names).
+fn link_references(
+    graph: &mut KnowledgeGraph,
+    node_ids: &HashSet<String>,
+    references: &[codegraph::Reference],
+) {
+    let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+    for node in graph.nodes.iter().filter(|node| node.kind != "file") {
+        by_name
+            .entry(node.label.as_str())
+            .or_default()
+            .push(node.id.as_str());
+    }
+    let mut seen: HashSet<(String, String, &'static str)> = HashSet::new();
+    let mut edges = Vec::new();
+    for reference in references {
+        if graph.edges.len() + edges.len() + graph.nodes.len() >= MAX_GRAPH_ITEMS {
             graph.truncated = true;
             break;
         }
+        let name = reference
+            .reference_name
+            .rsplit(['.', ':', '\\', '/'])
+            .find(|part| !part.is_empty())
+            .unwrap_or(&reference.reference_name);
+        let Some([target]) = by_name.get(name).map(Vec::as_slice) else {
+            continue;
+        };
+        let kind = if reference.reference_kind == "function_ref" {
+            "references"
+        } else {
+            reference.reference_kind
+        };
+        if *target == reference.from_node_id
+            || !node_ids.contains(*target)
+            || !seen.insert((reference.from_node_id.clone(), (*target).to_owned(), kind))
+        {
+            continue;
+        }
+        edges.push(GraphEdge {
+            source: reference.from_node_id.clone(),
+            target: (*target).to_owned(),
+            kind: kind.to_owned(),
+        });
     }
-    Ok(graph)
+    graph.edges.extend(edges);
 }
 
 /// Loads a graph for the indexed HEAD, parsing and caching it locally when absent.
@@ -209,8 +267,12 @@ pub(crate) fn ensure_graph(
         (root, head, files, cached)
     };
     if let Some(json) = cached {
-        return serde_json::from_str(&json)
-            .map_err(|e| format!("No se pudo leer el mapa local: {e}"));
+        let graph: KnowledgeGraph = serde_json::from_str(&json)
+            .map_err(|e| format!("No se pudo leer el mapa local: {e}"))?;
+        // A map built by an earlier extractor is rebuilt, not shown as if it were current.
+        if graph.parser == PARSER {
+            return Ok(graph);
+        }
     }
     let graph = parse_repository(repo_id, &head, Path::new(&root), &files)?;
     let json = serde_json::to_string(&graph)
@@ -817,145 +879,76 @@ pub(crate) fn ignored_path(path: &str) -> bool {
     })
 }
 
-fn declaration_kind(grammar: Grammar, kind: &str) -> bool {
-    match grammar {
-        Grammar::Rust => matches!(
-            kind,
-            "function_item"
-                | "struct_item"
-                | "enum_item"
-                | "trait_item"
-                | "mod_item"
-                | "const_item"
-                | "static_item"
-                | "type_item"
-        ),
-        Grammar::JavaScript | Grammar::TypeScript | Grammar::Tsx => matches!(
-            kind,
-            "function_declaration"
-                | "class_declaration"
-                | "interface_declaration"
-                | "type_alias_declaration"
-                | "enum_declaration"
-                | "method_definition"
-        ),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn child_text<'a>(node: Node<'_>, field: &str, source: &'a [u8]) -> Option<&'a str> {
-    node.child_by_field_name(field)?.utf8_text(source).ok()
-}
-
-fn collect_declarations(
-    node: Node<'_>,
-    source: &[u8],
-    grammar: Grammar,
-    path: &str,
-    file_id: &str,
-    graph: &mut KnowledgeGraph,
-    symbols: &mut HashMap<String, Vec<String>>,
-) {
-    if declaration_kind(grammar, node.kind())
-        && let Some(name) = child_text(node, "name", source)
-    {
-        if graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
+    /// Builds the graph of a real repository at its HEAD and prints what the view would get, next to what the
+    /// kernel extracts from the same files. Run by hand:
+    /// `SOUNDING_PROOF_REPO=<path> cargo test --bin sounding proof_real_repository -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "reads a local repository named by SOUNDING_PROOF_REPO"]
+    fn proof_real_repository() {
+        let Ok(path) = std::env::var("SOUNDING_PROOF_REPO") else {
             return;
-        }
-        let name = name.trim_matches('"').to_owned();
-        let id = format!("symbol:{path}:{}:{}", node.start_position().row + 1, name);
-        graph.nodes.push(GraphNode {
-            id: id.clone(),
-            label: name.clone(),
-            kind: node.kind().to_owned(),
-            path: path.to_owned(),
-            line: node.start_position().row + 1,
-            content: if matches!(node.kind(), "const_item" | "static_item") {
-                None
-            } else {
-                signature(node, source)
-            },
-        });
-        graph.edges.push(GraphEdge {
-            source: file_id.to_owned(),
-            target: id.clone(),
-            kind: "contains".to_owned(),
-        });
-        symbols.entry(name).or_default().push(id);
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_declarations(child, source, grammar, path, file_id, graph, symbols);
-        if graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
-            return;
-        }
-    }
-}
+        };
+        let snapshot =
+            git::snapshot(Path::new(&path), git::ScanLimits { max_commits: 1 }).expect("snapshot");
+        let head = snapshot.head.clone().unwrap_or_default();
+        let graph = parse_repository(0, &head, &snapshot.root, &snapshot.files).expect("graph");
 
-fn signature(node: Node<'_>, source: &[u8]) -> Option<String> {
-    let start = node.start_byte();
-    let end = node
-        .child_by_field_name("body")
-        .map_or(node.end_byte(), |body| body.start_byte());
-    if end <= start {
-        return None;
-    }
-    let text = std::str::from_utf8(source.get(start..end)?).ok()?.trim();
-    let bounded: String = text.chars().take(4_000).collect();
-    (!bounded.is_empty()).then_some(bounded)
-}
+        let mut graph_kinds: HashMap<&str, usize> = HashMap::new();
+        for node in &graph.nodes {
+            *graph_kinds.entry(node.kind.as_str()).or_default() += 1;
+        }
+        let mut edge_kinds: HashMap<&str, usize> = HashMap::new();
+        for edge in &graph.edges {
+            *edge_kinds.entry(edge.kind.as_str()).or_default() += 1;
+        }
 
-fn collect_calls(
-    node: Node<'_>,
-    source: &[u8],
-    grammar: Grammar,
-    path: &str,
-    file_id: &str,
-    symbols: &HashMap<String, Vec<String>>,
-    graph: &mut KnowledgeGraph,
-) {
-    if node.kind() == "call_expression"
-        && graph.nodes.len() + graph.edges.len() < MAX_GRAPH_ITEMS
-        && let Some(function) = child_text(node, "function", source)
-    {
-        let name = function
-            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .find(|part| !part.is_empty())
-            .unwrap_or_default();
-        if let Some(targets) = symbols.get(name).filter(|targets| targets.len() == 1) {
-            let source_id = nearest_declaration(node, source, grammar, path)
-                .unwrap_or_else(|| file_id.to_owned());
-            graph.edges.push(GraphEdge {
-                source: source_id,
-                target: targets[0].clone(),
-                kind: "calls".to_owned(),
-            });
+        // The kernel on the same files the graph read, in the same order and under the same limits.
+        let mut kernel_kinds: HashMap<&str, usize> = HashMap::new();
+        let file_paths: HashSet<&str> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == "file")
+            .map(|node| node.path.as_str())
+            .collect();
+        for file in snapshot
+            .files
+            .iter()
+            .filter(|file| file_paths.contains(file.path.as_str()))
+        {
+            let language = codegraph::language_for_path(&file.path).expect("language");
+            let source = git::blob_text(&snapshot.root, &file.blob_id, MAX_FILE_BYTES)
+                .expect("blob")
+                .expect("text");
+            let extraction =
+                codegraph::extract_file(&file.path, &source, language).expect("extract");
+            for node in extraction.nodes {
+                *kernel_kinds.entry(node.kind).or_default() += 1;
+            }
         }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_calls(child, source, grammar, path, file_id, symbols, graph);
-        if graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
-            return;
-        }
-    }
-}
 
-fn nearest_declaration(
-    node: Node<'_>,
-    source: &[u8],
-    grammar: Grammar,
-    path: &str,
-) -> Option<String> {
-    let mut ancestor = node.parent();
-    while let Some(current) = ancestor {
-        if declaration_kind(grammar, current.kind()) {
-            let name = child_text(current, "name", source)?;
-            return Some(format!(
-                "symbol:{path}:{}:{name}",
-                current.start_position().row + 1
-            ));
+        let mut sorted: Vec<_> = graph_kinds.iter().collect();
+        sorted.sort();
+        println!(
+            "repo={path} head={head} parser={} truncated={} skipped={}",
+            graph.parser, graph.truncated, graph.skipped_files
+        );
+        println!(
+            "graph nodes={} edges={}",
+            graph.nodes.len(),
+            graph.edges.len()
+        );
+        for (kind, count) in sorted {
+            let kernel = kernel_kinds.get(*kind).copied().unwrap_or(0);
+            println!("  node {kind:<14} graph={count:<7} kernel={kernel}");
         }
-        ancestor = current.parent();
+        let mut sorted: Vec<_> = edge_kinds.iter().collect();
+        sorted.sort();
+        for (kind, count) in sorted {
+            println!("  edge {kind:<14} {count}");
+        }
     }
-    None
 }
