@@ -1,11 +1,11 @@
 # Knowledge and semantic search
-<!-- rev:003 (RFC 3339) 2026-10-28T22:01:35Z -->
+<!-- rev:004 (RFC 3339) 2026-10-28T22:14:54Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
 ## Views
 
-- **Understand Anything** is the local graph of supported source files. Extraction is the `codegraph` crate of inovacc/crates, CodeGraph's kernel ported to Rust: 20 languages (TypeScript, JavaScript, Java, Python, Go, C, C++, Rust, C#, Ruby, PHP, Swift, Kotlin, R, Lua, Luau, Scala, Dart, with TSX and JSX), their declarations and the edges inside each file. Edges across files are Sounding's interim step, not CodeGraph's resolver: a call, extension, implementation, instantiation or function reference becomes an edge only when exactly one declaration in the repository carries that name. Parameters and import/export statements are not drawn. Limits are 2,000 files, 256 KiB per file, 32 MiB total input and 30,000 graph items; larger inputs may be marked partial, and files the extractor cannot read are counted (`skipped_files`). A map saved by an earlier extractor is rebuilt on its next use.
+- **Understand Anything** is the local graph of supported source files. Extraction is the `codegraph` crate of inovacc/crates, CodeGraph's kernel ported to Rust: 20 languages (TypeScript, JavaScript, Java, Python, Go, C, C++, Rust, C#, Ruby, PHP, Swift, Kotlin, R, Lua, Luau, Scala, Dart, with TSX and JSX), their declarations and the edges inside each file. Edges across files are Sounding's interim step, not CodeGraph's resolver: a call, extension, implementation, instantiation or function reference becomes an edge only when exactly one declaration in the repository carries that name. Parameters and import/export statements are not drawn. Limits are 10,000 files, 1 MiB per file (CodeGraph's own limit; a larger file is not parsed and counts in `skipped_files`), 128 MiB total input and 250,000 graph items, and the viewer receives the whole graph (its overview groups it by layer); larger inputs are marked partial, and files the extractor cannot read are counted (`skipped_files`). A map saved by an earlier extractor is rebuilt on its next use.
 - **Graphify** is the original Graphify page (`graph.html`, its communities, search and node panel), unchanged.
 - **CodeGraph** is the original CodeGraph viewer (Steps, Entry points, Map, Symbol, Flow, Dead code), unchanged.
 

@@ -11,9 +11,6 @@ const languageNames: Record<string, string> = {
   swift: "Swift", kotlin: "Kotlin", r: "R", lua: "Lua", luau: "Luau", scala: "Scala", dart: "Dart",
 };
 
-const MAX_DASHBOARD_NODES = 750;
-const MAX_DASHBOARD_EDGES = 2_500;
-
 /** CodeGraph's node kinds, drawn with the viewer's node types. */
 function nodeType(kind: string): NodeType {
   if (kind === "file") return "file";
@@ -35,7 +32,9 @@ function edgeType(kind: string): EdgeType {
 }
 
 function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
-  const nodes = source.nodes.slice(0, MAX_DASHBOARD_NODES).map((node) => ({
+  // The whole graph goes to the viewer: its overview groups it by layer and opens one layer at a time, which is how
+  // upstream keeps large repositories readable.
+  const nodes = source.nodes.map((node) => ({
     id: node.id,
     type: nodeType(node.kind),
     name: node.label,
@@ -50,7 +49,6 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
   const nodeIds = new Set(nodes.map((node) => node.id));
   const edges = source.edges
     .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
-    .slice(0, MAX_DASHBOARD_EDGES)
     .map((edge) => {
       const type = edgeType(edge.kind);
       return {
@@ -102,7 +100,7 @@ export function KnowledgeGraphView({
   const frame = useRef<HTMLIFrameElement>(null);
   const frameReady = useRef(false);
   const adapted = useMemo(() => graph ? adaptGraph(graph) : null, [graph]);
-  const dashboardTruncated = Boolean(graph && (graph.truncated || graph.nodes.length > MAX_DASHBOARD_NODES || graph.edges.length > MAX_DASHBOARD_EDGES));
+  const dashboardTruncated = Boolean(graph?.truncated);
   useEffect(() => {
     const send = (message: unknown) => frame.current?.contentWindow?.postMessage(message, window.location.origin);
     const onFrameMessage = (event: MessageEvent) => {
@@ -141,7 +139,7 @@ export function KnowledgeGraphView({
           ? `No se pudo cargar el mapa local: ${error}`
           : loading
             ? "Lumi está preparando el mapa local desde el HEAD indexado…"
-            : "Mapa parcial: Sounding limita el análisis local y esta vista a 750 nodos y 2.500 relaciones para mantenerla fluida."}
+            : "Mapa parcial: el análisis local se detuvo en su límite (10.000 archivos, 128 MiB de código, 250.000 elementos); falta el resto del repositorio."}
       </div>}
       <iframe ref={frame} className="understand-anything-frame" title="Understand Anything · mapa de conocimiento" src="./understand-anything.html?sounding-embed=1" allow="clipboard-read; clipboard-write" />
     </div>

@@ -17,16 +17,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
-const MAX_FILES: usize = 2_000;
-const MAX_FILE_BYTES: usize = 256 * 1024;
-const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
-const MAX_GRAPH_ITEMS: usize = 30_000;
+const MAX_FILES: usize = 10_000;
+/// Upstream CodeGraph's per-file limit (`src/file-limits.ts`, MAX_SOURCE_FILE_SIZE_BYTES).
+const MAX_FILE_BYTES: usize = 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+const MAX_GRAPH_ITEMS: usize = 250_000;
 const VECTOR_BATCH: usize = 100;
 const MAX_EMBEDDING_SYMBOLS: usize = 2_000;
 const MAX_SEARCH_RESULTS: usize = 10;
 const API_URL: &str = "https://ai.inovacc.dev";
 /// Which extractor built a cached graph; a cache from another one is rebuilt.
-const PARSER: &str = "codegraph@31ec908";
+const PARSER: &str = "codegraph@31ec908 limits=10000/1MiB/250000";
 /// Node kinds left out of the view: parameters, and the import/export statements that the edges already carry.
 const HIDDEN_KINDS: [&str; 3] = ["parameter", "import", "export"];
 /// Unresolved-reference kinds that become an edge when the name matches one declaration in the repository.
@@ -114,6 +115,12 @@ pub(crate) fn parse_repository(
         if remaining == 0 || graph.nodes.len() + graph.edges.len() >= MAX_GRAPH_ITEMS {
             graph.truncated = true;
             break;
+        }
+        // As upstream CodeGraph does (MAX_SOURCE_FILE_SIZE_BYTES), a file over the per-file limit is not parsed;
+        // it is counted with the files the extractor could not read.
+        if file.size > MAX_FILE_BYTES as u64 {
+            graph.skipped_files += 1;
+            continue;
         }
         let max_bytes = MAX_FILE_BYTES.min(remaining);
         if file.size > max_bytes as u64 {
