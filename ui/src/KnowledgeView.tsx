@@ -106,7 +106,7 @@ export function KnowledgeView({
       <nav className="kb-nav" aria-label="Conocimiento">
         <button type="button" className={`commit-row${current === "understand" ? " selected" : ""}`} onClick={() => setCurrent("understand")}>
           <span className="t-body summary">Understand Anything</span>
-          <span className="t-body-sm muted">Grafo local · Tree-sitter</span>
+          <span className="t-body-sm muted">Grafo local · CodeGraph, 20 lenguajes</span>
         </button>
         <button type="button" className={`commit-row${current === "graphify" ? " selected" : ""}`} onClick={() => setCurrent("graphify")}>
           <span className="t-body summary">Graphify</span>
