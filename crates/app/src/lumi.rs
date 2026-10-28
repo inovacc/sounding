@@ -183,14 +183,19 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         Ok(client) => client,
         Err(_) => return SetupResult::Unreachable,
     };
-    let response = client
+    let request = client
         .post(format!("{BASE_URL}/v1/chat/completions"))
         .bearer_auth(&key.0)
-        .header("X-Operation-Id", operation_id())
-        .json(&serde_json::json!({ "messages": [] }))
-        .send();
+        .header("X-Operation-Id", operation_id());
+    let response = crate::audit::send(
+        request,
+        "/v1/chat/completions",
+        "",
+        Some(&serde_json::json!({ "messages": [] })),
+        &[],
+    );
     let outcome = match response {
-        Ok(response) => setup_status_outcome(Some(response.status().as_u16())),
+        Ok(response) => setup_status_outcome(Some(response.status)),
         Err(_) => setup_status_outcome(None),
     };
     if outcome != SetupResult::Stored {
@@ -433,7 +438,14 @@ pub(crate) fn ask(
     let mut organization_view = None;
     let mut activities = Vec::new();
     let mut usage = (0_u64, 0_u64);
+    let mut kinds = vec!["conversation", "repository_summary"];
+    if image.is_some() {
+        kinds.push("image");
+    }
     for round in 0..=MAX_TOOL_ROUNDS {
+        if round == 1 {
+            kinds.push("tool_results");
+        }
         body["toolConfig"]["functionCallingConfig"]["mode"] =
             serde_json::json!(if round == MAX_TOOL_ROUNDS {
                 "NONE"
@@ -453,7 +465,7 @@ pub(crate) fn ask(
                 history.push(serde_json::json!({ "role": "user", "parts": [{ "text": "Responde ahora en texto plano, solo con lo que devolvieron las herramientas. No llames más herramientas. Di qué dato falta si la respuesta no puede completarse." }] }));
             }
         }
-        let response = generate_raw(&body)?;
+        let response = generate_raw(&body, &kinds)?;
         usage.0 = usage.0.saturating_add(
             response["usageMetadata"]["promptTokenCount"]
                 .as_u64()
@@ -898,7 +910,7 @@ pub(crate) fn transcribe(audio: &Audio) -> Result<String, String> {
         }],
         "generationConfig": { "temperature": 0 },
     });
-    Ok(generate(&body)?.text.trim().to_owned())
+    Ok(generate(&body, &["audio"])?.text.trim().to_owned())
 }
 
 /// One `generateContent` request on the platform's native route ([`NATIVE_ROUTE`]), the
@@ -907,8 +919,8 @@ pub(crate) fn transcribe(audio: &Audio) -> Result<String, String> {
 /// # Errors
 ///
 /// No credential, or the platform refused or did not answer; the text names no credential.
-pub(crate) fn generate(body: &serde_json::Value) -> Result<Answer, String> {
-    let v = generate_raw(body)?;
+pub(crate) fn generate(body: &serde_json::Value, kinds: &[&str]) -> Result<Answer, String> {
+    let v = generate_raw(body, kinds)?;
     let candidate = &v["candidates"][0];
     if candidate.is_null() {
         return Err("La plataforma respondió sin texto.".to_owned());
@@ -930,14 +942,16 @@ pub(crate) fn generate(body: &serde_json::Value) -> Result<Answer, String> {
     })
 }
 
-fn generate_raw(body: &serde_json::Value) -> Result<serde_json::Value, String> {
+fn generate_raw(body: &serde_json::Value, kinds: &[&str]) -> Result<serde_json::Value, String> {
     post(
         &format!("/v1/native/{NATIVE_ROUTE}/models/{NATIVE_ROUTE}:generateContent"),
+        NATIVE_ROUTE,
         body,
+        kinds,
     )
 }
 
-/// One chat completion of `messages` on `model`, at most `max_tokens` of answer.
+/// One chat completion of `messages`, which carry `kinds` of data, on `model`, at most `max_tokens` of answer.
 ///
 /// # Errors
 ///
@@ -946,11 +960,13 @@ pub(crate) fn complete(
     messages: &[Message<'_>],
     model: &str,
     max_tokens: u32,
+    kinds: &[&str],
 ) -> Result<Answer, String> {
     let body =
         serde_json::json!({ "model": model, "messages": messages, "max_tokens": max_tokens });
-    let completion: Completion = serde_json::from_value(post("/v1/chat/completions", &body)?)
-        .map_err(|_| "La respuesta de la plataforma no se pudo leer.".to_owned())?;
+    let completion: Completion =
+        serde_json::from_value(post("/v1/chat/completions", model, &body, kinds)?)
+            .map_err(|_| "La respuesta de la plataforma no se pudo leer.".to_owned())?;
     let choice = completion
         .choices
         .into_iter()
@@ -970,29 +986,34 @@ pub(crate) fn complete(
     })
 }
 
-/// POSTs `body` to `path` on the platform with the credential and a fresh operation id.
-fn post(path: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+/// POSTs `body`, which carries `kinds` of data, to `path` on the platform with the credential and a fresh operation
+/// id, under an upload row ([`crate::audit`]).
+fn post(
+    path: &str,
+    model: &str,
+    body: &serde_json::Value,
+    kinds: &[&str],
+) -> Result<serde_json::Value, String> {
     let key = credential()?;
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
-    let response = client
+    let request = client
         .post(format!("{BASE_URL}{path}"))
         .bearer_auth(key)
-        .header("X-Operation-Id", operation_id())
-        .json(body)
-        .send()
-        .map_err(|e| {
-            if e.is_timeout() {
+        .header("X-Operation-Id", operation_id());
+    let response =
+        crate::audit::send(request, path, model, Some(body), kinds).map_err(|e| match e {
+            crate::audit::Failure::Timeout => {
                 "La plataforma de IA tardó demasiado en responder.".to_owned()
-            } else {
-                "No se pudo conectar con la plataforma de IA (ai.inovacc.dev).".to_owned()
             }
+            e => e.or("No se pudo conectar con la plataforma de IA (ai.inovacc.dev)."),
         })?;
-    let status = response.status();
+    let status =
+        reqwest::StatusCode::from_u16(response.status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
     if !status.is_success() {
-        let body = response.text().unwrap_or_default();
+        let body = response.text();
         let platform_code = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|body| body.pointer("/error/code")?.as_str().map(str::to_owned))
@@ -1021,7 +1042,7 @@ fn post(path: &str, body: &serde_json::Value) -> Result<serde_json::Value, Strin
     }
     response
         .json()
-        .map_err(|_| "La respuesta de la plataforma no se pudo leer.".to_owned())
+        .ok_or_else(|| "La respuesta de la plataforma no se pudo leer.".to_owned())
 }
 
 #[cfg(test)]

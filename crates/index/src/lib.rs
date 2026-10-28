@@ -99,6 +99,22 @@ CREATE TABLE knowledge_vector_refs (
 );
 CREATE INDEX knowledge_vector_refs_by_repo ON knowledge_vector_refs(repo_id, head);
 ",
+    r"
+CREATE TABLE upload_rows (
+    id             INTEGER PRIMARY KEY,
+    at             INTEGER NOT NULL,
+    provider       TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    route          TEXT NOT NULL,
+    bytes          INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    kinds          TEXT NOT NULL,
+    status         TEXT NOT NULL,
+    outcome        TEXT,
+    response_bytes INTEGER,
+    duration_ms    INTEGER
+);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -189,6 +205,41 @@ pub struct KnowledgeEmbedding {
     pub vector: Vec<f32>,
 }
 
+/// A request about to leave the machine, as its upload row is committed before it is sent (Lumi spec `08`
+/// section 4.2): evidence only, never the body.
+#[derive(Debug, Clone)]
+pub struct UploadStart<'a> {
+    pub provider: &'a str,
+    pub model: &'a str,
+    /// The path requested on the provider, without the host.
+    pub route: &'a str,
+    /// Length of the exact bytes sent.
+    pub bytes: i64,
+    /// SHA-256 of those bytes, lowercase hex.
+    pub sha256: &'a str,
+    /// The data kinds the request carries, comma-separated codes.
+    pub kinds: &'a str,
+}
+
+/// An upload row as kept: `status` is `committed` until the request ends, then `completed`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UploadRow {
+    pub id: i64,
+    /// Milliseconds since the Unix epoch, when the row was committed.
+    pub at: i64,
+    pub provider: String,
+    pub model: String,
+    pub route: String,
+    pub bytes: i64,
+    pub sha256: String,
+    pub kinds: String,
+    pub status: String,
+    /// `http_<status>`, `timeout` or `unreachable`; none while `committed`.
+    pub outcome: Option<String>,
+    pub response_bytes: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
 /// `q` as a LIKE operand matched literally, with `\` as the escape character.
 fn like_literal(q: &str) -> String {
     q.replace('\\', "\\\\")
@@ -220,6 +271,9 @@ impl Index {
     fn init(conn: Connection) -> Result<Self, IndexError> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // The app keeps one connection and the upload rows open their own: a write waits for the other's instead of
+        // failing at once.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let mut index = Self { conn };
         index.migrate()?;
         Ok(index)
@@ -240,6 +294,69 @@ impl Index {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Commits the upload row of a request before it is sent; its id.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error; the request must then not be sent.
+    pub fn commit_upload(&self, u: &UploadStart<'_>) -> Result<i64, IndexError> {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.conn.execute(
+            "INSERT INTO upload_rows (at, provider, model, route, bytes, sha256, kinds, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'committed')",
+            params![at, u.provider, u.model, u.route, u.bytes, u.sha256, u.kinds],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Completes upload row `id` with the request's outcome, the response's size and the duration.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn complete_upload(
+        &self,
+        id: i64,
+        outcome: &str,
+        response_bytes: Option<i64>,
+        duration_ms: i64,
+    ) -> Result<(), IndexError> {
+        self.conn.execute(
+            "UPDATE upload_rows SET status = 'completed', outcome = ?2, response_bytes = ?3, duration_ms = ?4
+             WHERE id = ?1",
+            params![id, outcome, response_bytes, duration_ms],
+        )?;
+        Ok(())
+    }
+
+    /// The latest `limit` upload rows, newest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn uploads(&self, limit: i64) -> Result<Vec<UploadRow>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, at, provider, model, route, bytes, sha256, kinds, status, outcome, response_bytes, duration_ms
+             FROM upload_rows ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok(UploadRow {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                provider: r.get(2)?,
+                model: r.get(3)?,
+                route: r.get(4)?,
+                bytes: r.get(5)?,
+                sha256: r.get(6)?,
+                kinds: r.get(7)?,
+                status: r.get(8)?,
+                outcome: r.get(9)?,
+                response_bytes: r.get(10)?,
+                duration_ms: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Replaces everything recorded for `snap.root` with `snap`, atomically.

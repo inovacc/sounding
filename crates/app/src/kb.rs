@@ -281,7 +281,12 @@ pub(crate) fn write(m: &Material<'_>, kind: &Kind) -> Result<String, String> {
             content: &ask,
         },
     ];
-    let a = lumi::complete(&messages, MODEL, MAX_TOKENS)?;
+    let a = lumi::complete(
+        &messages,
+        MODEL,
+        MAX_TOKENS,
+        &["file_content", "file_paths", "commit_history"],
+    )?;
     if a.text.trim().is_empty() {
         return Err("Lumi respondió sin texto.".to_owned());
     }

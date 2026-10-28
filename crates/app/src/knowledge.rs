@@ -379,23 +379,25 @@ pub(crate) fn index_embeddings(
         .collect();
     let mut ingested = 0usize;
     for batch in documents.chunks(VECTOR_BATCH) {
-        let response = client
+        let request = client
             .post(format!("{API_URL}/v1/vector/ingest"))
             .bearer_auth(&api_key)
             .header("X-Organization-Id", &org_id)
-            .header("X-Operation-Id", crate::lumi::operation_id())
-            .json(&serde_json::json!({ "scope": "local", "documents": batch }))
-            .send()
-            .map_err(|_| {
-                "No se pudo cargar los símbolos en la base vectorial de la plataforma.".to_owned()
-            })?;
-        if !response.status().is_success() {
+            .header("X-Operation-Id", crate::lumi::operation_id());
+        let response = platform_send(
+            request,
+            "/v1/vector/ingest",
+            Some(&serde_json::json!({ "scope": "local", "documents": batch })),
+            &["code_signatures", "file_paths"],
+            "No se pudo cargar los símbolos en la base vectorial de la plataforma.",
+        )?;
+        if !response.ok() {
             return Err(format!(
                 "La plataforma rechazó la indexación vectorial (HTTP {}).",
-                response.status().as_u16()
+                response.status
             ));
         }
-        let body: Value = response.json().map_err(|_| {
+        let body: Value = response.json().ok_or_else(|| {
             "La plataforma devolvió un resultado de indexación ilegible.".to_owned()
         })?;
         let count = body["ingested"]
@@ -491,28 +493,32 @@ pub(crate) fn semantic_search(
     let (api_key, org_id) = api_credentials()?;
     let client = platform_client(60)?;
     let document_id = format!("sounding-{namespace}-{}", graph.head);
-    let response = client
+    let request = client
         .post(format!("{API_URL}/v1/vector/query"))
         .bearer_auth(&api_key)
         .header("X-Organization-Id", &org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .json(&serde_json::json!({
+        .header("X-Operation-Id", crate::lumi::operation_id());
+    let response = platform_send(
+        request,
+        "/v1/vector/query",
+        Some(&serde_json::json!({
             "mode": "local",
             "query": query,
             "top_k": limit.clamp(1, MAX_SEARCH_RESULTS),
             "filter": { "source": document_id }
-        }))
-        .send()
-        .map_err(|_| "No se pudo consultar la base vectorial de la plataforma.".to_owned())?;
-    if !response.status().is_success() {
+        })),
+        &["query"],
+        "No se pudo consultar la base vectorial de la plataforma.",
+    )?;
+    if !response.ok() {
         return Err(format!(
             "La búsqueda vectorial de la plataforma falló (HTTP {}).",
-            response.status().as_u16()
+            response.status
         ));
     }
     let body: Value = response
         .json()
-        .map_err(|_| "La plataforma devolvió resultados vectoriales ilegibles.".to_owned())?;
+        .ok_or_else(|| "La plataforma devolvió resultados vectoriales ilegibles.".to_owned())?;
     let matches: Vec<Value> = body["matches"]
         .as_array()
         .into_iter()
@@ -593,6 +599,18 @@ fn namespace_for_root(root: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// `request` with `body` (carrying `kinds` of data) under an upload row ([`crate::audit`]); `failure` names a network
+/// failure.
+fn platform_send(
+    request: reqwest::blocking::RequestBuilder,
+    route: &str,
+    body: Option<&Value>,
+    kinds: &[&str],
+    failure: &str,
+) -> Result<crate::audit::Reply, String> {
+    crate::audit::send(request, route, "", body, kinds).map_err(|e| e.or(failure))
+}
+
 fn platform_client(timeout_seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_seconds))
@@ -606,20 +624,25 @@ fn ensure_vector_database(
     org_id: &str,
 ) -> Result<Value, String> {
     let list_url = format!("{API_URL}/v1/vector/databases");
-    let response = client
+    let request = client
         .get(&list_url)
         .bearer_auth(api_key)
         .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .send()
-        .map_err(|_| "No se pudo consultar la base vectorial de la organización.".to_owned())?;
-    if !response.status().is_success() {
+        .header("X-Operation-Id", crate::lumi::operation_id());
+    let response = platform_send(
+        request,
+        "/v1/vector/databases",
+        None,
+        &[],
+        "No se pudo consultar la base vectorial de la organización.",
+    )?;
+    if !response.ok() {
         return Err(format!(
             "La plataforma rechazó la consulta de la base vectorial (HTTP {}).",
-            response.status().as_u16()
+            response.status
         ));
     }
-    let databases: Value = response.json().map_err(|_| {
+    let databases: Value = response.json().ok_or_else(|| {
         "La plataforma devolvió una lista de bases vectoriales ilegible.".to_owned()
     })?;
     if let Some(database) = databases["data"].as_array().and_then(|rows| rows.first()) {
@@ -634,24 +657,27 @@ fn ensure_vector_database(
         return Ok(database.clone());
     }
 
-    let response = client
+    let request = client
         .get(format!("{API_URL}/v1/vector/profiles"))
         .bearer_auth(api_key)
         .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .send()
-        .map_err(|_| {
-            "No se pudieron consultar los perfiles de embeddings de la plataforma.".to_owned()
-        })?;
-    if !response.status().is_success() {
+        .header("X-Operation-Id", crate::lumi::operation_id());
+    let response = platform_send(
+        request,
+        "/v1/vector/profiles",
+        None,
+        &[],
+        "No se pudieron consultar los perfiles de embeddings de la plataforma.",
+    )?;
+    if !response.ok() {
         return Err(format!(
             "La plataforma rechazó la consulta de perfiles de embeddings (HTTP {}).",
-            response.status().as_u16()
+            response.status
         ));
     }
     let profiles: Value = response
         .json()
-        .map_err(|_| "La plataforma devolvió perfiles de embeddings ilegibles.".to_owned())?;
+        .ok_or_else(|| "La plataforma devolvió perfiles de embeddings ilegibles.".to_owned())?;
     let profile = profiles["data"]
         .as_array()
         .into_iter()
@@ -662,26 +688,30 @@ fn ensure_vector_database(
             "La plataforma no ofrece un perfil multilingual activo para crear la base vectorial."
                 .to_owned()
         })?;
-    let response = client
+    let request = client
         .post(&list_url)
         .bearer_auth(api_key)
         .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .json(&serde_json::json!({ "profile": profile }))
-        .send()
-        .map_err(|_| "No se pudo crear la base vectorial en la plataforma.".to_owned())?;
-    if response.status().as_u16() == 409 {
+        .header("X-Operation-Id", crate::lumi::operation_id());
+    let response = platform_send(
+        request,
+        "/v1/vector/databases",
+        Some(&serde_json::json!({ "profile": profile })),
+        &[],
+        "No se pudo crear la base vectorial en la plataforma.",
+    )?;
+    if response.status == 409 {
         return ensure_vector_database(client, api_key, org_id);
     }
-    if !response.status().is_success() {
+    if !response.ok() {
         return Err(format!(
             "La plataforma rechazó la creación de la base vectorial (HTTP {}).",
-            response.status().as_u16()
+            response.status
         ));
     }
     let database: Value = response
         .json()
-        .map_err(|_| "La plataforma devolvió una base vectorial ilegible.".to_owned())?;
+        .ok_or_else(|| "La plataforma devolvió una base vectorial ilegible.".to_owned())?;
     if database["infrastructure_status"].as_str() != Some("READY") {
         return Err(format!(
             "La base vectorial fue creada, pero todavía no está lista (estado {}). Vuelve a intentarlo cuando termine la preparación.",
@@ -726,18 +756,22 @@ fn delete_old_repository_vectors(
     vector_ids: &[String],
 ) -> Result<(), String> {
     for batch in vector_ids.chunks(VECTOR_BATCH) {
-        let response = client
+        let request = client
             .post(format!("{API_URL}/v1/vector/delete"))
             .bearer_auth(api_key)
             .header("X-Organization-Id", org_id)
-            .header("X-Operation-Id", crate::lumi::operation_id())
-            .json(&serde_json::json!({ "scope": "local", "ids": batch }))
-            .send()
-            .map_err(|_| "No se pudieron retirar documentos vectoriales antiguos.".to_owned())?;
-        if !response.status().is_success() {
+            .header("X-Operation-Id", crate::lumi::operation_id());
+        let response = platform_send(
+            request,
+            "/v1/vector/delete",
+            Some(&serde_json::json!({ "scope": "local", "ids": batch })),
+            &["vector_ids"],
+            "No se pudieron retirar documentos vectoriales antiguos.",
+        )?;
+        if !response.ok() {
             return Err(format!(
                 "La plataforma rechazó la limpieza de vectores antiguos (HTTP {}).",
-                response.status().as_u16()
+                response.status
             ));
         }
     }

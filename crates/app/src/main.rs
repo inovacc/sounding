@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agents;
+mod audit;
 mod bridge;
 mod capture;
 mod console;
@@ -823,6 +824,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    audit::init(&path);
     let state = AppState {
         index: Mutex::new(index),
         index_path: path.display().to_string(),
