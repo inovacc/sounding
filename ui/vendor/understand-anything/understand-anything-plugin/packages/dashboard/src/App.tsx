@@ -144,6 +144,15 @@ function Dashboard({ accessToken, embedded = false }: { accessToken: string; emb
         document.documentElement.dataset.theme = data.theme;
         return;
       }
+      // Sounding: the diff overlay of the selected repository's HEAD commit against its parent, loaded with Diff OFF so
+      // the person turns it on; an empty one clears the previous repository's.
+      if (data?.type === "sounding:diff-overlay") {
+        const overlay = data as { changedNodeIds?: unknown; affectedNodeIds?: unknown };
+        const changed = Array.isArray(overlay.changedNodeIds) ? overlay.changedNodeIds.filter((id): id is string => typeof id === "string") : [];
+        const affected = Array.isArray(overlay.affectedNodeIds) ? overlay.affectedNodeIds.filter((id): id is string => typeof id === "string") : [];
+        useDashboardStore.setState({ diffMode: false, changedNodeIds: new Set(changed), affectedNodeIds: new Set(affected) });
+        return;
+      }
       if (data?.type !== "sounding:knowledge-graph") return;
       const result = validateGraph(data.graph);
       if (result.success && result.data) {

@@ -1,5 +1,5 @@
 # Knowledge and semantic search
-<!-- rev:004 (RFC 3339) 2026-10-28T22:14:54Z -->
+<!-- rev:005 (RFC 3339) 2026-10-28T22:56:34Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
@@ -13,7 +13,7 @@ The Understand Anything viewer and its local layer/tour heuristics are imported 
 
 All three views follow the repository selected in Sounding and show that repository only:
 
-- Understand Anything receives the selected repository's graph (`knowledge_graph(repoId)`) by `postMessage`.
+- Understand Anything receives the selected repository's graph (`knowledge_graph(repoId)`) by `postMessage`, with file-to-file `depends_on` edges derived from the symbol edges that cross files (upstream gets them from its own file analysis), and a diff overlay for **Diff**: the files the HEAD commit changed against its first parent and the declarations inside its hunks, plus the nodes with an edge into them (upstream diffs the working tree; Sounding reads commits only). A merge whose first-parent diff is empty leaves Diff off.
 - For Graphify and CodeGraph (`crates/app/src/original_views.rs`), Sounding writes a copy of the selected repository's indexed `HEAD` under `<index dir>/views/<repository>-<head>/` (the repository itself is only read), runs `graphify extract --code-only` + `graphify cluster-only` and `codegraph init` over that copy the first time, and starts CodeGraph's viewer for that copy. The tab frames one loopback gateway, `127.0.0.1:5180`, which answers for the selected copy only: `/graphify/graph.html` is its Graphify page, everything else goes to its CodeGraph viewer. Selecting another repository stops the previous viewer (and the process it relaunches itself as) before anything else. Responses are not cached and may be framed by Sounding's window only.
 - Telemetry (`DO_NOT_TRACK`, `CODEGRAPH_TELEMETRY=0`) and every Graphify LLM backend (`GRAPHIFY_BACKEND=none`) are off. Graphify's page loads its graph library from unpkg.com, as upstream does.
 - Development builds only, for now: the tools run from the source checkout (CodeGraph's built `dist/`, Graphify's `.venv`), and CodeGraph needs Node 22 (it refuses newer majors), taken from `SOUNDING_NODE22` or `<index dir>/tools/node22/node.exe`.
