@@ -6,7 +6,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, errorText, type KnowledgeEntry, type KnowledgeGraph as LocalKnowledgeGraph } from "./api";
 import { KnowledgeGraphView } from "./KnowledgeGraphView";
-import { KnowledgeMethodView } from "./KnowledgeMethodView";
+import { OriginalToolView } from "./OriginalToolView";
 
 let mermaidReady: Promise<typeof import("mermaid").default> | null = null;
 function mermaid() {
@@ -130,7 +130,7 @@ export function KnowledgeView({
         {current === "understand" ? (
           <KnowledgeGraphView graph={graph} loading={graphLoading} error={graphError} theme={theme} onAskLumi={onAskLumi} />
         ) : current === "graphify" || current === "codegraph" ? (
-          <KnowledgeMethodView graph={graph} loading={graphLoading} error={graphError} method={current} onAskLumi={onAskLumi} />
+          <OriginalToolView tool={current} />
         ) : entry ? (
           <>
             <div className="commit-header">
