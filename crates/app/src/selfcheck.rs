@@ -72,6 +72,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "ventana:knowledge_source_file",
         "Conocimiento: ver un archivo",
     ),
+    (
+        "ventana:original_view",
+        "Conocimiento: CodeGraph y Graphify originales",
+    ),
     ("ventana:splash_ready", "Inicio: pantalla de carga lista"),
     ("ventana:main_ready", "Inicio: ventana principal lista"),
     (
@@ -148,6 +152,9 @@ fn skipped(id: &str) -> Option<&'static str> {
             "cambia los permisos o los mensajes retenidos"
         }
         "ventana:lumi_save_key" => "escribe en el Administrador de credenciales",
+        "ventana:original_view" => {
+            "copia el HEAD del repositorio y arranca CodeGraph y Graphify sobre la copia"
+        }
         "ventana:splash_installing" => {
             "solo la usa una actualización en curso: cambia la pantalla de inicio"
         }
