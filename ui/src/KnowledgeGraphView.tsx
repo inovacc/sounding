@@ -31,6 +31,42 @@ function edgeType(kind: string): EdgeType {
   return "contains";
 }
 
+/**
+ * File-to-file edges, which the viewer's file view draws and groups by: one `depends_on` edge per pair of files with at
+ * least one call, extension, implementation or reference from a symbol of the first to a symbol of the second. Upstream
+ * gets these from its own file analysis; here they are derived from the extracted symbol edges, and each says how many
+ * it stands for.
+ */
+function fileDependencies(source: SoundingGraph, nodeIds: Set<string>): UnderstandAnythingGraph["edges"] {
+  const fileOfPath = new Map<string, string>();
+  for (const node of source.nodes) if (node.kind === "file") fileOfPath.set(node.path, node.id);
+  const fileOfNode = new Map<string, string>();
+  for (const node of source.nodes) {
+    const file = fileOfPath.get(node.path);
+    if (file) fileOfNode.set(node.id, file);
+  }
+  const counts = new Map<string, number>();
+  for (const edge of source.edges) {
+    if (edgeType(edge.kind) === "contains") continue;
+    const from = fileOfNode.get(edge.source);
+    const to = fileOfNode.get(edge.target);
+    if (!from || !to || from === to || !nodeIds.has(from) || !nodeIds.has(to)) continue;
+    const key = `${from}\u0000${to}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].map(([key, count]) => {
+    const [from, to] = key.split("\u0000");
+    return {
+      source: from,
+      target: to,
+      type: "depends_on" as const,
+      direction: "forward" as const,
+      description: `${count} ${count === 1 ? "reference" : "references"} between the two files' symbols`,
+      weight: Math.min(1, 0.3 + count / 20),
+    };
+  });
+}
+
 function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
   // The whole graph goes to the viewer: its overview groups it by layer and opens one layer at a time, which is how
   // upstream keeps large repositories readable.
@@ -47,7 +83,7 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
     complexity: "simple" as const,
   }));
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const edges = source.edges
+  const edges: UnderstandAnythingGraph["edges"] = source.edges
     .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
     .map((edge) => {
       const type = edgeType(edge.kind);
@@ -59,6 +95,7 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
         weight: type === "contains" ? 1 : 0.8,
       };
     });
+  edges.push(...fileDependencies(source, nodeIds));
   const languages = [...new Set(source.nodes.filter((node) => node.kind === "file").map((node) =>
     node.language ? languageNames[node.language] ?? node.language : undefined,
   ).filter((language): language is string => Boolean(language)))].sort();
