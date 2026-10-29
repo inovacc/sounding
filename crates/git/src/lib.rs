@@ -192,6 +192,22 @@ pub fn github_repository(path: &Path) -> Result<Option<GitHubRepository>, GitErr
     Ok(None)
 }
 
+/// The URLs of a repository's configured remotes, read from its configuration without a network request.
+///
+/// # Errors
+/// Fails if the path cannot be opened or Git cannot read its remote configuration.
+pub fn remote_urls(path: &Path) -> Result<Vec<String>, GitError> {
+    let repo = open(path)?;
+    let names = repo.remotes()?;
+    let mut urls = Vec::new();
+    for name in names.iter().flatten() {
+        if let Some(url) = repo.find_remote(name)?.url() {
+            urls.push(url.to_owned());
+        }
+    }
+    Ok(urls)
+}
+
 fn parse_github_remote(url: &str) -> Option<GitHubRepository> {
     let path = if let Some((_, rest)) = url.split_once("://") {
         let (authority, path) = rest.split_once('/')?;

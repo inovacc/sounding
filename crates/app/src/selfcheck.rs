@@ -76,6 +76,18 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "ventana:original_view",
         "Conocimiento: CodeGraph y Graphify originales",
     ),
+    (
+        "ventana:ua_ai_status",
+        "Conocimiento: Understand Anything con IA, permiso",
+    ),
+    (
+        "ventana:ua_ai_allow",
+        "Conocimiento: Understand Anything con IA, permitir",
+    ),
+    (
+        "ventana:ua_domain_generate",
+        "Conocimiento: vista de dominio con IA",
+    ),
     ("ventana:splash_ready", "Inicio: pantalla de carga lista"),
     ("ventana:main_ready", "Inicio: ventana principal lista"),
     (
@@ -154,6 +166,10 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:lumi_save_key" => "escribe en el Administrador de credenciales",
         "ventana:original_view" => {
             "copia el HEAD del repositorio y arranca CodeGraph y Graphify sobre la copia"
+        }
+        "ventana:ua_ai_allow" => "cambia el permiso de la persona para el repositorio",
+        "ventana:ua_domain_generate" => {
+            "envía el grafo del repositorio a la plataforma de IA y escribe en el índice"
         }
         "ventana:splash_installing" => {
             "solo la usa una actualización en curso: cambia la pantalla de inicio"
@@ -964,6 +980,14 @@ pub(crate) async fn run(
                     }
                 }
                 "ventana:agent_peers" => pass(format!("{} agentes emparejados", crate::agent_peers().len())),
+                "ventana:ua_ai_status" => match crate::ua_ai_status(state(), r.id) {
+                    Ok(s) => pass(match (&s.client, s.allowed) {
+                        (Some(c), _) => format!("repositorio de un cliente ({c}): sin IA"),
+                        (None, true) => format!("permitido; dominio {}", if s.domain.is_some() { "escrito" } else { "sin escribir" }),
+                        (None, false) => "sin permiso de la persona".to_owned(),
+                    }),
+                    Err(e) => fail(e),
+                },
                 "ventana:agent_clock" => {
                     crate::agent_clock(offset);
                     compare("minutos al este de UTC", crate::agents::UTC_OFFSET.load(Ordering::Relaxed), offset)

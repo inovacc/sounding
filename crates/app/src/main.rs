@@ -21,6 +21,7 @@ mod selfcheck;
 mod sessions;
 mod splash;
 mod tools;
+mod ua_ai;
 
 use splash::{main_ready, splash_installing, splash_ready};
 
@@ -476,6 +477,105 @@ async fn knowledge_graph(
     .map_err(|e| report(&e))?
 }
 
+/// Understand Anything with AI for one repository: whether the person allowed it, whether it is a client's (never
+/// allowed), and its domain graph for the current HEAD when one was written.
+#[derive(serde::Serialize)]
+struct UaAiStatus {
+    allowed: bool,
+    client: Option<String>,
+    domain: Option<String>,
+    generated_at: Option<i64>,
+}
+
+fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStatus, String> {
+    let (root, row, docs) = with_index(state, |idx| {
+        Ok((
+            idx.repository_root(repo_id)?,
+            idx.repositories()?.into_iter().find(|r| r.id == repo_id),
+            idx.knowledge(repo_id)?,
+        ))
+    })?;
+    let head = row.and_then(|r| r.head);
+    let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
+    let client = ua_ai::client_of(&root, &remotes);
+    let dir = index_dir(state)?;
+    let doc = docs
+        .into_iter()
+        .find(|d| d.doc == ua_ai::DOMAIN_DOC && d.head.is_some() && d.head == head);
+    Ok(UaAiStatus {
+        allowed: client.is_none() && ua_ai::allowed(&dir, repo_id, &root),
+        client,
+        generated_at: doc.as_ref().map(|d| d.generated_at),
+        domain: doc.map(|d| d.markdown),
+    })
+}
+
+fn index_dir(state: &State<'_, AppState>) -> Result<PathBuf, String> {
+    Path::new(&state.index_path)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "No se encontró la carpeta del índice.".to_owned())
+}
+
+#[tauri::command]
+fn ua_ai_status(state: State<'_, AppState>, repo_id: i64) -> Result<UaAiStatus, String> {
+    ua_ai_status_of(&state, repo_id)
+}
+
+/// The person allows (or stops allowing) Understand Anything to send this repository's graph to the platform.
+#[tauri::command]
+fn ua_ai_allow(
+    state: State<'_, AppState>,
+    repo_id: i64,
+    allow: bool,
+) -> Result<UaAiStatus, String> {
+    let root = with_index(&state, |idx| idx.repository_root(repo_id))?;
+    let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
+    if allow && let Some(client) = ua_ai::client_of(&root, &remotes) {
+        return Err(format!(
+            "Es un repositorio de un cliente ({client}): Understand Anything con IA no se usa con él."
+        ));
+    }
+    ua_ai::set(&index_dir(&state)?, repo_id, &root, allow)?;
+    ua_ai_status_of(&state, repo_id)
+}
+
+/// UA's `domain-analyzer` writes the repository's domain graph over its knowledge graph, on the platform, and the index
+/// keeps it for the current HEAD. Only for a repository the person allowed, never a client's.
+#[tauri::command]
+async fn ua_domain_generate(app: AppHandle, repo_id: i64) -> Result<String, String> {
+    let status = ua_ai_status_of(&app.state::<AppState>(), repo_id)?;
+    if let Some(client) = status.client {
+        return Err(format!(
+            "Es un repositorio de un cliente ({client}): Understand Anything con IA no se usa con él."
+        ));
+    }
+    if !status.allowed {
+        return Err("Primero permite Understand Anything con IA para este repositorio.".to_owned());
+    }
+    let handle = app.clone();
+    let (graph, domain) = tauri::async_runtime::spawn_blocking(move || {
+        let graph = knowledge::ensure_graph(handle.state::<AppState>(), repo_id)?;
+        let domain = ua_ai::domain_graph(&graph)?;
+        Ok::<_, String>((graph, domain))
+    })
+    .await
+    .map_err(|e| report(&e))??;
+    let saved = index::KnowledgeDoc {
+        doc: ua_ai::DOMAIN_DOC.to_owned(),
+        markdown: domain.clone(),
+        head: Some(graph.head),
+        model: ua_ai::MODEL.to_owned(),
+        generated_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64),
+    };
+    with_index(&app.state::<AppState>(), |idx| {
+        idx.save_knowledge(repo_id, &saved)
+    })?;
+    Ok(domain)
+}
+
 /// Selects `repo_id` for the original CodeGraph or Graphify view and says whether it is ready (with the frame's
 /// address), being prepared, or failed. Only the selected repository is ever served to the frame.
 #[tauri::command]
@@ -861,6 +961,9 @@ fn main() {
             knowledge_graph,
             knowledge_source_file,
             original_view,
+            ua_ai_status,
+            ua_ai_allow,
+            ua_domain_generate,
             lumi_ask,
             agent_refuse,
             agent_peers,

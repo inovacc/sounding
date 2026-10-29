@@ -153,6 +153,20 @@ function Dashboard({ accessToken, embedded = false }: { accessToken: string; emb
         useDashboardStore.setState({ diffMode: false, changedNodeIds: new Set(changed), affectedNodeIds: new Set(affected) });
         return;
       }
+      // Sounding: the domain graph UA's domain-analyzer wrote on the platform for this repository, or null to clear it.
+      if (data?.type === "sounding:domain-graph") {
+        if (data.graph == null) {
+          useDashboardStore.setState({ domainGraph: null });
+          return;
+        }
+        const domain = validateGraph(data.graph);
+        if (domain.success && domain.data) {
+          setDomainGraph(domain.data);
+        } else {
+          window.parent.postMessage({ type: "ua:domain-invalid", reason: domain.fatal ?? "unknown" }, window.location.origin);
+        }
+        return;
+      }
       if (data?.type !== "sounding:knowledge-graph") return;
       const result = validateGraph(data.graph);
       if (result.success && result.data) {
@@ -166,7 +180,7 @@ function Dashboard({ accessToken, embedded = false }: { accessToken: string; emb
     window.addEventListener("message", onHostMessage);
     window.parent.postMessage({ type: "ua:ready" }, window.location.origin);
     return () => window.removeEventListener("message", onHostMessage);
-  }, [embedded, setGraph]);
+  }, [embedded, setGraph, setDomainGraph]);
 
   useEffect(() => {
     if (embedded) {

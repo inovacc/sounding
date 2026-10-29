@@ -142,6 +142,15 @@ export interface KnowledgeGraphEdge {
 }
 
 /** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
+/** Understand Anything with AI for one repository: the person's permission, a client's repository (never), and the
+ * domain graph (UA's JSON) written for the current HEAD. */
+export interface UaAiStatus {
+  allowed: boolean;
+  client: string | null;
+  domain: string | null;
+  generated_at: number | null;
+}
+
 export interface OriginalViewStatus {
   state: "preparing" | "ready" | "failed";
   step: string;
@@ -262,6 +271,9 @@ export const api = {
     invoke<ChangeEstimate>("estimate_change", { repoId, change, ...flags }),
   knowledge: (repoId: number) => invoke<KnowledgeEntry[]>("knowledge_list", { repoId }),
   knowledgeGraph: (repoId: number) => invoke<KnowledgeGraph>("knowledge_graph", { repoId }),
+  uaAiStatus: (repoId: number) => invoke<UaAiStatus>("ua_ai_status", { repoId }),
+  uaAiAllow: (repoId: number, allow: boolean) => invoke<UaAiStatus>("ua_ai_allow", { repoId, allow }),
+  uaDomainGenerate: (repoId: number) => invoke<string>("ua_domain_generate", { repoId }),
   originalView: (repoId: number, tool: "codegraph" | "graphify", retry = false) =>
     invoke<OriginalViewStatus>("original_view", { repoId, tool, retry }),
   knowledgeSourceFile: (repoId: number, path: string) =>

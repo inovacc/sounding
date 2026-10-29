@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { detectLayers } from "@understand-anything/core/analyzer/layer-detector";
 import { generateHeuristicTour } from "@understand-anything/core/analyzer/tour-generator";
 import type { EdgeType, KnowledgeGraph as UnderstandAnythingGraph, NodeType } from "@understand-anything/core/types";
-import { api, errorText, type CommitDiff, type KnowledgeGraph as SoundingGraph } from "./api";
+import { api, errorText, type CommitDiff, type KnowledgeGraph as SoundingGraph, type UaAiStatus } from "./api";
 
 /** Display names for the languages the extractor reports on file nodes. */
 const languageNames: Record<string, string> = {
@@ -181,6 +181,43 @@ export function KnowledgeGraphView({
     );
     return () => { live = false; };
   }, [adapted, graph]);
+  const repoId = graph?.repo_id ?? null;
+  const [ai, setAi] = useState<UaAiStatus | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const domainRef = useRef<unknown>(null);
+  useEffect(() => {
+    setAi(null);
+    setAiError(null);
+    if (repoId === null) return;
+    let live = true;
+    api.uaAiStatus(repoId).then((s) => live && setAi(s), (e) => live && setAiError(errorText(e)));
+    return () => { live = false; };
+  }, [repoId]);
+  useEffect(() => {
+    let domain: unknown = null;
+    if (ai?.domain) {
+      try { domain = JSON.parse(ai.domain); } catch { domain = null; }
+    }
+    domainRef.current = domain;
+    if (frameReady.current) {
+      frame.current?.contentWindow?.postMessage({ type: "sounding:domain-graph", graph: domain }, window.location.origin);
+    }
+  }, [ai?.domain]);
+  const allow = (value: boolean) => {
+    if (repoId === null) return;
+    setAiError(null);
+    api.uaAiAllow(repoId, value).then(setAi, (e) => setAiError(errorText(e)));
+  };
+  const generate = () => {
+    if (repoId === null) return;
+    setAiBusy(true);
+    setAiError(null);
+    api.uaDomainGenerate(repoId).then(
+      () => api.uaAiStatus(repoId).then(setAi),
+      (e) => setAiError(errorText(e)),
+    ).finally(() => setAiBusy(false));
+  };
   const dashboardTruncated = Boolean(graph?.truncated);
   useEffect(() => {
     const send = (message: unknown) => frame.current?.contentWindow?.postMessage(message, window.location.origin);
@@ -191,6 +228,12 @@ export function KnowledgeGraphView({
         send({ type: "sounding:theme", theme });
         if (adapted) send({ type: "sounding:knowledge-graph", graph: adapted });
         send({ type: "sounding:diff-overlay", ...(overlayRef.current ?? { changedNodeIds: [], affectedNodeIds: [] }) });
+        send({ type: "sounding:domain-graph", graph: domainRef.current });
+        return;
+      }
+      if ((event.data as { type?: unknown } | null)?.type === "ua:domain-invalid") {
+        const reason = (event.data as { reason?: unknown }).reason;
+        setAiError(`El grafo de dominio que escribió la plataforma no es válido para Understand Anything (${String(reason)}). Vuelve a generarlo.`);
         return;
       }
       const data = event.data as { type?: unknown; query?: unknown; requestId?: unknown; path?: unknown } | null;
@@ -232,6 +275,25 @@ export function KnowledgeGraphView({
             ? "Lumi está preparando el mapa local desde el HEAD indexado…"
             : "Mapa parcial: el análisis local se detuvo en su límite (10.000 archivos, 128 MiB de código, 250.000 elementos); falta el resto del repositorio."}
       </div>}
+      {graph && ai && <div className="ua-ai-bar" role="group" aria-label="Understand Anything con IA">
+        {ai.client
+          ? <span className="t-body-sm muted">Repositorio de un cliente ({ai.client}): la vista de dominio con IA no se usa con él.</span>
+          : !ai.allowed
+            ? <>
+              <span className="t-body-sm muted">Vista de dominio con IA: envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
+              <button className="btn btn-sm t-button-sm" type="button" onClick={() => allow(true)}>Permitir para este repositorio</button>
+            </>
+            : <>
+              <span className="t-body-sm muted">{aiBusy
+                ? "Lumi está escribiendo la vista de dominio en la plataforma…"
+                : ai.domain && ai.generated_at
+                  ? `Vista de dominio escrita el ${new Date(ai.generated_at * 1000).toLocaleString()}; ábrela con «Domain» en la barra de Understand Anything.`
+                  : "Permitido: la vista de dominio aún no está escrita."}</span>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy} onClick={generate}>{ai.domain ? "Volver a generar" : "Generar vista de dominio"}</button>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy} onClick={() => allow(false)}>Retirar permiso</button>
+            </>}
+      </div>}
+      {aiError && <div className="knowledge-map-status" role="alert">{aiError}</div>}
       <iframe ref={frame} className="understand-anything-frame" title="Understand Anything · mapa de conocimiento" src="./understand-anything.html?sounding-embed=1" allow="clipboard-read; clipboard-write" />
     </div>
   );
