@@ -227,7 +227,7 @@ async fn session(app: AppHandle, conn: NamedPipeServer) {
                     let reply = handle(&app, &id, &mut agent, &mut calls, &msg).await;
                     // A tool ran and its result is about to leave; an error reply carries no host data.
                     let answered = (msg["method"] == "lumi.call" && reply.get("result").is_some())
-                        .then(|| agent.as_ref())
+                        .then_some(agent.as_ref())
                         .flatten()
                         .map(|p| Answered {
                             agent: p.name.clone(),
