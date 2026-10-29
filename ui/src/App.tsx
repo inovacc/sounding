@@ -882,6 +882,9 @@ export function App() {
                 <button className="btn btn-sm t-button-sm" type="button" onClick={() => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setLumiConversation((n) => n + 1); }}>
                   Nueva conversación
                 </button>
+                <button className="btn btn-sm t-button-sm" type="button" title="Lo que salió hacia la plataforma de IA, sin su contenido" onClick={() => window.dispatchEvent(new Event("sounding:lumi-uploads"))}>
+                  Envíos
+                </button>
                 <button className="icon-btn" type="button" aria-label="Recargar historial local de Lumi" title="Recargar historial local" onClick={() => window.dispatchEvent(new Event("sounding:lumi-history"))}>
                   <HistoryIcon />
                 </button>

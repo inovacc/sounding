@@ -13,6 +13,22 @@ export interface RepositoryRow {
   scanned_at: number;
 }
 
+/** A request that left for the platform, as its upload row keeps it: sizes, a digest and codes, never the body. */
+export interface UploadRow {
+  id: number;
+  at: number;
+  provider: string;
+  model: string;
+  route: string;
+  bytes: number;
+  sha256: string;
+  kinds: string;
+  status: string;
+  outcome: string | null;
+  response_bytes: number | null;
+  duration_ms: number | null;
+}
+
 export interface GitHubRemoteRow {
   repo_id: number;
   owner: string | null;
@@ -264,6 +280,7 @@ export interface ScanReport {
 
 export const api = {
   indexLocation: () => invoke<string>("index_location"),
+  uploadRows: (limit: number) => invoke<UploadRow[]>("upload_rows", { limit }),
   repositories: () => invoke<RepositoryRow[]>("list_repositories"),
   githubRemoteRepositories: () => invoke<GitHubRemoteRow[]>("github_remote_repositories"),
   commits: (repoId: number, offset: number, limit: number) =>

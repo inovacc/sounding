@@ -303,6 +303,9 @@ p { margin: 0; }
 .lumi-history-list { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel); }
 .lumi-history-item { display: flex; justify-content: space-between; gap: var(--space-3); text-align: left; }
 .lumi-history-item > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lumi-uploads { flex: none; max-height: 60vh; overflow-y: auto; }
+.lumi-upload-row { display: flex; flex-direction: column; gap: var(--space-1); padding-bottom: var(--space-2); border-bottom: 1px solid var(--border-border); overflow-wrap: anywhere; }
+.lumi-upload-row .muted { color: var(--content-muted); }
 .lumi-setup-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel-hi); color: var(--content-text); }
 .lumi-setup-card h3, .lumi-setup-card p { margin: 0; }
 .lumi-setup-card .muted { color: var(--content-muted); }

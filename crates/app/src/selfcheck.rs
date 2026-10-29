@@ -26,6 +26,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "ventana:index_location",
         "Barra de estado: dónde está el índice",
     ),
+    ("ventana:upload_rows", "Lumi: envíos a la plataforma"),
     ("ventana:list_repositories", "Lista de repositorios"),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
@@ -822,6 +823,23 @@ pub(crate) async fn run(
                 "ventana:index_location" => {
                     let p = crate::index_location(state());
                     if Path::new(&p).is_file() { pass("el archivo del índice existe") } else { fail(format!("no existe {p}")) }
+                }
+                "ventana:upload_rows" => {
+                    let p = crate::index_location(state());
+                    match (crate::upload_rows(state(), 50), index::Index::open(Path::new(&p)).and_then(|i| i.uploads(50))) {
+                        (Ok(shown), Ok(kept)) => {
+                            let bad = shown.iter().filter(|u| u.sha256.len() != 64 || !u.sha256.bytes().all(|b| b.is_ascii_hexdigit())).count();
+                            if shown != kept {
+                                fail(format!("la ventana muestra {} filas, el índice guarda {}", shown.len(), kept.len()))
+                            } else if bad > 0 {
+                                fail(format!("{bad} filas sin una huella SHA-256"))
+                            } else {
+                                pass(format!("{} filas, las mismas que guarda el índice, cada una con su huella", shown.len()))
+                            }
+                        }
+                        (Err(e), _) => fail(e),
+                        (_, Err(e)) => fail(e.to_string()),
+                    }
                 }
                 "ventana:list_repositories" => match (&o.commits, &o.blobs) {
                     (Ok(c), Ok(b)) => {

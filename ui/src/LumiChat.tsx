@@ -4,7 +4,7 @@
 // capture, a dropped or a pasted file) rides with the next question only and is never kept.
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, errorText, type LumiImage, type LumiTurn } from "./api";
+import { api, errorText, type LumiImage, type LumiTurn, type UploadRow } from "./api";
 import { CameraIcon, MicIcon } from "./icons";
 import { useVoice } from "./useVoice";
 
@@ -38,6 +38,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
   const [image, setImage] = useState<LumiImage | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [historyItems, setHistoryItems] = useState<{ id: string; preview: string; count: number }[] | null>(null);
+  const [uploads, setUploads] = useState<UploadRow[] | string | null>(null);
   const end = useRef<HTMLDivElement>(null);
   const lastContext = useRef<string | null>(null);
   useEffect(() => {
@@ -70,11 +71,14 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
       }).filter((item): item is { id: string; preview: string; count: number } => item !== null).sort((a, b) => b.id.localeCompare(a.id));
       setHistoryItems(items);
     };
+    const showUploads = () => { api.uploadRows(50).then(setUploads, (e) => setUploads(errorText(e))); };
     window.addEventListener("sounding:lumi-new", startNew);
     window.addEventListener("sounding:lumi-history", restoreHistory);
+    window.addEventListener("sounding:lumi-uploads", showUploads);
     return () => {
       window.removeEventListener("sounding:lumi-new", startNew);
       window.removeEventListener("sounding:lumi-history", restoreHistory);
+      window.removeEventListener("sounding:lumi-uploads", showUploads);
     };
   }, [conversationKey]);
   const voice = useVoice(useCallback((text: string) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text).slice(0, MAX_CHARS)), []));
@@ -198,6 +202,19 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
             </button>
           ))}
           <button className="btn btn-sm t-button-sm" type="button" onClick={() => setHistoryItems(null)}>Cerrar historial</button>
+        </div>}
+        {uploads !== null && <div className="lumi-history-list lumi-uploads" aria-label="Envíos a la plataforma">
+          <span className="t-label muted">Envíos a la plataforma</span>
+          <span className="t-body-sm muted">Cada petición queda registrada antes de salir: tamaño, huella SHA-256 y tipos de datos, nunca el contenido.</span>
+          {typeof uploads === "string" ? <span className="t-body-sm" role="alert">{uploads}</span>
+            : uploads.length === 0 ? <span className="t-body-sm muted">Aún no se ha enviado nada.</span>
+            : uploads.map((u) => (
+              <div key={u.id} className="lumi-upload-row t-body-sm" data-upload-id={u.id}>
+                <span>{new Date(u.at).toLocaleString("es")} · <code className="t-code">{u.route}</code> · {u.model}</span>
+                <span className="muted">{(u.bytes / 1024).toFixed(1)} KiB · {u.kinds || "sin tipos"} · {u.status === "committed" ? "en curso" : `${u.outcome ?? "?"}${u.duration_ms === null ? "" : ` en ${(u.duration_ms / 1000).toFixed(1)} s`}`} · <span title={u.sha256}>{u.sha256.slice(0, 12)}</span></span>
+              </div>
+            ))}
+          <button className="btn btn-sm t-button-sm" type="button" onClick={() => setUploads(null)}>Cerrar envíos</button>
         </div>}
         {configured === false && (
           <section className="lumi-setup-card" aria-labelledby="lumi-setup-title">

@@ -140,6 +140,12 @@ fn index_location(state: State<'_, AppState>) -> String {
     state.index_path.clone()
 }
 
+/// The latest `limit` upload rows (at most 500), newest first: what left for the platform, as evidence only.
+#[tauri::command]
+fn upload_rows(state: State<'_, AppState>, limit: i64) -> Result<Vec<index::UploadRow>, String> {
+    with_index(&state, |idx| idx.uploads(limit.clamp(1, 500)))
+}
+
 #[tauri::command]
 fn list_repositories(state: State<'_, AppState>) -> Result<Vec<RepositoryRow>, String> {
     with_index(&state, Index::repositories)
@@ -1061,6 +1067,7 @@ fn main() {
         .manage(splash::SplashGate::default())
         .invoke_handler(tauri::generate_handler![
             index_location,
+            upload_rows,
             list_repositories,
             github_remote_repositories,
             list_commits,
