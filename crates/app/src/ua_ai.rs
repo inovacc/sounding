@@ -1452,7 +1452,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         assert!(set_source(&dir, 7, "E:/r", true).is_err());
         set(&dir, 7, "E:/r", true).expect("allow");
-        assert!(!source_allowed(&dir, 7, "E:/r"), "the repository alone does not allow its source");
+        assert!(
+            !source_allowed(&dir, 7, "E:/r"),
+            "the repository alone does not allow its source"
+        );
         set_source(&dir, 7, "E:/r", true).expect("source");
         assert!(source_allowed(&dir, 7, "E:/r"));
         set(&dir, 7, "E:/r", true).expect("allow again keeps it");
