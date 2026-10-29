@@ -121,10 +121,24 @@ function aiTour(json: string | null | undefined): UnderstandAnythingGraph["tour"
   }
 }
 
+type Summary = { summary?: unknown; tags?: unknown; complexity?: unknown };
+
+/** The node summaries UA's file-analyzer wrote on the platform (stored JSON, by node id), when they parse. */
+function aiSummaries(json: string | null | undefined): Record<string, Summary> | null {
+  if (!json) return null;
+  try {
+    const summaries = JSON.parse(json) as unknown;
+    return summaries && typeof summaries === "object" && !Array.isArray(summaries) ? summaries as Record<string, Summary> : null;
+  } catch {
+    return null;
+  }
+}
+
 function adaptGraph(
   source: SoundingGraph,
   layers: UnderstandAnythingGraph["layers"] | null,
   tour: UnderstandAnythingGraph["tour"] | null,
+  summaries: Record<string, Summary> | null,
 ): UnderstandAnythingGraph {
   // The whole graph goes to the viewer: its overview groups it by layer and opens one layer at a time, which is how
   // upstream keeps large repositories readable.
@@ -138,8 +152,21 @@ function adaptGraph(
       ? `Source file from indexed HEAD: ${node.path}`
       : node.content?.trim() || `${node.kind.replaceAll("_", " ")} in ${node.path}:${node.line}`,
     tags: node.kind === "file" ? [] : [node.kind.replaceAll("_", " ")],
-    complexity: "simple" as const,
+    complexity: "simple" as "simple" | "moderate" | "complex",
   }));
+  // The agent's summary, tags and complexity where it wrote them for this HEAD; the local description elsewhere.
+  for (const node of nodes) {
+    const written = summaries?.[node.id];
+    if (!written) continue;
+    if (typeof written.summary === "string" && written.summary.trim()) node.summary = written.summary;
+    if (Array.isArray(written.tags)) {
+      const tags = written.tags.filter((t): t is string => typeof t === "string");
+      if (tags.length > 0) node.tags = tags;
+    }
+    if (written.complexity === "simple" || written.complexity === "moderate" || written.complexity === "complex") {
+      node.complexity = written.complexity;
+    }
+  }
   const nodeIds = new Set(nodes.map((node) => node.id));
   const edges: UnderstandAnythingGraph["edges"] = source.edges
     .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
@@ -204,13 +231,14 @@ export function KnowledgeGraphView({
   const frameReady = useRef(false);
   const repoId = graph?.repo_id ?? null;
   const [ai, setAi] = useState<UaAiStatus | null>(null);
-  const [aiBusy, setAiBusy] = useState<"domain" | "layers" | "tour" | null>(null);
+  const [aiBusy, setAiBusy] = useState<"domain" | "layers" | "tour" | "summaries" | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const layersJson = ai?.layers;
   const tourJson = ai?.tour;
+  const summariesJson = ai?.summaries;
   const adapted = useMemo(
-    () => graph ? adaptGraph(graph, aiLayers(layersJson), aiTour(tourJson)) : null,
-    [graph, layersJson, tourJson],
+    () => graph ? adaptGraph(graph, aiLayers(layersJson), aiTour(tourJson), aiSummaries(summariesJson)) : null,
+    [graph, layersJson, tourJson, summariesJson],
   );
   const [overlay, setOverlay] = useState<ReturnType<typeof diffOverlay> | null>(null);
   const overlayRef = useRef<ReturnType<typeof diffOverlay> | null>(null);
@@ -248,11 +276,16 @@ export function KnowledgeGraphView({
     setAiError(null);
     api.uaAiAllow(repoId, value).then(setAi, (e) => setAiError(errorText(e)));
   };
-  const generate = (what: "domain" | "layers" | "tour") => {
+  const allowSource = (value: boolean) => {
+    if (repoId === null) return;
+    setAiError(null);
+    api.uaAiAllowSource(repoId, value).then(setAi, (e) => setAiError(errorText(e)));
+  };
+  const generate = (what: "domain" | "layers" | "tour" | "summaries") => {
     if (repoId === null) return;
     setAiBusy(what);
     setAiError(null);
-    (what === "domain" ? api.uaDomainGenerate(repoId) : what === "layers" ? api.uaLayersGenerate(repoId) : api.uaTourGenerate(repoId)).then(
+    ({ domain: api.uaDomainGenerate, layers: api.uaLayersGenerate, tour: api.uaTourGenerate, summaries: api.uaSummariesGenerate }[what](repoId)).then(
       () => api.uaAiStatus(repoId).then(setAi),
       (e) => setAiError(errorText(e)),
     ).finally(() => setAiBusy(null));
@@ -325,11 +358,20 @@ export function KnowledgeGraphView({
             </>
             : <>
               <span className="t-body-sm muted">{aiBusy
-                ? `Lumi está escribiendo ${aiBusy === "domain" ? "la vista de dominio" : aiBusy === "layers" ? "las capas" : "el recorrido"} en la plataforma…`
-                : `Con IA · Dominio: ${written(ai.domain ? ai.generated_at : null)} (botón «Domain») · Capas: ${ai.layers ? written(ai.layers_at) : "las locales, por rutas"} · Recorrido: ${ai.tour ? written(ai.tour_at) : "el local"}.`}</span>
+                ? `Lumi está escribiendo ${{ domain: "la vista de dominio", layers: "las capas", tour: "el recorrido", summaries: "los resúmenes por nodo" }[aiBusy]} en la plataforma…`
+                : `Con IA · Dominio: ${written(ai.domain ? ai.generated_at : null)} (botón «Domain») · Capas: ${ai.layers ? written(ai.layers_at) : "las locales, por rutas"} · Recorrido: ${ai.tour ? written(ai.tour_at) : "el local"} · Resúmenes: ${ai.summaries ? written(ai.summaries_at) : "los locales"}.`}</span>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("domain")}>{ai.domain ? "Rehacer dominio" : "Escribir dominio"}</button>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("layers")}>{ai.layers ? "Rehacer capas" : "Escribir capas"}</button>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("tour")}>{ai.tour ? "Rehacer recorrido" : "Escribir recorrido"}</button>
+              {ai.source_allowed
+                ? <>
+                  <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("summaries")}>{ai.summaries ? "Rehacer resúmenes" : "Escribir resúmenes"}</button>
+                  <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allowSource(false)}>Retirar código fuente</button>
+                </>
+                : <>
+                  <span className="t-body-sm muted">Resúmenes por nodo: envían además el código fuente de los archivos de este repositorio a ai.inovacc.dev.</span>
+                  <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allowSource(true)}>Permitir código fuente</button>
+                </>}
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allow(false)}>Retirar permiso</button>
             </>}
       </div>}

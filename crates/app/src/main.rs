@@ -489,6 +489,10 @@ struct UaAiStatus {
     layers_at: Option<i64>,
     tour: Option<String>,
     tour_at: Option<i64>,
+    /// The person also allowed the source text to leave, for the node summaries.
+    source_allowed: bool,
+    summaries: Option<String>,
+    summaries_at: Option<i64>,
 }
 
 fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStatus, String> {
@@ -511,7 +515,9 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
     let domain = current(ua_ai::DOMAIN_DOC);
     let layers = current(ua_ai::LAYERS_DOC);
     let tour = current(ua_ai::TOUR_DOC);
+    let summaries = current(ua_ai::SUMMARIES_DOC);
     Ok(UaAiStatus {
+        source_allowed: client.is_none() && ua_ai::source_allowed(&dir, repo_id, &root),
         allowed: client.is_none() && ua_ai::allowed(&dir, repo_id, &root),
         client,
         generated_at: domain.as_ref().map(|d| d.1),
@@ -520,6 +526,8 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
         layers: layers.map(|d| d.0),
         tour_at: tour.as_ref().map(|d| d.1),
         tour: tour.map(|d| d.0),
+        summaries_at: summaries.as_ref().map(|d| d.1),
+        summaries: summaries.map(|d| d.0),
     })
 }
 
@@ -551,6 +559,58 @@ fn ua_ai_allow(
     }
     ua_ai::set(&index_dir(&state)?, repo_id, &root, allow)?;
     ua_ai_status_of(&state, repo_id)
+}
+
+/// The person allows (or stops allowing) the source text of this repository's files to leave too, for the node
+/// summaries; only on a repository already allowed, never a client's.
+#[tauri::command]
+fn ua_ai_allow_source(
+    state: State<'_, AppState>,
+    repo_id: i64,
+    allow: bool,
+) -> Result<UaAiStatus, String> {
+    let root = with_index(&state, |idx| idx.repository_root(repo_id))?;
+    let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
+    if allow && let Some(client) = ua_ai::client_of(&root, &remotes) {
+        return Err(format!(
+            "Es un repositorio de un cliente ({client}): Understand Anything con IA no se usa con él."
+        ));
+    }
+    ua_ai::set_source(&index_dir(&state)?, repo_id, &root, allow)?;
+    ua_ai_status_of(&state, repo_id)
+}
+
+/// UA's `file-analyzer` writes the summaries of the repository's files and declarations from their HEAD text, on the
+/// platform; only when the person also allowed the source text, never for a client's repository.
+#[tauri::command]
+async fn ua_summaries_generate(app: AppHandle, repo_id: i64) -> Result<String, String> {
+    let status = ua_ai_status_of(&app.state::<AppState>(), repo_id)?;
+    if status.client.is_none() && status.allowed && !status.source_allowed {
+        return Err("Primero permite enviar el código fuente de este repositorio.".to_owned());
+    }
+    let (root, files) = with_index(&app.state::<AppState>(), |idx| {
+        Ok((idx.repository_root(repo_id)?, idx.files(repo_id)?))
+    })?;
+    ua_generate(app, repo_id, ua_ai::SUMMARIES_DOC, move |graph| {
+        let wanted: std::collections::HashSet<&str> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "file")
+            .map(|n| n.path.as_str())
+            .collect();
+        let sources: Vec<(String, String)> = files
+            .into_iter()
+            .filter(|f| wanted.contains(f.path.as_str()))
+            .filter_map(|f| {
+                git::blob_text(Path::new(&root), &f.blob_id, 512 * 1024)
+                    .ok()
+                    .flatten()
+                    .map(|text| (f.path, text))
+            })
+            .collect();
+        ua_ai::summaries(graph, &sources)
+    })
+    .await
 }
 
 /// UA's `domain-analyzer` writes the repository's domain graph over its knowledge graph, on the platform, and the index
@@ -1005,6 +1065,8 @@ fn main() {
             original_view,
             ua_ai_status,
             ua_ai_allow,
+            ua_ai_allow_source,
+            ua_summaries_generate,
             ua_domain_generate,
             ua_layers_generate,
             ua_tour_generate,

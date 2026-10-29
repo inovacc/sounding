@@ -43,6 +43,9 @@ pub(crate) struct Permission {
     pub(crate) root: String,
     /// Seconds since the Unix epoch.
     pub(crate) granted_at: i64,
+    /// The person also allowed the files' source text to leave, for the node summaries (`file-analyzer`).
+    #[serde(default)]
+    pub(crate) source: bool,
 }
 
 fn client_names() -> Vec<String> {
@@ -81,25 +84,55 @@ pub(crate) fn allowed(dir: &Path, repo_id: i64, root: &str) -> bool {
         .any(|p| p.repo_id == repo_id && p.root == root)
 }
 
-/// Records or removes the person's permission for a repository.
+/// Whether the person also allowed this repository's source text to leave (the same id and folder).
+pub(crate) fn source_allowed(dir: &Path, repo_id: i64, root: &str) -> bool {
+    permissions(dir)
+        .iter()
+        .any(|p| p.repo_id == repo_id && p.root == root && p.source)
+}
+
+/// Records or removes the person's permission for a repository; removing it removes the source text's too.
 ///
 /// # Errors
 /// The file cannot be written.
 pub(crate) fn set(dir: &Path, repo_id: i64, root: &str, allow: bool) -> Result<(), String> {
-    let mut all: Vec<Permission> = permissions(dir)
+    let (mut kept, mut all): (Vec<Permission>, Vec<Permission>) = permissions(dir)
         .into_iter()
-        .filter(|p| p.repo_id != repo_id)
-        .collect();
+        .partition(|p| p.repo_id == repo_id && p.root == root);
+    all.retain(|p| p.repo_id != repo_id);
     if allow {
-        all.push(Permission {
-            repo_id,
-            root: root.to_owned(),
-            granted_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64),
-        });
+        all.push(
+            kept.pop().unwrap_or(Permission {
+                repo_id,
+                root: root.to_owned(),
+                granted_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64),
+                source: false,
+            }),
+        );
     }
-    let json = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+    write(dir, &all)
+}
+
+/// Records or removes the person's permission for the source text, on a repository already allowed.
+///
+/// # Errors
+/// The repository is not allowed, or the file cannot be written.
+pub(crate) fn set_source(dir: &Path, repo_id: i64, root: &str, allow: bool) -> Result<(), String> {
+    let mut all = permissions(dir);
+    let Some(p) = all
+        .iter_mut()
+        .find(|p| p.repo_id == repo_id && p.root == root)
+    else {
+        return Err("Primero permite Understand Anything con IA para este repositorio.".to_owned());
+    };
+    p.source = allow;
+    write(dir, &all)
+}
+
+fn write(dir: &Path, all: &[Permission]) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(PERMISSIONS_FILE), json)
         .map_err(|_| "No se pudo guardar el permiso.".to_owned())
 }
@@ -965,6 +998,196 @@ pub(crate) fn tour(graph: &KnowledgeGraph, layers: Option<&str>) -> Result<Strin
     Ok(tour.to_string())
 }
 
+/// The index document that keeps a repository's node summaries: node id → `{summary, tags, complexity}`.
+pub(crate) const SUMMARIES_DOC: &str = "ua-summaries";
+const FILE_AGENT: &str = include_str!(
+    "../../../ui/vendor/understand-anything/understand-anything-plugin/agents/file-analyzer.md"
+);
+/// Most characters of one file's source text sent; the rest is cut and said so.
+const MAX_SOURCE_PER_FILE: usize = 12_000;
+/// Most characters of source text in one request.
+const MAX_SOURCE_PER_BATCH: usize = 40_000;
+/// Most requests for one repository; the files with the most declarations go first.
+pub(crate) const MAX_SUMMARY_BATCHES: usize = 20;
+
+/// The text of `s` up to `max` bytes, on a character boundary.
+fn cut(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// The files to summarize grouped into requests: the files with the most declarations first, each request up to
+/// [`MAX_SOURCE_PER_BATCH`] characters of source, at most [`MAX_SUMMARY_BATCHES`] requests.
+pub(crate) fn summary_batches<'a>(
+    graph: &KnowledgeGraph,
+    sources: &'a [(String, String)],
+) -> Vec<Vec<(&'a str, &'a str)>> {
+    let decls = declarations(graph);
+    let mut files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(p, t)| (p.as_str(), cut(t, MAX_SOURCE_PER_FILE)))
+        .collect();
+    files.sort_by_key(|(p, _)| (std::cmp::Reverse(decls.get(p).map_or(0, Vec::len)), *p));
+    let mut batches: Vec<Vec<(&str, &str)>> = Vec::new();
+    let mut size = 0;
+    for file in files {
+        if batches.is_empty() || size + file.1.len() > MAX_SOURCE_PER_BATCH {
+            if batches.len() == MAX_SUMMARY_BATCHES {
+                break;
+            }
+            batches.push(Vec::new());
+            size = 0;
+        }
+        size += file.1.len();
+        if let Some(batch) = batches.last_mut() {
+            batch.push(file);
+        }
+    }
+    batches
+}
+
+/// The compact answer asked of the file analyzer (deviation: summaries only; Sounding already has the nodes and edges).
+const SUMMARIES_COMPACT: &str = r#"[{"file": "<relative path>", "summary": "<1-2 sentences>", "tags": ["<3-5 tags>"],
+  "complexity": "simple|moderate|complex",
+  "symbols": [{"name": "<declaration name as listed>", "summary": "<1 sentence>", "tags": ["<1-3 tags>"]}]}]"#;
+
+/// One request's material: per file, its path, its declarations as listed in the graph, and its source text.
+fn summaries_context(
+    graph: &KnowledgeGraph,
+    batch: &[(&str, &str)],
+    full: &BTreeMap<&str, usize>,
+) -> String {
+    let decls = declarations(graph);
+    let mut out = format!(
+        "Project: {}\nCommit: {}\n",
+        graph.repository_name, graph.head
+    );
+    for (path, text) in batch {
+        out.push_str(&format!(
+            "\n## File: {path}\nDeclarations: {}\n",
+            decls.get(path).map(|d| d.join("; ")).unwrap_or_default()
+        ));
+        if full.get(path).is_some_and(|n| *n > text.len()) {
+            out.push_str(&format!(
+                "(source cut at {} of {} characters)\n",
+                text.len(),
+                full[path]
+            ));
+        }
+        out.push_str(&format!("```\n{text}\n```\n"));
+    }
+    out
+}
+
+/// The summaries of one answer, by node id: a file by its path, a declaration by its file and name (the first one of that
+/// name); entries naming nothing in the graph are dropped, an unknown complexity becomes "moderate".
+fn expand_summaries(
+    compact: &Value,
+    graph: &KnowledgeGraph,
+    into: &mut serde_json::Map<String, Value>,
+) {
+    let file_id: BTreeMap<&str, &str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "file")
+        .map(|n| (n.path.as_str(), n.id.as_str()))
+        .collect();
+    let mut symbol_id: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for n in graph.nodes.iter().filter(|n| n.kind != "file") {
+        symbol_id
+            .entry((n.path.as_str(), n.label.as_str()))
+            .or_insert(n.id.as_str());
+    }
+    let tags = |v: &Value| -> Vec<Value> {
+        list_of(v, "tags")
+            .iter()
+            .filter_map(|t| t.as_str())
+            .map(|t| Value::from(t.to_lowercase()))
+            .take(5)
+            .collect()
+    };
+    for entry in compact.as_array().into_iter().flatten() {
+        let path = str_of(entry, "file");
+        let path = path.trim_start_matches("./");
+        let Some(id) = file_id.get(path) else {
+            continue;
+        };
+        let complexity = match str_of(entry, "complexity").as_str() {
+            c @ ("simple" | "moderate" | "complex") => c.to_owned(),
+            _ => "moderate".to_owned(),
+        };
+        into.insert((*id).to_owned(), serde_json::json!({ "summary": str_of(entry, "summary"), "tags": tags(entry), "complexity": complexity }));
+        for symbol in &list_of(entry, "symbols") {
+            let name = str_of(symbol, "name");
+            if let Some(sid) = symbol_id.get(&(path, name.as_str())) {
+                into.insert((*sid).to_owned(), serde_json::json!({ "summary": str_of(symbol, "summary"), "tags": tags(symbol) }));
+            }
+        }
+    }
+}
+
+/// Asks UA's `file-analyzer` for the summaries of the repository's files and their declarations, from their source text
+/// (`sources`: path and HEAD text of each file of the graph), one request per batch; UA's summaries as a JSON object by
+/// node id.
+///
+/// # Errors
+/// The platform refused or did not answer a request, an answer came back cut short, or no summary named a file of the
+/// graph.
+pub(crate) fn summaries(
+    graph: &KnowledgeGraph,
+    sources: &[(String, String)],
+) -> Result<String, String> {
+    let system = format!(
+        "{FILE_AGENT}\n\n## How you run here\n\nYou run inside Sounding, not as a file-writing agent: Sounding already \
+         extracted the structure (files, declarations, relations) and only needs your Phase 2 judgment. Each file arrives \
+         in the user's message with its path, its declarations as Sounding lists them and its source text. Ignore the \
+         Output Format and the edges: answer with ONLY this compact JSON array, one entry per file of the message, \
+         nothing before or after it, no code fence:\n\n{SUMMARIES_COMPACT}\n\nName declarations exactly as listed, only \
+         the significant ones (by the significance filter). Write summaries in Spanish; tags stay in English, \
+         lowercase, hyphenated."
+    );
+    let full: BTreeMap<&str, usize> = sources.iter().map(|(p, t)| (p.as_str(), t.len())).collect();
+    let mut all = serde_json::Map::new();
+    for batch in summary_batches(graph, sources) {
+        let material = summaries_context(graph, &batch, &full);
+        let messages = [
+            lumi::Message {
+                role: "system",
+                content: &system,
+            },
+            lumi::Message {
+                role: "user",
+                content: &material,
+            },
+        ];
+        let answer = lumi::complete(
+            &messages,
+            MODEL,
+            MAX_TOKENS,
+            &["file_paths", "code_symbols", "source_text"],
+        )?;
+        if answer.cut_short {
+            return Err(
+                "La respuesta de la plataforma llegó cortada; los resúmenes no están completos."
+                    .to_owned(),
+            );
+        }
+        let compact =
+            json_array(&answer.text).ok_or("La plataforma no devolvió resúmenes legibles.")?;
+        expand_summaries(&compact, graph, &mut all);
+    }
+    if all.is_empty() {
+        return Err("La plataforma no devolvió resúmenes de archivos del repositorio.".to_owned());
+    }
+    Ok(Value::Object(all).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,6 +1385,81 @@ mod tests {
                 ("layer:unassigned".to_owned(), vec!["f4".to_owned()]),
             ]
         );
+    }
+
+    #[test]
+    fn summaries_land_on_files_and_their_declarations() {
+        let mut parse = file("s1", "cron.go");
+        parse.id = "s1".to_owned();
+        parse.kind = "function".to_owned();
+        parse.label = "Parse".to_owned();
+        let graph = KnowledgeGraph {
+            repo_id: 1,
+            repository_name: "x".to_owned(),
+            head: "h".to_owned(),
+            truncated: false,
+            skipped_files: 0,
+            parser: String::new(),
+            nodes: vec![file("f1", "cron.go"), parse],
+            edges: Vec::new(),
+        };
+        let compact = serde_json::json!([
+            { "file": "./cron.go", "summary": "Fachada.", "tags": ["Entry-Point"], "complexity": "huge",
+              "symbols": [{ "name": "Parse", "summary": "Analiza.", "tags": ["parser"] }, { "name": "Gone", "summary": "x" }] },
+            { "file": "missing.go", "summary": "x" }
+        ]);
+        let mut out = serde_json::Map::new();
+        expand_summaries(&compact, &graph, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out["f1"]["complexity"], "moderate", "an unknown complexity");
+        assert_eq!(out["f1"]["tags"], serde_json::json!(["entry-point"]));
+        assert_eq!(out["s1"]["summary"], "Analiza.");
+    }
+
+    #[test]
+    fn batches_put_the_busiest_files_first_and_cut_long_ones() {
+        let graph = KnowledgeGraph {
+            repo_id: 1,
+            repository_name: "x".to_owned(),
+            head: "h".to_owned(),
+            truncated: false,
+            skipped_files: 0,
+            parser: String::new(),
+            nodes: vec![file("f1", "a.go"), file("f2", "b.go")],
+            edges: Vec::new(),
+        };
+        let long = "ñ".repeat(MAX_SOURCE_PER_FILE);
+        let sources = vec![
+            ("a.go".to_owned(), "x".repeat(30_000)),
+            ("b.go".to_owned(), long),
+        ];
+        let batches = summary_batches(&graph, &sources);
+        assert_eq!(batches.len(), 1);
+        assert!(
+            batches[0]
+                .iter()
+                .all(|(_, t)| t.len() <= MAX_SOURCE_PER_FILE)
+        );
+        let many: Vec<(String, String)> = (0..100)
+            .map(|i| (format!("f{i}.go"), "y".repeat(MAX_SOURCE_PER_FILE)))
+            .collect();
+        assert_eq!(summary_batches(&graph, &many).len(), MAX_SUMMARY_BATCHES);
+    }
+
+    #[test]
+    fn the_source_permission_needs_the_repository_and_goes_with_it() {
+        let dir = std::env::temp_dir().join(format!("sounding-ua-source-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert!(set_source(&dir, 7, "E:/r", true).is_err());
+        set(&dir, 7, "E:/r", true).expect("allow");
+        assert!(!source_allowed(&dir, 7, "E:/r"), "the repository alone does not allow its source");
+        set_source(&dir, 7, "E:/r", true).expect("source");
+        assert!(source_allowed(&dir, 7, "E:/r"));
+        set(&dir, 7, "E:/r", true).expect("allow again keeps it");
+        assert!(source_allowed(&dir, 7, "E:/r"));
+        set(&dir, 7, "E:/r", false).expect("revoke");
+        assert!(!source_allowed(&dir, 7, "E:/r") && !allowed(&dir, 7, "E:/r"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

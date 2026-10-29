@@ -142,7 +142,7 @@ export interface KnowledgeGraphEdge {
 }
 
 /** Understand Anything with AI for one repository: the person's permission, a client's repository (never), and what
- * UA's agents wrote for the current HEAD: the domain graph, the layers and the tour (UA's JSON). */
+ * UA's agents wrote for the current HEAD: the domain graph, the layers, the tour and the node summaries (UA's JSON). */
 export interface UaAiStatus {
   allowed: boolean;
   client: string | null;
@@ -152,6 +152,10 @@ export interface UaAiStatus {
   layers_at: number | null;
   tour: string | null;
   tour_at: number | null;
+  /** The person also allowed the source text to leave, for the node summaries. */
+  source_allowed: boolean;
+  summaries: string | null;
+  summaries_at: number | null;
 }
 
 /** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
@@ -280,6 +284,8 @@ export const api = {
   uaDomainGenerate: (repoId: number) => invoke<string>("ua_domain_generate", { repoId }),
   uaLayersGenerate: (repoId: number) => invoke<string>("ua_layers_generate", { repoId }),
   uaTourGenerate: (repoId: number) => invoke<string>("ua_tour_generate", { repoId }),
+  uaAiAllowSource: (repoId: number, allow: boolean) => invoke<UaAiStatus>("ua_ai_allow_source", { repoId, allow }),
+  uaSummariesGenerate: (repoId: number) => invoke<string>("ua_summaries_generate", { repoId }),
   originalView: (repoId: number, tool: "codegraph" | "graphify", retry = false) =>
     invoke<OriginalViewStatus>("original_view", { repoId, tool, retry }),
   knowledgeSourceFile: (repoId: number, path: string) =>
