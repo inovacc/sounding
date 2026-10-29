@@ -12,7 +12,7 @@ import { FindingsView, MetricsView } from "./Insights";
 import { EffortView } from "./EffortView";
 import { TabGuard } from "./TabGuard";
 import { KnowledgeView } from "./KnowledgeView";
-import { AgentSession, type AgentStep, type PairedAgent, type SessionGrant } from "./AgentSession";
+import { AgentSession, type AgentStep, type PairedAgent, type ScopeGrant, type SessionGrant } from "./AgentSession";
 import { AgentMark, activeAgent } from "./agentMarks";
 import { UpdateCenter } from "./UpdateCenter";
 import { refusal } from "./PinSettings";
@@ -194,6 +194,9 @@ export function App() {
   // Coding-assistant sessions the person lets act through Lumi (Lumi spec 14 section 4.13).
   const [grants, setGrants] = useState<SessionGrant[]>([]);
   const loadGrants = () => void invoke<SessionGrant[]>("session_grants").then(setGrants, () => setGrants([]));
+  // The paired agents' scope grants (Lumi spec 14 section 4.3).
+  const [scopes, setScopes] = useState<ScopeGrant[]>([]);
+  const loadScopes = () => void invoke<ScopeGrant[]>("scope_grants").then(setScopes, () => setScopes([]));
   const followRef = useRef(follow);
   followRef.current = follow;
   useEffect(() => {
@@ -201,15 +204,17 @@ export function App() {
     void invoke("agent_clock", { utcOffsetMinutes: -new Date().getTimezoneOffset() });
     loadPeers();
     loadGrants();
+    loadScopes();
     let unlisten: (() => void) | undefined;
     let live = true;
     listen<AgentStep>("lumi-agent", (e) => {
       const s = e.payload;
-      if (s.kind === "pair") s.until = Date.now() + (s.seconds ?? 600) * 1000;
+      if (s.kind === "pair" || s.kind === "scope_request") s.until = Date.now() + (s.seconds ?? 600) * 1000;
       setAgentSteps((all) => [...all, s].slice(-200));
       if (s.kind === "paired" || s.kind === "resumed") loadPeers();
       if (s.kind === "session_granted") loadGrants();
-      if (s.kind === "pair" || s.kind === "call" || s.kind === "session_message") setLumiOpen(true);
+      if (s.kind === "scope_answered" || s.kind === "result") loadScopes();
+      if (s.kind === "pair" || s.kind === "call" || s.kind === "session_message" || s.kind === "scope_request") setLumiOpen(true);
       if (s.kind === "call" && s.follow && followRef.current) {
         setRepoId(s.follow.repo_id);
         setTab(s.follow.tab as Tab);
@@ -909,11 +914,25 @@ export function App() {
               </span>
               {gate && <span className="badge badge-muted t-label" data-gate-state={gate.state} title="Estado del PIN de Lumi; se gestiona en Configuración">{gate.text}</span>}
             </div>
-            {(agentSteps.length > 0 || peers.length > 0 || grants.length > 0) && (
+            {(agentSteps.length > 0 || peers.length > 0 || grants.length > 0 || scopes.length > 0) && (
               <AgentSession
                 steps={agentSteps}
                 peers={peers}
                 grants={grants}
+                scopes={scopes}
+                onScope={(request, choice, days, onlyRepository, pin) =>
+                  invoke("scope_decide", { request, choice, days, onlyRepository, pin }).then(
+                    () => {
+                      loadScopes();
+                      return null;
+                    },
+                    (e: unknown) => {
+                      window.dispatchEvent(new Event("sounding:gate"));
+                      return refusal(e);
+                    },
+                  )
+                }
+                onRevokeScope={(id) => void invoke("scope_revoke", { id }).then(loadScopes)}
                 onGrant={(session, hours, pin) =>
                   invoke("session_grant", { session, hours, pin }).then(
                     () => {
@@ -932,7 +951,12 @@ export function App() {
                 follow={follow}
                 onFollow={setFollow}
                 onClear={() => setAgentSteps([])}
-                onForget={(tokenSha256) => void invoke("agent_forget", { tokenSha256 }).then(loadPeers)}
+                onForget={(tokenSha256) =>
+                  void invoke("agent_forget", { tokenSha256 }).then(() => {
+                    loadPeers();
+                    loadScopes();
+                  })
+                }
               />
             )}
             <LumiChat key={lumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />

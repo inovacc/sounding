@@ -250,7 +250,7 @@ fn complexity(children: usize) -> &'static str {
 }
 
 /// `secs` since the Unix epoch as RFC 3339 UTC.
-fn rfc3339(secs: i64) -> String {
+pub(crate) fn rfc3339(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Howard Hinnant's civil-from-days.
     let z = days + 719_468;

@@ -102,7 +102,14 @@ pub(crate) fn tab_of(tool: &str, args: &Value) -> Option<String> {
     }
 }
 
-fn name_of(root: &str) -> String {
+/// Whether `tool` is in the catalogue.
+pub(crate) fn catalogued(tool: &str) -> bool {
+    catalogue()
+        .as_array()
+        .is_some_and(|all| all.iter().any(|t| t["name"] == tool))
+}
+
+pub(crate) fn name_of(root: &str) -> String {
     std::path::Path::new(root)
         .file_name()
         .map_or_else(|| root.to_owned(), |n| n.to_string_lossy().into_owned())

@@ -9,8 +9,9 @@
 //!
 //! As built (distances from the spec, recorded in `docs/lumi/`): the link is plaintext, with no
 //! Noise session; pairing is by the deprecated eight-digit code and bearer token, not the six-digit
-//! code over X25519, and the host credential (Lumi's PIN, [`crate::pin`]) does not confirm it; every catalogued tool
-//! reads, and a pairing covers them all (no scope grants). Outside the PIN's `ACTIVE` state every request is answered
+//! code over X25519, and the host credential (Lumi's PIN, [`crate::pin`]) does not confirm it. A pairing reaches no
+//! tool by itself: each call needs a grant of the tool's scope ([`crate::scopes`], `lumi.scope.request`, the person's
+//! card in the Lumi panel). Outside the PIN's `ACTIVE` state every request is answered
 //! `peer.refused` (spec `19` R-19.144). Each tool's answer has an upload row (`provider` `peer`, the
 //! agent in `model`, `lumi.call/<tool>` as the route) committed before it is returned (spec `08` R-08.20); its data
 //! kinds are the tool's name, not the spec's kind codes.
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::pairing::{Book, Claim, PAIRINGS_FILE, Peer, shown, token_hash};
 use crate::pin::Surface;
-use crate::tools;
+use crate::{scopes, tools};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -90,6 +91,7 @@ pub(crate) fn instance_id(index_dir: &std::path::Path) -> String {
 /// path, to delete at exit.
 pub(crate) fn start(app: &AppHandle, index_dir: &std::path::Path) -> Option<PathBuf> {
     *book() = Some(Book::open(index_dir.join(PAIRINGS_FILE)));
+    scopes::start(index_dir);
     let instance = instance_id(index_dir);
     let pipe = format!(r"\\.\pipe\lumi-{instance}");
     let entry = registry_dir().map(|d| d.join(format!("{instance}.json")));
@@ -173,7 +175,9 @@ pub(crate) fn peers() -> Vec<Peer> {
 
 /// The person forgets a paired agent: its token is refused from now on, live sessions included.
 pub(crate) fn forget(token_sha256: &str) -> bool {
-    book().as_mut().is_some_and(|b| b.forget(token_sha256))
+    let forgotten = book().as_mut().is_some_and(|b| b.forget(token_sha256));
+    scopes::forget(token_sha256);
+    forgotten
 }
 
 pub(crate) fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extra: Value) {
@@ -464,9 +468,23 @@ async fn handle(
             calls.push(now);
             let tool = params["tool"].as_str().unwrap_or("").to_owned();
             let args = params["args"].clone();
+            let repository = tools::resolve(app, &args).ok();
+            // A grant for the tool's scope, on this repository, or nothing is read (spec `14` section 4.4 step 2, L20).
+            let token = agent.as_ref().map_or("", |p| p.token_sha256.as_str());
+            if tools::catalogued(&tool)
+                && !scopes::authorize(token, &tool, repository.as_ref().map(|r| r.id))
+            {
+                let scope = scopes::scope_of(&tool);
+                scopes::note_missing(
+                    session_id,
+                    &scope,
+                    repository.map(|r| (r.id, tools::name_of(&r.root))),
+                );
+                return error(id, -31005, "peer.scope_missing", json!({ "scope": scope }));
+            }
             let call = ulid();
-            let follow = match (tools::tab_of(&tool, &args), tools::resolve(app, &args)) {
-                (Some(tab), Ok(r)) => json!({ "repo_id": r.id, "tab": tab }),
+            let follow = match (tools::tab_of(&tool, &args), &repository) {
+                (Some(tab), Some(r)) => json!({ "repo_id": r.id, "tab": tab }),
                 _ => Value::Null,
             };
             step(
@@ -510,6 +528,46 @@ async fn handle(
                     );
                     json!({ "jsonrpc": "2.0", "id": id, "result": { "ok": false, "error": e, "kinds": [tool], "bytes": 0, "truncated": false } })
                 }
+            }
+        }
+        Some("lumi.scope.request") => {
+            let still = agent
+                .as_ref()
+                .is_some_and(|p| book().as_ref().is_some_and(|b| b.holds(&p.token_sha256)));
+            let Some(p) = agent.as_ref().filter(|_| still) else {
+                *agent = None;
+                return error(id, -31001, "peer.unknown", Value::Null);
+            };
+            let (name, token) = (p.name.clone(), p.token_sha256.clone());
+            if !admitted(&name, Surface::Remote) {
+                return error(id, -31002, "peer.refused", Value::Null);
+            }
+            // One scope per request, one of the catalogue's (section 4.3 step 5); nothing shown otherwise.
+            let Some((scope, tool)) = params["scope"]
+                .as_str()
+                .and_then(|s| scopes::tool_of(s).map(|t| (s.to_owned(), t)))
+            else {
+                return error(id, -32602, "invalid params", Value::Null);
+            };
+            let reason: String = params["reason"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(280)
+                .collect();
+            match scopes::request(app, session_id, &name, &token, &scope, &tool, &reason).await {
+                scopes::Answer::Granted { once, expires_at } => json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {
+                        "scope": scope, "status": if once { "once" } else { "active" },
+                        "expires_at": crate::ua_ai::rfc3339(i64::try_from(expires_at).unwrap_or(i64::MAX)),
+                    }
+                }),
+                scopes::Answer::Refused => {
+                    error(id, -31006, "peer.scope_refused", json!({ "scope": scope }))
+                }
+                scopes::Answer::Locked => error(id, -31002, "peer.refused", Value::Null),
             }
         }
         _ => error(id, -32601, "method not found", Value::Null),

@@ -8,6 +8,10 @@
 //! person reads it to the agent, and `pair_claim` presents it. The token Sounding gives back is kept
 //! in the Windows Credential Manager (service [`TOKEN_SERVICE`], one entry per Sounding instance and
 //! agent name), so later runs reconnect without a code; nothing else is written.
+//!
+//! A paired agent reaches a tool only under a grant of its scope: when Sounding answers `peer.scope_missing`, the
+//! bridge asks for the scope (`lumi.scope.request`), the call waits for the person's answer in Sounding (up to two
+//! minutes) and, once given, runs again once.
 
 use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
@@ -310,11 +314,27 @@ fn call(
         }
         _ => {
             *turn += 1;
-            match l.request(
-                "lumi.call",
-                json!({ "tool": tool, "args": args, "turn": format!("mcp-{turn}"), "idempotency_key": crate::agents::ulid() }),
-            ) {
-                Ok(r) if r["ok"] == true => (serde_json::to_string_pretty(&r["json"]).unwrap_or_default(), false),
+            let params = json!({ "tool": tool, "args": args, "turn": format!("mcp-{turn}"), "idempotency_key": crate::agents::ulid() });
+            let mut answer = l.request("lumi.call", params.clone());
+            // No grant for the tool's scope: ask the person for it in Sounding and, once given, call again once
+            // (spec `14` section 4.3 step 2). The reason is written here, not by the agent's model.
+            if let Err(r) = &answer
+                && r.message == "peer.scope_missing"
+            {
+                let scope = r.data["scope"].as_str().unwrap_or("").to_owned();
+                let reason = format!("{agent} quiere usar «{}».", crate::tools::label(tool));
+                answer = l
+                    .request(
+                        "lumi.scope.request",
+                        json!({ "scope": scope, "reason": reason }),
+                    )
+                    .and_then(|_| l.request("lumi.call", params));
+            }
+            match answer {
+                Ok(r) if r["ok"] == true => (
+                    serde_json::to_string_pretty(&r["json"]).unwrap_or_default(),
+                    false,
+                ),
                 Ok(r) => (r["error"].as_str().unwrap_or("Falló.").to_owned(), true),
                 Err(r) if r.message == "peer.unknown" => {
                     keep_token(&l.instance, agent, None);
@@ -328,6 +348,20 @@ fn call(
                     ("Demasiadas llamadas: espera un minuto.".to_owned(), true)
                 }
                 Err(r) if r.message == "peer.refused" => (REFUSED.to_owned(), true),
+                Err(r) if r.message == "peer.scope_refused" => (
+                    format!(
+                        "La persona no dio permiso a este agente para «{}» en Sounding (o no respondió en 2 minutos). No lo pidas otra vez enseguida.",
+                        crate::tools::label(tool)
+                    ),
+                    true,
+                ),
+                Err(r) if r.message == "peer.scope_missing" => (
+                    format!(
+                        "Este agente no tiene permiso para «{}» en Sounding con estos argumentos.",
+                        crate::tools::label(tool)
+                    ),
+                    true,
+                ),
                 Err(r) if r.message == LOST => {
                     *link = None;
                     ("Se perdió la conexión con Sounding.".to_owned(), true)

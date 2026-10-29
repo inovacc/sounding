@@ -18,6 +18,7 @@ mod lumi;
 mod original_views;
 mod pairing;
 mod pin;
+mod scopes;
 mod selfcheck;
 mod sessions;
 mod splash;
@@ -922,7 +923,7 @@ async fn session_grant(
     hours: u64,
     pin: String,
 ) -> Result<u64, String> {
-    pin::confirm_grant(pin).await?;
+    pin::confirm(pin::Surface::GrantIssue, pin).await?;
     sessions::grant(&app, &session, hours)
 }
 
@@ -930,6 +931,32 @@ async fn session_grant(
 #[tauri::command]
 fn session_revoke(session: String) -> bool {
     sessions::revoke(&session)
+}
+
+/// The paired agents' scope grants in force (Lumi spec `14` section 4.3).
+#[tauri::command]
+fn scope_grants() -> Vec<scopes::Grant> {
+    scopes::grants()
+}
+
+/// The person answers an agent's scope request: `once` or `days` (1, 7 or 30) with the PIN typed in the window,
+/// optionally only for the repository of the call that asked, or `refuse` with one press.
+#[tauri::command]
+async fn scope_decide(
+    app: tauri::AppHandle,
+    request: String,
+    choice: String,
+    days: u64,
+    only_repository: bool,
+    pin: String,
+) -> Result<(), String> {
+    scopes::decide(&app, &request, &choice, days, only_repository, pin).await
+}
+
+/// The person revokes an agent's grant: one press.
+#[tauri::command]
+fn scope_revoke(id: i64) -> bool {
+    scopes::revoke(id)
 }
 
 /// The person drops a held message without acting on it.
@@ -1131,7 +1158,10 @@ fn main() {
             session_grants,
             session_grant,
             session_revoke,
-            session_ignore
+            session_ignore,
+            scope_grants,
+            scope_decide,
+            scope_revoke
         ])
         .setup(|app| {
             let main_config = app.config().app.windows.first().ok_or_else(|| {

@@ -4,7 +4,8 @@
 //! index, and every security event in the index, where the window reads them (R-19.53).
 //!
 //! Outside `ACTIVE` every new agent request and every session message is refused (`peer.refused` on the wire, the
-//! state's outcome only in the security events, R-19.144), and a session grant asks the PIN (R-19.124).
+//! state's outcome only in the security events, R-19.144); a session grant and an agent's scope ask the PIN (R-19.124,
+//! spec `14` R-14.52), and a scope refused or a grant revoked is a press recorded as such.
 //!
 //! As built (distances recorded in `docs/lumi/conformance/`): no rotation, removal or recovery surface yet; accepting a
 //! pairing does not ask the PIN (the eight-digit pairing has no acceptance press; B-2); Sounding has no protected
@@ -64,14 +65,27 @@ pub(crate) fn admit(actor: &str, surface: Surface) -> bool {
     GATE.get().is_some_and(|g| g.admit(actor, surface).is_ok())
 }
 
-/// The person confirms a session grant with the PIN typed in the window (R-19.124), recorded as `grant_issue`.
-pub(crate) async fn confirm_grant(pin: String) -> Result<(), String> {
+/// The person confirms a decision with the PIN typed in the window (R-19.124), recorded on `surface`: a session grant
+/// on `grant_issue`, an agent's scope on `scope_approval` (spec `14` R-14.52, R-14.66).
+pub(crate) async fn confirm(surface: Surface, pin: String) -> Result<(), String> {
     off_thread(move || {
         gate()?
-            .verify_at(Surface::GrantIssue, &Pin::new(pin), None)
+            .verify_at(surface, &Pin::new(pin), None)
             .map_err(|r| refused(&r))
     })
     .await
+}
+
+/// A decision the person made with one press (a scope refused, a grant revoked), recorded with `form` `press`.
+pub(crate) fn pressed(surface: Surface, refused: bool, grant_id: Option<i64>) {
+    let outcome = if refused {
+        gate::Outcome::Refused
+    } else {
+        gate::Outcome::Ok
+    };
+    if let Some(g) = GATE.get() {
+        g.pressed(surface, outcome, grant_id);
+    }
 }
 
 fn gate() -> Result<&'static Gate<KeyringStore, IndexEvents>, String> {
@@ -158,10 +172,11 @@ pub(crate) async fn gate_enroll(pin: String) -> Result<GateStatus, String> {
     .await
 }
 
-/// The person locks (G5).
+/// The person locks (G5); an agent's scope request still waiting is refused (spec `14` section 4.3).
 #[tauri::command]
-pub(crate) fn gate_lock() -> Result<GateStatus, String> {
+pub(crate) fn gate_lock(app: tauri::AppHandle) -> Result<GateStatus, String> {
     gate()?.lock_now().map_err(|r| refused(&r))?;
+    crate::scopes::refuse_waiting(&app);
     status()
 }
 

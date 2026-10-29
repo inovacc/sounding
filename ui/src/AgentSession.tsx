@@ -1,7 +1,8 @@
 // The agent's session in the Lumi panel (Lumi spec 14 §4.10, R-14.70): every step an external
 // agent's MCP command took inside Sounding, as it happens, from the host's own events — its request
 // to pair, with the eight-digit code the person reads to it (or refuses here), each tool Lumi ran
-// for it and how it ended — and the agents already paired, which the person can forget. Names
+// for it and how it ended, each scope it asks for (approved with the PIN or refused here, spec 14 section 4.3) — the
+// scope grants in force, which the person can revoke, and the agents already paired, which the person can forget. Names
 // carry the principal kind ("agente:"). Follow, on by default, moves the window to what a call reads.
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
@@ -27,7 +28,9 @@ export interface AgentStep {
     | "session_work"
     | "session_reply"
     | "session_error"
-    | "session_status";
+    | "session_status"
+    | "scope_request"
+    | "scope_answered";
   pairing?: string;
   code?: string;
   seconds?: number;
@@ -51,6 +54,25 @@ export interface AgentStep {
   status?: unknown;
   done?: number;
   total?: number;
+  /** An agent's scope request (Lumi spec 14 section 4.3): its id, the scope, the tool, the repository of the call that
+   * asked (when it named one), the reason, and how it ended. */
+  request?: string;
+  scope?: string;
+  repository?: string | null;
+  reason?: string;
+  answer?: "once" | "active" | "refused" | "timeout" | "locked";
+}
+
+/** An agent's scope grant, as Sounding keeps it. */
+export interface ScopeGrant {
+  id: number;
+  agent: string;
+  scope: string;
+  tool: string;
+  repository: [number, string] | null;
+  once: boolean;
+  granted_at: number;
+  expires_at: number;
 }
 
 export interface SessionGrant {
@@ -111,6 +133,68 @@ function GrantForm({ session, onGrant }: { session: string; onGrant: (session: s
   );
 }
 
+/** The person's answer to an agent's scope request: only this once or for 1, 7 or 30 days with Lumi's PIN (spec 14
+ * R-14.52), optionally only for the repository the call named; or a refusal, one press. */
+function ScopeForm({
+  step,
+  onScope,
+}: {
+  step: AgentStep;
+  onScope: (request: string, choice: "once" | "days" | "refuse", days: number, onlyRepository: boolean, pin: string) => Promise<string | null>;
+}) {
+  const [pin, setPin] = useState("");
+  const [days, setDays] = useState(7);
+  const [onlyRepository, setOnlyRepository] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState("");
+  const decide = async (choice: "once" | "days" | "refuse") => {
+    const typed = choice === "refuse" ? "" : pin;
+    setPin("");
+    setBusy(true);
+    setFailed((await onScope(step.request ?? "", choice, days, onlyRepository && !!step.repository, typed)) ?? "");
+    setBusy(false);
+  };
+  return (
+    <span className="agent-pair">
+      {step.repository && (
+        <label className="t-body-sm muted check">
+          <input type="checkbox" checked={onlyRepository} disabled={busy} onChange={(e) => setOnlyRepository(e.target.checked)} /> Solo en {step.repository}
+        </label>
+      )}
+      <input
+        className="pin-field"
+        type="password"
+        inputMode="numeric"
+        autoComplete="off"
+        aria-label="PIN de Lumi para dar el permiso al agente"
+        placeholder="PIN"
+        value={pin}
+        disabled={busy}
+        onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 12))}
+      />
+      <button className="btn btn-sm t-button-sm" type="button" disabled={busy || pin.length < 6} onClick={() => void decide("once")}>
+        Solo esta vez
+      </button>
+      <select className="t-body-sm" aria-label="Días del permiso" value={days} disabled={busy} onChange={(e) => setDays(Number(e.target.value))}>
+        <option value={1}>1 día</option>
+        <option value={7}>7 días</option>
+        <option value={30}>30 días</option>
+      </select>
+      <button className="btn btn-sm t-button-sm" type="button" disabled={busy || pin.length < 6} onClick={() => void decide("days")}>
+        Permitir {days} {days === 1 ? "día" : "días"}
+      </button>
+      <button className="btn btn-sm t-button-sm" type="button" disabled={busy} onClick={() => void decide("refuse")}>
+        Rechazar
+      </button>
+      {failed && (
+        <span className="err" role="alert">
+          {failed}
+        </span>
+      )}
+    </span>
+  );
+}
+
 const time = (ms: number) => new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString("es", { day: "numeric", month: "short", year: "numeric" });
 
@@ -125,10 +209,17 @@ export function AgentSession({
   onGrant,
   onIgnore,
   onRevoke,
+  scopes,
+  onScope,
+  onRevokeScope,
 }: {
   steps: AgentStep[];
   peers: PairedAgent[];
   grants: SessionGrant[];
+  scopes: ScopeGrant[];
+  /** Resolves to the refusal in the person's words, or null when answered. */
+  onScope: (request: string, choice: "once" | "days" | "refuse", days: number, onlyRepository: boolean, pin: string) => Promise<string | null>;
+  onRevokeScope: (id: number) => void;
   /** Resolves to the refusal in the person's words, or null when granted. */
   onGrant: (session: string, hours: number, pin: string) => Promise<string | null>;
   onIgnore: (message: string) => void;
@@ -150,6 +241,7 @@ export function AgentSession({
   // A held session message stays answerable until its session is granted or the message ignored.
   const settled = new Set(steps.filter((s) => s.kind === "session_ignored").map((s) => s.message));
   const grantedSessions = new Set(steps.filter((s) => s.kind === "session_granted").map((s) => s.session));
+  const answered = new Set(steps.filter((s) => s.kind === "scope_answered").map((s) => s.request));
   const lastWork = new Map<string, number>();
   steps.forEach((s, i) => {
     if (s.kind === "session_work") lastWork.set(s.session, i);
@@ -207,8 +299,8 @@ export function AgentSession({
                     <span className="muted">Este código ya no vale.</span>
                   )}
                   <span className="muted">
-                    Emparejado, podrá leer los repositorios del índice (historial, cambios, búsqueda, métricas, hallazgos, esfuerzo), preguntar a Lumi y
-                    mover la ventana; no puede cambiar nada. El emparejamiento dura hasta que lo olvides.
+                    Emparejado, no lee nada por sí solo: cada herramienta (historial, cambios, búsqueda, métricas, hallazgos, esfuerzo, preguntar a
+                    Lumi, mover la ventana) te pedirá permiso aquí la primera vez. No puede cambiar nada. El emparejamiento dura hasta que lo olvides.
                   </span>
                 </>
               )}
@@ -298,6 +390,41 @@ export function AgentSession({
                 </span>
               )}
               {s.kind === "session_status" && <span className="muted"><AgentMark name={s.agent} session /> sesión: {s.agent || "?"} avisa: {s.label}</span>}
+              {s.kind === "scope_request" && (
+                <>
+                  <span className="text">
+                    <strong>
+                      <AgentMark name={s.agent} /> agente: {s.agent}
+                    </strong>{" "}
+                    <span className="muted">(no verificado)</span> pide permiso para «{s.label}» ({s.scope}){s.repository ? ` en ${s.repository}` : ""}.
+                  </span>
+                  {s.reason && <span className="muted">Motivo que da: {s.reason}</span>}
+                  {answered.has(s.request) ? null : (s.until ?? 0) > Date.now() ? (
+                    <>
+                      <span className="muted">
+                        Solo lectura. Hasta que respondas, no lee nada; si no respondes en 2 minutos, queda rechazado. Puedes revocarlo cuando quieras.
+                      </span>
+                      <ScopeForm step={s} onScope={onScope} />
+                    </>
+                  ) : (
+                    <span className="muted">Esta petición ya no espera respuesta.</span>
+                  )}
+                </>
+              )}
+              {s.kind === "scope_answered" && (
+                <span className="muted">
+                  {s.answer === "once" && <>Diste permiso a <AgentMark name={s.agent} /> agente: {s.agent} para {s.scope} solo esta vez.</>}
+                  {s.answer === "active" && (
+                    <>
+                      Diste permiso a <AgentMark name={s.agent} /> agente: {s.agent} para {s.scope}
+                      {s.repository ? ` en ${s.repository}` : " en todos los repositorios"} hasta el {day(s.until ?? 0)}.
+                    </>
+                  )}
+                  {s.answer === "refused" && <>Rechazaste {s.scope} a <AgentMark name={s.agent} /> agente: {s.agent}.</>}
+                  {s.answer === "timeout" && <>La petición de {s.scope} de <AgentMark name={s.agent} /> agente: {s.agent} caducó sin respuesta.</>}
+                  {s.answer === "locked" && <>La petición de {s.scope} de <AgentMark name={s.agent} /> agente: {s.agent} se rechazó al bloquear Lumi.</>}
+                </span>
+              )}
             </div>
           );
         })}
@@ -312,6 +439,24 @@ export function AgentSession({
               </span>
               <span className="muted">no verificada · hasta las {time(g.until * 1000)}</span>
               <button className="btn btn-sm t-button-sm" type="button" onClick={() => onRevoke(g.session)}>
+                Revocar
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {scopes.length > 0 && (
+        <div className="agent-peers" aria-label="Permisos de agentes">
+          <span className="t-label text">Permisos de agentes</span>
+          {scopes.map((g) => (
+            <div key={g.id} className="agent-peer t-body-sm">
+              <span className="text">
+                <AgentMark name={g.agent} /> agente: {g.agent} · {g.scope}
+              </span>
+              <span className="muted">
+                {g.repository ? g.repository[1] : "todos los repositorios"} · {g.once ? "solo una vez" : `hasta el ${day(g.expires_at)}`}
+              </span>
+              <button className="btn btn-sm t-button-sm" type="button" onClick={() => onRevokeScope(g.id)}>
                 Revocar
               </button>
             </div>
