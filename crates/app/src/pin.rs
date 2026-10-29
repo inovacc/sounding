@@ -3,12 +3,17 @@
 //! Argon2id verifier lives in the Windows Credential Manager under the service `sounding`, the state file beside the
 //! index, and every security event in the index, where the window reads them (R-19.53).
 //!
-//! As built (distances recorded in `docs/lumi/conformance/`): no rotation, removal or recovery surface yet, and nothing
-//! in Sounding asks the PIN yet; Sounding has no protected mutation (its tools only read).
+//! Outside `ACTIVE` every new agent request and every session message is refused (`peer.refused` on the wire, the
+//! state's outcome only in the security events, R-19.144), and a session grant asks the PIN (R-19.124).
+//!
+//! As built (distances recorded in `docs/lumi/conformance/`): no rotation, removal or recovery surface yet; accepting a
+//! pairing does not ask the PIN (the eight-digit pairing has no acceptance press; B-2); Sounding has no protected
+//! mutation (its tools only read).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub(crate) use gate::Surface;
 use gate::{EventSink, Gate, KeyringStore, Pin, Refusal, SecurityEvent, State};
 use serde::Serialize;
 
@@ -45,12 +50,28 @@ pub(crate) fn init(dir: &Path, index_path: &Path) {
 }
 
 /// Runs `f`, which verifies or hashes the PIN (Argon2id, 64 MiB), off the window's thread.
-async fn off_thread(
-    f: impl FnOnce() -> Result<GateStatus, String> + Send + 'static,
-) -> Result<GateStatus, String> {
+async fn off_thread<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Admits a new agent or session request (R-19.144): true only in `ACTIVE`. Outside it the refusal and the state's
+/// outcome are a security event for the person, and the caller answers `peer.refused`, never the state.
+pub(crate) fn admit(actor: &str, surface: Surface) -> bool {
+    GATE.get().is_some_and(|g| g.admit(actor, surface).is_ok())
+}
+
+/// The person confirms a session grant with the PIN typed in the window (R-19.124), recorded as `grant_issue`.
+pub(crate) async fn confirm_grant(pin: String) -> Result<(), String> {
+    off_thread(move || {
+        gate()?
+            .verify_at(Surface::GrantIssue, &Pin::new(pin), None)
+            .map_err(|r| refused(&r))
+    })
+    .await
 }
 
 fn gate() -> Result<&'static Gate<KeyringStore, IndexEvents>, String> {

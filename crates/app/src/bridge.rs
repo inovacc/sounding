@@ -141,6 +141,8 @@ fn keep_token(instance: &str, agent: &str, token: Option<&str>) {
 }
 
 const NOT_OPEN: &str = "Sounding no está abierto en este equipo: ábrelo y repite.";
+/// `peer.refused`: Lumi is not taking agents' requests now; which state it is in is not said (spec `19` R-19.144).
+const REFUSED: &str = "Sounding no atiende peticiones de agentes ahora. Pide a la persona que revise Lumi en Sounding y repite.";
 const ASK_CODE: &str = "Sounding muestra un código de 8 dígitos en su panel Lumi. Pide a la persona que te lo lea y llama a pair_claim con él. El código vale 10 minutos.";
 
 /// Opens the pipe and, with a token kept from an earlier pairing, the paired link.
@@ -180,6 +182,7 @@ fn connect(agent: &str) -> Result<Link, String> {
                 eprintln!("sounding mcp: Sounding forgot this agent; it pairs again");
                 keep_token(&link.instance, agent, None);
             }
+            Err(r) if r.message == "peer.refused" => return Err(REFUSED.to_owned()),
             Err(_) => return Err("Se perdió la conexión con Sounding.".to_owned()),
         }
     }
@@ -200,7 +203,7 @@ fn begin(link: &mut Link, agent: &str) -> Result<(), String> {
             "peer.rate_limited" => {
                 "Demasiados agentes esperan un código en Sounding: espera unos minutos.".to_owned()
             }
-            "peer.refused" => "Sounding no acepta ese nombre de agente.".to_owned(),
+            "peer.refused" => format!("{REFUSED} (O no acepta ese nombre de agente.)"),
             _ => "Se perdió la conexión con Sounding.".to_owned(),
         }),
     }
@@ -246,6 +249,7 @@ fn claim(link: &mut Link, agent: &str, code: &str) -> (String, bool) {
                 true,
             )
         }
+        Err(r) if r.message == "peer.refused" => (REFUSED.to_owned(), true),
         Err(_) => ("Se perdió la conexión con Sounding.".to_owned(), true),
     }
 }
@@ -323,6 +327,7 @@ fn call(
                 Err(r) if r.message == "peer.rate_limited" => {
                     ("Demasiadas llamadas: espera un minuto.".to_owned(), true)
                 }
+                Err(r) if r.message == "peer.refused" => (REFUSED.to_owned(), true),
                 Err(r) if r.message == LOST => {
                     *link = None;
                     ("Se perdió la conexión con Sounding.".to_owned(), true)

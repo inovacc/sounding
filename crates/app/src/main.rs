@@ -913,9 +913,16 @@ fn session_grants() -> Vec<sessions::Grant> {
     sessions::grants()
 }
 
-/// The person lets a session act through Lumi for one or eight hours; its held messages run now.
+/// The person lets a session act through Lumi for one or eight hours, confirmed with the PIN typed in the window
+/// (spec `19` R-19.124); its held messages run now.
 #[tauri::command]
-fn session_grant(app: tauri::AppHandle, session: String, hours: u64) -> Result<u64, String> {
+async fn session_grant(
+    app: tauri::AppHandle,
+    session: String,
+    hours: u64,
+    pin: String,
+) -> Result<u64, String> {
+    pin::confirm_grant(pin).await?;
     sessions::grant(&app, &session, hours)
 }
 

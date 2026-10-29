@@ -11,6 +11,8 @@
 //! message from a session without one is held in the panel, shown and not acted on. A granted
 //! session's message is an order: the self-check ([`crate::selfcheck`]) when it asks for one,
 //! otherwise a question Lumi answers. Either way the answer goes back to that session's inbox.
+//! Issuing a grant asks Lumi's PIN; with the PIN not active a message is refused whatever the grant
+//! (spec `19` R-19.124, R-19.144).
 //!
 //! As built (distances recorded in `docs/lumi/conformance/`): a grant covers both acting on the
 //! order and the reply, there is no per-send card; dead sibling Lumi records are not cleaned; the
@@ -446,6 +448,24 @@ fn inbound(app: &AppHandle, frame: &Value) {
         );
         return;
     };
+    if !crate::pin::admit(&format!("peer:{}", s.id), crate::pin::Surface::Remote) {
+        // Spec 19 R-19.144: with Lumi's PIN not active no grant lets a message through; it is not held or acted on,
+        // and the session gets `peer.refused`, never the gate state.
+        step(
+            app,
+            &s.id,
+            &s.name,
+            "session_message",
+            json!({
+                "message": message, "project": s.project, "text": shown, "granted": false, "refused": true,
+            }),
+        );
+        let id = s.id.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = send(&id, "peer.refused").await;
+        });
+        return;
+    }
     let ok = granted(&s.id);
     crate::agents::bring_forward(app);
     step(

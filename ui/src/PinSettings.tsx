@@ -4,17 +4,19 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorText, type GateStatus, type SecurityEvent } from "./api";
 
-const SURFACES: Record<string, string> = { setup: "configuración", enroll: "alta del PIN", unlock: "desbloqueo", lock: "bloqueo", confirm: "confirmación", rotate: "cambio de PIN", remove: "retirada del PIN", recovery: "recuperación", remote: "petición externa" };
+const SURFACES: Record<string, string> = { setup: "configuración", enroll: "alta del PIN", unlock: "desbloqueo", lock: "bloqueo", confirm: "confirmación", rotate: "cambio de PIN", remove: "retirada del PIN", recovery: "recuperación", remote: "petición externa", pairing: "emparejamiento", grant_issue: "permiso a una sesión", grant_revoke: "permiso retirado", scope_approval: "alcance aprobado" };
 const OUTCOMES: Record<string, string> = { ok: "correcto", wrong: "PIN incorrecto", throttled: "en espera", not_enrolled: "sin PIN", refused: "rechazado" };
 
 /** A refusal from the gate, in the person's words. */
-function refusal(e: unknown): string {
+export function refusal(e: unknown): string {
   const raw = errorText(e);
   const [code, n] = raw.split(":");
   if (code === "gate.wrong") return `PIN incorrecto (${n} ${n === "1" ? "fallo seguido" : "fallos seguidos"}).`;
   if (code === "gate.throttled") return `Demasiados intentos: espera ${n} s antes de probar otra vez.`;
   if (code === "gate.format") return "El PIN tiene de 6 a 12 dígitos, solo números.";
-  if (code === "gate.locked") return "Sounding está bloqueado.";
+  if (code === "gate.locked") return "Sounding está bloqueado: desbloquéalo en Configuración.";
+  if (code === "gate.not_enrolled") return "Aún no hay PIN: defínelo en Configuración.";
+  if (code === "gate.recovery_required") return "El PIN no se puede verificar: hace falta recuperarlo.";
   return raw;
 }
 

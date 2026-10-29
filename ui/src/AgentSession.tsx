@@ -4,7 +4,7 @@
 // for it and how it ended — and the agents already paired, which the person can forget. Names
 // carry the principal kind ("agente:"). Follow, on by default, moves the window to what a call reads.
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AgentMark } from "./agentMarks";
 
 export interface AgentStep {
@@ -46,6 +46,8 @@ export interface AgentStep {
   text?: string;
   granted?: boolean;
   unknown?: boolean;
+  /** Arrived while Lumi had no PIN or was locked (spec/19 R-19.144): not held, not acted on, answered `peer.refused`. */
+  refused?: boolean;
   status?: unknown;
   done?: number;
   total?: number;
@@ -68,6 +70,47 @@ function size(bytes: number) {
   return bytes < 1024 ? `${bytes} bytes` : `${Math.round(bytes / 102.4) / 10} KB`;
 }
 
+/** Granting a session asks Lumi's PIN, typed here in Sounding's own window (spec/19 R-19.124); the field is cleared
+ * after each try and the PIN is never shown back. */
+function GrantForm({ session, onGrant }: { session: string; onGrant: (session: string, hours: number, pin: string) => Promise<string | null> }) {
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState("");
+  const grant = async (hours: number) => {
+    const typed = pin;
+    setPin("");
+    setBusy(true);
+    setFailed((await onGrant(session, hours, typed)) ?? "");
+    setBusy(false);
+  };
+  return (
+    <>
+      <input
+        className="pin-field"
+        type="password"
+        inputMode="numeric"
+        autoComplete="off"
+        aria-label="PIN de Lumi para dar el permiso"
+        placeholder="PIN"
+        value={pin}
+        disabled={busy}
+        onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 12))}
+      />
+      <button className="btn btn-sm t-button-sm" type="button" disabled={busy || pin.length < 6} onClick={() => void grant(1)}>
+        Permitir 1 h
+      </button>
+      <button className="btn btn-sm t-button-sm" type="button" disabled={busy || pin.length < 6} onClick={() => void grant(8)}>
+        Permitir 8 h
+      </button>
+      {failed && (
+        <span className="err" role="alert">
+          {failed}
+        </span>
+      )}
+    </>
+  );
+}
+
 const time = (ms: number) => new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString("es", { day: "numeric", month: "short", year: "numeric" });
 
@@ -86,7 +129,8 @@ export function AgentSession({
   steps: AgentStep[];
   peers: PairedAgent[];
   grants: SessionGrant[];
-  onGrant: (session: string, hours: number) => void;
+  /** Resolves to the refusal in the person's words, or null when granted. */
+  onGrant: (session: string, hours: number, pin: string) => Promise<string | null>;
   onIgnore: (message: string) => void;
   onRevoke: (session: string) => void;
   follow: boolean;
@@ -206,6 +250,10 @@ export function AgentSession({
                   <span className="session-text">{s.text}</span>
                   {s.unknown ? (
                     <span className="muted">No está en el registro de sesiones de este equipo: Lumi no hace nada con este mensaje.</span>
+                  ) : s.refused ? (
+                    <span className="muted">
+                      Llegó con Lumi sin PIN o bloqueado: no hace nada con este mensaje, no lo guarda y responde «rechazado».
+                    </span>
                   ) : s.granted ? (
                     <span className="muted">Tiene permiso: Lumi lo hace y le responde.</span>
                   ) : settled.has(s.message) ? (
@@ -215,15 +263,10 @@ export function AgentSession({
                   ) : (
                     <span className="agent-pair">
                       <span className="muted">
-                        Lumi no hará nada hasta que lo permitas. El permiso deja a esta sesión pedir a Lumi y recibir sus respuestas; puedes
-                        revocarlo.
+                        Lumi no hará nada hasta que lo permitas con tu PIN. El permiso deja a esta sesión pedir a Lumi y recibir sus
+                        respuestas; puedes revocarlo.
                       </span>
-                      <button className="btn btn-sm t-button-sm" type="button" onClick={() => onGrant(s.session, 1)}>
-                        Permitir 1 h
-                      </button>
-                      <button className="btn btn-sm t-button-sm" type="button" onClick={() => onGrant(s.session, 8)}>
-                        Permitir 8 h
-                      </button>
+                      <GrantForm session={s.session} onGrant={onGrant} />
                       <button className="btn btn-sm t-button-sm" type="button" onClick={() => s.message && onIgnore(s.message)}>
                         Ignorar
                       </button>

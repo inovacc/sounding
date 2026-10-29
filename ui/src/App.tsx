@@ -15,6 +15,7 @@ import { KnowledgeView } from "./KnowledgeView";
 import { AgentSession, type AgentStep, type PairedAgent, type SessionGrant } from "./AgentSession";
 import { AgentMark, activeAgent } from "./agentMarks";
 import { UpdateCenter } from "./UpdateCenter";
+import { refusal } from "./PinSettings";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -913,7 +914,19 @@ export function App() {
                 steps={agentSteps}
                 peers={peers}
                 grants={grants}
-                onGrant={(session, hours) => void invoke("session_grant", { session, hours }).then(loadGrants, loadGrants)}
+                onGrant={(session, hours, pin) =>
+                  invoke("session_grant", { session, hours, pin }).then(
+                    () => {
+                      loadGrants();
+                      return null;
+                    },
+                    (e: unknown) => {
+                      loadGrants();
+                      window.dispatchEvent(new Event("sounding:gate"));
+                      return refusal(e);
+                    },
+                  )
+                }
                 onIgnore={(message) => void invoke("session_ignore", { message })}
                 onRevoke={(session) => void invoke("session_revoke", { session }).then(loadGrants)}
                 follow={follow}

@@ -9,8 +9,9 @@
 //!
 //! As built (distances from the spec, recorded in `docs/lumi/`): the link is plaintext, with no
 //! Noise session; pairing is by the deprecated eight-digit code and bearer token, not the six-digit
-//! code over X25519, and no host credential confirms it (Sounding has none); every catalogued tool
-//! reads, and a pairing covers them all (no scope grants). Each tool's answer has an upload row (`provider` `peer`, the
+//! code over X25519, and the host credential (Lumi's PIN, [`crate::pin`]) does not confirm it; every catalogued tool
+//! reads, and a pairing covers them all (no scope grants). Outside the PIN's `ACTIVE` state every request is answered
+//! `peer.refused` (spec `19` R-19.144). Each tool's answer has an upload row (`provider` `peer`, the
 //! agent in `model`, `lumi.call/<tool>` as the route) committed before it is returned (spec `08` R-08.20); its data
 //! kinds are the tool's name, not the spec's kind codes.
 
@@ -20,6 +21,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::pairing::{Book, Claim, PAIRINGS_FILE, Peer, shown, token_hash};
+use crate::pin::Surface;
 use crate::tools;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
@@ -182,6 +184,13 @@ pub(crate) fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extr
     let _ = app.emit(EVENT, v);
 }
 
+/// Whether Lumi takes a new request from agent `name` (spec `19` R-19.144): only with the PIN active. A refused
+/// request is answered `peer.refused` with no data, whatever the gate state; the state goes only to the security
+/// events, checked after `peer.unknown` so an unpaired caller learns nothing of it (spec `14` section 4.11).
+fn admitted(name: &str, surface: Surface) -> bool {
+    crate::pin::admit(&format!("agent:{name}"), surface)
+}
+
 fn error(id: &Value, code: i64, message: &str, data: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message, "data": data } })
 }
@@ -316,7 +325,7 @@ async fn handle(
     match msg["method"].as_str() {
         Some("lumi.pair.request") => {
             let name = params["name"].as_str().unwrap_or("").trim().to_owned();
-            if !valid_name(&name) {
+            if !valid_name(&name) || !admitted(&name, Surface::Pairing) {
                 return error(id, -31002, "peer.refused", Value::Null);
             }
             if !params["protocols"]
@@ -350,6 +359,11 @@ async fn handle(
         }
         Some("lumi.pair.claim") => {
             let pairing = params["pairing"].as_str().unwrap_or("");
+            // Checked before the claim, so a code is never spent while Lumi is not available.
+            let asking = book().as_ref().and_then(|b| b.asking(pairing));
+            if !admitted(asking.as_deref().unwrap_or(""), Surface::Pairing) {
+                return error(id, -31002, "peer.refused", Value::Null);
+            }
             let mut guard = book();
             let Some(b) = guard.as_mut() else {
                 return error(id, -31004, "peer.pairing_expired", Value::Null);
@@ -416,6 +430,9 @@ async fn handle(
             let Some(name) = found else {
                 return error(id, -31001, "peer.unknown", Value::Null);
             };
+            if !admitted(&name, Surface::Remote) {
+                return error(id, -31002, "peer.refused", Value::Null);
+            }
             step(app, session_id, &name, "resumed", json!({}));
             *agent = Some(Paired {
                 name,
@@ -431,6 +448,9 @@ async fn handle(
                 *agent = None;
                 return error(id, -31001, "peer.unknown", Value::Null);
             };
+            if !admitted(&name, Surface::Remote) {
+                return error(id, -31002, "peer.refused", Value::Null);
+            }
             let now = std::time::Instant::now();
             calls.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
             if calls.len() >= CALLS_PER_MINUTE {
