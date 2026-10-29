@@ -269,6 +269,7 @@ export const api = {
   commits: (repoId: number, offset: number, limit: number) =>
     invoke<CommitInfo[]>("list_commits", { repoId, offset, limit }),
   commitDiff: (repoId: number, commit: string) => invoke<CommitDiff>("commit_diff", { repoId, commit }),
+  rangeDiff: (repoId: number, base: string, commit: string) => invoke<CommitDiff>("range_diff", { repoId, base, commit }),
   files: (repoId: number) => invoke<FileEntry[]>("list_files", { repoId }),
   worktree: (repoId: number) => invoke<WorktreeDiff>("worktree_diff", { repoId }),
   lumiStatus: () => invoke<boolean>("lumi_status"),

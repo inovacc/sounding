@@ -207,6 +207,28 @@ async fn commit_diff(
     .map_err(|e| report(&e))
 }
 
+/// The changes of an indexed repository from `base` to `commit` (Understand Anything's Diff over a chosen range).
+#[tauri::command]
+async fn range_diff(
+    state: State<'_, AppState>,
+    repo_id: i64,
+    base: String,
+    commit: String,
+) -> Result<CommitDiff, String> {
+    let root = with_index(&state, |idx| idx.repository_root(repo_id))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        git::range_diff(
+            Path::new(&root),
+            Some(&base),
+            &commit,
+            git::DiffLimits::default(),
+        )
+    })
+    .await
+    .map_err(|e| report(&e))?
+    .map_err(|e| report(&e))
+}
+
 /// Uncommitted changes of an indexed repository, read from its working tree now.
 #[tauri::command]
 async fn worktree_diff(state: State<'_, AppState>, repo_id: i64) -> Result<WorktreeDiff, String> {
@@ -1066,6 +1088,7 @@ fn main() {
             ua_ai_status,
             ua_ai_allow,
             ua_ai_allow_source,
+            range_diff,
             ua_summaries_generate,
             ua_domain_generate,
             ua_layers_generate,

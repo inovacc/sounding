@@ -57,9 +57,26 @@ fn trim_eol(bytes: &[u8]) -> String {
 /// Fails when `path` is not a repository, `commit` is not a valid id, or an
 /// object cannot be read.
 pub fn commit_diff(path: &Path, commit: &str, limits: DiffLimits) -> Result<CommitDiff, GitError> {
+    range_diff(path, None, commit, limits)
+}
+
+/// The changes from `base` to `commit`, `base` reported as the parent; with no `base`, from the commit's first parent
+/// (none for a root commit).
+///
+/// # Errors
+/// Fails when `path` is not a repository or either id is not a commit in it.
+pub fn range_diff(
+    path: &Path,
+    base: Option<&str>,
+    commit: &str,
+    limits: DiffLimits,
+) -> Result<CommitDiff, GitError> {
     let repo = open(path)?;
     let c = repo.find_commit(Oid::from_str(commit)?)?;
-    let parent = c.parents().next();
+    let parent = match base {
+        Some(b) => Some(repo.find_commit(Oid::from_str(b)?)?),
+        None => c.parents().next(),
+    };
     let new_tree = c.tree()?;
     let old_tree = parent.as_ref().map(|p| p.tree()).transpose()?;
 
@@ -192,4 +209,82 @@ fn read_hunks(patch: &Patch<'_>, max_lines: usize, file: &mut FileDiff) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Commits `steps` in order, each writing its files, in a fresh temporary repository; their ids.
+    fn history(steps: &[&[(&str, &str)]]) -> (std::path::PathBuf, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("sounding-git-range-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create folder");
+        let repo = git2::Repository::init(&dir).expect("init");
+        let sig = git2::Signature::now("test", "test@example.invalid").expect("signature");
+        let mut ids: Vec<String> = Vec::new();
+        for files in steps {
+            let mut index = repo.index().expect("index");
+            for (rel, text) in *files {
+                std::fs::write(dir.join(rel), text).expect("write");
+                index.add_path(Path::new(rel)).expect("add");
+            }
+            index.write().expect("write index");
+            let tree = repo
+                .find_tree(index.write_tree().expect("tree"))
+                .expect("find tree");
+            let parents: Vec<git2::Commit<'_>> = ids
+                .last()
+                .map(|id| {
+                    repo.find_commit(Oid::from_str(id).expect("oid"))
+                        .expect("parent")
+                })
+                .into_iter()
+                .collect();
+            let refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            let id = repo
+                .commit(Some("HEAD"), &sig, &sig, "step", &tree, &refs)
+                .expect("commit");
+            ids.push(id.to_string());
+        }
+        (dir, ids)
+    }
+
+    #[test]
+    fn a_range_spans_every_commit_after_the_base() {
+        let (dir, ids) = history(&[
+            &[("a.txt", "1\n")],
+            &[("b.txt", "1\n")],
+            &[("c.txt", "1\n")],
+        ]);
+        let one = commit_diff(&dir, &ids[2], DiffLimits::default()).expect("commit");
+        assert_eq!(one.parent.as_deref(), Some(ids[1].as_str()));
+        assert_eq!(
+            one.files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["c.txt"]
+        );
+        let range = range_diff(&dir, Some(&ids[0]), &ids[2], DiffLimits::default()).expect("range");
+        assert_eq!(range.parent.as_deref(), Some(ids[0].as_str()));
+        assert_eq!(
+            range
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["b.txt", "c.txt"]
+        );
+        assert!(
+            range_diff(
+                &dir,
+                Some("0123456789012345678901234567890123456789"),
+                &ids[2],
+                DiffLimits::default()
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

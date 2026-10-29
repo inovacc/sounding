@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub use diff::{DiffLimits, commit_diff, worktree_diff};
+pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot};
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
 pub use search::{

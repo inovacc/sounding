@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { detectLayers } from "@understand-anything/core/analyzer/layer-detector";
 import { generateHeuristicTour } from "@understand-anything/core/analyzer/tour-generator";
 import type { EdgeType, KnowledgeGraph as UnderstandAnythingGraph, NodeType } from "@understand-anything/core/types";
-import { api, errorText, type CommitDiff, type KnowledgeGraph as SoundingGraph, type UaAiStatus } from "./api";
+import { api, errorText, type CommitDiff, type CommitInfo, type KnowledgeGraph as SoundingGraph, type UaAiStatus } from "./api";
 
 /** Display names for the languages the extractor reports on file nodes. */
 const languageNames: Record<string, string> = {
@@ -242,16 +242,27 @@ export function KnowledgeGraphView({
   );
   const [overlay, setOverlay] = useState<ReturnType<typeof diffOverlay> | null>(null);
   const overlayRef = useRef<ReturnType<typeof diffOverlay> | null>(null);
+  // UA's Diff compares HEAD with a base the person picks: its parent by default, or any earlier commit.
+  const [diffBase, setDiffBase] = useState<string>("");
+  const [history, setHistory] = useState<CommitInfo[]>([]);
+  useEffect(() => {
+    setDiffBase("");
+    setHistory([]);
+    if (repoId === null) return;
+    let live = true;
+    api.commits(repoId, 0, 100).then((c) => live && setHistory(c), () => live && setHistory([]));
+    return () => { live = false; };
+  }, [repoId]);
   useEffect(() => {
     setOverlay(null);
     if (!graph || !adapted) return;
     let live = true;
-    api.commitDiff(graph.repo_id, graph.head).then(
+    (diffBase ? api.rangeDiff(graph.repo_id, diffBase, graph.head) : api.commitDiff(graph.repo_id, graph.head)).then(
       (diff) => live && setOverlay(diffOverlay(adapted, diff)),
       () => live && setOverlay({ changedNodeIds: [], affectedNodeIds: [] }),
     );
     return () => { live = false; };
-  }, [adapted, graph]);
+  }, [adapted, graph, diffBase]);
   const domainRef = useRef<unknown>(null);
   useEffect(() => {
     setAi(null);
@@ -374,6 +385,16 @@ export function KnowledgeGraphView({
                 </>}
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allow(false)}>Retirar permiso</button>
             </>}
+      </div>}
+      {graph && history.length > 1 && <div className="ua-ai-bar" role="group" aria-label="Diff de Understand Anything">
+        <label className="t-body-sm muted" htmlFor="ua-diff-base">Diff (botón «Diff»): HEAD {graph.head.slice(0, 9)} contra</label>
+        <select id="ua-diff-base" className="t-body-sm" value={diffBase} onChange={(e) => setDiffBase(e.target.value)}>
+          <option value="">su padre (solo el último commit)</option>
+          {history.filter((c) => c.id !== graph.head).map((c) => (
+            <option key={c.id} value={c.id}>{c.id.slice(0, 9)} · {c.summary.slice(0, 60)}</option>
+          ))}
+        </select>
+        {overlay && <span className="t-body-sm muted">{overlay.changedNodeIds.length} nodos cambiados, {overlay.affectedNodeIds.length} afectados.</span>}
       </div>}
       {aiError && <div className="knowledge-map-status" role="alert">{aiError}</div>}
       <iframe ref={frame} className="understand-anything-frame" title="Understand Anything · mapa de conocimiento" src="./understand-anything.html?sounding-embed=1" allow="clipboard-read; clipboard-write" />

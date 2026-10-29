@@ -29,6 +29,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:list_repositories", "Lista de repositorios"),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
+    ("ventana:range_diff", "Conocimiento: diff entre dos commits"),
     ("ventana:worktree_diff", "Cambios"),
     ("ventana:list_files", "Archivos"),
     ("ventana:search", "Buscar"),
@@ -888,6 +889,22 @@ pub(crate) async fn run(
                     }
                     (Err(e), _) => fail(e),
                     (_, Err(e)) => fail(e.clone()),
+                },
+                "ventana:range_diff" => match crate::commit_diff(state(), r.id, head.clone()).await {
+                    Ok(one) => match one.parent.clone() {
+                        None => (Outcome::Skip, "HEAD no tiene padre".to_owned()),
+                        Some(parent) => match crate::range_diff(state(), r.id, parent, head.clone()).await {
+                            Ok(range) => {
+                                if range.files.iter().map(|f| &f.path).eq(one.files.iter().map(|f| &f.path)) {
+                                    pass(format!("{} archivos desde el padre de HEAD, igual que el diff del commit", range.files.len()))
+                                } else {
+                                    fail(format!("{} archivos desde el padre, el commit {}", range.files.len(), one.files.len()))
+                                }
+                            }
+                            Err(e) => fail(e),
+                        },
+                    },
+                    Err(e) => fail(e),
                 },
                 "ventana:worktree_diff" => match (crate::worktree_diff(state(), r.id).await, &o.status) {
                     (Ok(d), Ok(g)) => {
