@@ -203,14 +203,14 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
           ))}
           <button className="btn btn-sm t-button-sm" type="button" onClick={() => setHistoryItems(null)}>Cerrar historial</button>
         </div>}
-        {uploads !== null && <div className="lumi-history-list lumi-uploads" aria-label="Envíos a la plataforma">
-          <span className="t-label muted">Envíos a la plataforma</span>
-          <span className="t-body-sm muted">Cada petición queda registrada antes de salir: tamaño, huella SHA-256 y tipos de datos, nunca el contenido.</span>
+        {uploads !== null && <div className="lumi-history-list lumi-uploads" aria-label="Envíos a la plataforma y a agentes">
+          <span className="t-label muted">Envíos a la plataforma y a agentes</span>
+          <span className="t-body-sm muted">Cada petición a la plataforma y cada respuesta a un agente emparejado quedan registradas antes de salir: tamaño, huella SHA-256 y tipos de datos, nunca el contenido.</span>
           {typeof uploads === "string" ? <span className="t-body-sm" role="alert">{uploads}</span>
             : uploads.length === 0 ? <span className="t-body-sm muted">Aún no se ha enviado nada.</span>
             : uploads.map((u) => (
               <div key={u.id} className="lumi-upload-row t-body-sm" data-upload-id={u.id}>
-                <span>{new Date(u.at).toLocaleString("es")} · <code className="t-code">{u.route}</code> · {u.model}</span>
+                <span>{new Date(u.at).toLocaleString("es")} · <code className="t-code">{u.route}</code> · {u.provider === "peer" ? `respuesta al agente ${u.model}` : u.model}</span>
                 <span className="muted">{(u.bytes / 1024).toFixed(1)} KiB · {u.kinds || "sin tipos"} · {u.status === "committed" ? "en curso" : `${u.outcome ?? "?"}${u.duration_ms === null ? "" : ` en ${(u.duration_ms / 1000).toFixed(1)} s`}`} · <span title={u.sha256}>{u.sha256.slice(0, 12)}</span></span>
               </div>
             ))}

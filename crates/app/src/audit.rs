@@ -92,22 +92,7 @@ fn send_with(
     kinds: &[&str],
 ) -> Result<Reply, Failure> {
     let bytes = body.map(Value::to_string).unwrap_or_default().into_bytes();
-    let sha256 = Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    let kinds = kinds.join(",");
-    let index = index::Index::open(index_path).map_err(|_| Failure::Audit)?;
-    let id = index
-        .commit_upload(&index::UploadStart {
-            provider: PROVIDER,
-            model,
-            route,
-            bytes: bytes.len() as i64,
-            sha256: &sha256,
-            kinds: &kinds,
-        })
-        .map_err(|_| Failure::Audit)?;
+    let (index, id) = commit(index_path, PROVIDER, model, route, &bytes, kinds)?;
     let started = Instant::now();
     let request = if body.is_some() {
         request
@@ -141,6 +126,85 @@ fn send_with(
             Failure::Unreachable
         }
     })
+}
+
+/// Commits the row of `bytes`, about to leave; the index it was written in, to complete it.
+fn commit(
+    index_path: &Path,
+    provider: &str,
+    model: &str,
+    route: &str,
+    bytes: &[u8],
+    kinds: &[&str],
+) -> Result<(index::Index, i64), Failure> {
+    let sha256 = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let kinds = kinds.join(",");
+    let index = index::Index::open(index_path).map_err(|_| Failure::Audit)?;
+    let id = index
+        .commit_upload(&index::UploadStart {
+            provider,
+            model,
+            route,
+            bytes: bytes.len() as i64,
+            sha256: &sha256,
+            kinds: &kinds,
+        })
+        .map_err(|_| Failure::Audit)?;
+    Ok((index, id))
+}
+
+/// The provider of a peer crossing's row (spec `08` R-08.20); the peer's id goes in `model`, as `spec/14` writes it.
+pub(crate) const PEER: &str = "peer";
+
+/// The row of an answer to a paired agent, committed before the answer is returned (spec `08` R-08.20).
+pub(crate) struct Answer {
+    index: index::Index,
+    id: i64,
+    started: Instant,
+}
+
+/// Commits the row of `line`, the exact bytes about to be returned to agent `agent` for tool `tool`.
+///
+/// # Errors
+///
+/// [`Failure::Audit`] when the row cannot be committed: the answer must then not be returned.
+pub(crate) fn commit_answer(
+    agent: &str,
+    tool: &str,
+    line: &[u8],
+    kinds: &[&str],
+) -> Result<Answer, Failure> {
+    let index = INDEX.get().ok_or(Failure::Audit)?;
+    commit_answer_in(index, agent, tool, line, kinds)
+}
+
+fn commit_answer_in(
+    index_path: &Path,
+    agent: &str,
+    tool: &str,
+    line: &[u8],
+    kinds: &[&str],
+) -> Result<Answer, Failure> {
+    let route = format!("lumi.call/{tool}");
+    let (index, id) = commit(index_path, PEER, agent, &route, line, kinds)?;
+    Ok(Answer {
+        index,
+        id,
+        started: Instant::now(),
+    })
+}
+
+impl Answer {
+    /// Completes the row: `returned` once the line was written to the agent, `write_failed` when it could not be.
+    pub(crate) fn complete(self, returned: bool) {
+        let outcome = if returned { "returned" } else { "write_failed" };
+        let elapsed = self.started.elapsed().as_millis() as i64;
+        // A row left `committed` is the record that the answer may have left; failing to complete it changes nothing.
+        let _ = self.index.complete_upload(self.id, outcome, None, elapsed);
+    }
 }
 
 #[cfg(test)]
@@ -223,6 +287,53 @@ mod tests {
         assert_eq!(row.status, "completed");
         assert_eq!(row.outcome.as_deref(), Some("http_200"));
         assert_eq!(row.response_bytes, Some(2));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_answer_to_an_agent_has_its_row_before_it_is_returned() {
+        let path = temp_index("answer");
+        let line = b"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n";
+        let answer =
+            commit_answer_in(&path, "claude-code", "search", line, &["search"]).expect("committed");
+        let read = || {
+            index::Index::open(&path)
+                .expect("index")
+                .uploads(10)
+                .expect("rows")
+        };
+        let before = read();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].status, "committed");
+        answer.complete(true);
+        let row = &read()[0];
+        let digest: String = Sha256::digest(line)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            (
+                row.provider.as_str(),
+                row.model.as_str(),
+                row.route.as_str()
+            ),
+            ("peer", "claude-code", "lumi.call/search")
+        );
+        assert_eq!(
+            (row.bytes, row.sha256.as_str()),
+            (line.len() as i64, digest.as_str())
+        );
+        assert_eq!(
+            (
+                row.status.as_str(),
+                row.outcome.as_deref(),
+                row.response_bytes
+            ),
+            ("completed", Some("returned"), None)
+        );
+        assert!(
+            commit_answer_in(&std::env::temp_dir(), "claude-code", "search", line, &[]).is_err()
+        );
         let _ = std::fs::remove_file(&path);
     }
 

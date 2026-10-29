@@ -10,7 +10,9 @@
 //! As built (distances from the spec, recorded in `docs/lumi/`): the link is plaintext, with no
 //! Noise session; pairing is by the deprecated eight-digit code and bearer token, not the six-digit
 //! code over X25519, and no host credential confirms it (Sounding has none); every catalogued tool
-//! reads, and a pairing covers them all (no scope grants); calls are not written to an audit store.
+//! reads, and a pairing covers them all (no scope grants). Each tool's answer has an upload row (`provider` `peer`, the
+//! agent in `model`, `lumi.call/<tool>` as the route) committed before it is returned (spec `08` R-08.20); its data
+//! kinds are the tool's name, not the spec's kind codes.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -214,17 +216,59 @@ async fn session(app: AppHandle, conn: NamedPipeServer) {
     let mut agent: Option<Paired> = None;
     let mut calls: Vec<std::time::Instant> = Vec::new();
     while let Ok(Some(line)) = lines.next_line().await {
-        let reply = if line.len() > MAX_REQUEST {
-            error(&Value::Null, -32602, "request too large", Value::Null)
+        let (reply, answered) = if line.len() > MAX_REQUEST {
+            (
+                error(&Value::Null, -32602, "request too large", Value::Null),
+                None,
+            )
         } else {
             match serde_json::from_str::<Value>(&line) {
-                Ok(msg) => handle(&app, &id, &mut agent, &mut calls, &msg).await,
-                Err(_) => error(&Value::Null, -32700, "parse error", Value::Null),
+                Ok(msg) => {
+                    let reply = handle(&app, &id, &mut agent, &mut calls, &msg).await;
+                    // A tool ran and its result is about to leave; an error reply carries no host data.
+                    let answered = (msg["method"] == "lumi.call" && reply.get("result").is_some())
+                        .then(|| agent.as_ref())
+                        .flatten()
+                        .map(|p| Answered {
+                            agent: p.name.clone(),
+                            tool: msg["params"]["tool"].as_str().unwrap_or("").to_owned(),
+                        });
+                    (reply, answered)
+                }
+                Err(_) => (
+                    error(&Value::Null, -32700, "parse error", Value::Null),
+                    None,
+                ),
             }
         };
         let mut out = reply.to_string();
         out.push('\n');
-        if w.write_all(out.as_bytes()).await.is_err() {
+        // A tool's answer leaves only once its row is committed, over exactly the line written (spec `08` R-08.20).
+        let row = match &answered {
+            Some(a) => {
+                match crate::audit::commit_answer(&a.agent, &a.tool, out.as_bytes(), &[&a.tool]) {
+                    Ok(row) => Some(row),
+                    Err(_) => {
+                        step(
+                            &app,
+                            &id,
+                            &a.agent,
+                            "error",
+                            json!({ "tool": a.tool, "message": "transport.audit_failed" }),
+                        );
+                        out = json!({ "jsonrpc": "2.0", "id": reply["id"], "result": { "ok": false, "error": "transport.audit_failed", "kinds": [], "bytes": 0, "truncated": false } }).to_string();
+                        out.push('\n');
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        let written = w.write_all(out.as_bytes()).await.is_ok();
+        if let Some(row) = row {
+            row.complete(written);
+        }
+        if !written {
             break;
         }
     }
@@ -235,6 +279,12 @@ async fn session(app: AppHandle, conn: NamedPipeServer) {
     if let Some(p) = agent {
         step(&app, &id, &p.name, "closed", json!({}));
     }
+}
+
+/// A tool's answer to a paired agent, whose row is committed before it is returned.
+struct Answered {
+    agent: String,
+    tool: String,
 }
 
 /// The agent a session speaks for, once paired or reconnected.
