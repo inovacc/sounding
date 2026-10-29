@@ -29,6 +29,27 @@ export interface UploadRow {
   duration_ms: number | null;
 }
 
+/** Lumi's gate on this computer (spec/19 section 3.1): its state, as text too, the delay left and when the PIN was set. */
+export type GateState = "UNINITIALIZED" | "INITIALIZATION_PENDING" | "PIN_ENROLLMENT" | "ACTIVE" | "LOCKED" | "RECOVERY_REQUIRED" | "RECOVERY_IN_PROGRESS";
+export interface GateStatus {
+  state: GateState;
+  text: string;
+  retry_after_s: number;
+  enrolled_at: number | null;
+}
+
+/** A security event (spec/19 section 5.5): never the PIN or anything derived from it. */
+export interface SecurityEvent {
+  at: string;
+  surface: string;
+  actor: string;
+  outcome: string;
+  counter?: number;
+  transition?: string;
+  retry_after_s?: number;
+  form?: string;
+}
+
 export interface GitHubRemoteRow {
   repo_id: number;
   owner: string | null;
@@ -281,6 +302,13 @@ export interface ScanReport {
 export const api = {
   indexLocation: () => invoke<string>("index_location"),
   uploadRows: (limit: number) => invoke<UploadRow[]>("upload_rows", { limit }),
+  gateStatus: () => invoke<GateStatus>("gate_status"),
+  gateOpenEnrollment: () => invoke<GateStatus>("gate_open_enrollment"),
+  gateAbandonEnrollment: () => invoke<GateStatus>("gate_abandon_enrollment"),
+  gateEnroll: (pin: string) => invoke<GateStatus>("gate_enroll", { pin }),
+  gateLock: () => invoke<GateStatus>("gate_lock"),
+  gateUnlock: (pin: string) => invoke<GateStatus>("gate_unlock", { pin }),
+  gateEvents: (limit: number) => invoke<SecurityEvent[]>("gate_events", { limit }),
   repositories: () => invoke<RepositoryRow[]>("list_repositories"),
   githubRemoteRepositories: () => invoke<GitHubRemoteRow[]>("github_remote_repositories"),
   commits: (repoId: number, offset: number, limit: number) =>

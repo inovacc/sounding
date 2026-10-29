@@ -115,6 +115,13 @@ CREATE TABLE upload_rows (
     duration_ms    INTEGER
 );
 ",
+    r"
+CREATE TABLE security_events (
+    id    INTEGER PRIMARY KEY,
+    at    TEXT NOT NULL,
+    event TEXT NOT NULL
+);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -356,6 +363,31 @@ impl Index {
                 duration_ms: r.get(11)?,
             })
         })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Appends a security event of Lumi's gate (spec `19` section 5.5): its time, RFC 3339 UTC, and its JSON, which
+    /// never holds the PIN or anything derived from it.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn add_security_event(&self, at: &str, event: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "INSERT INTO security_events (at, event) VALUES (?1, ?2)",
+            params![at, event],
+        )?;
+        Ok(())
+    }
+
+    /// The latest `limit` security events' JSON, newest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn security_events(&self, limit: i64) -> Result<Vec<String>, IndexError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT event FROM security_events ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map([limit], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

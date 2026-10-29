@@ -27,6 +27,19 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Barra de estado: dónde está el índice",
     ),
     ("ventana:upload_rows", "Lumi: envíos a la plataforma"),
+    ("ventana:gate_status", "Configuración: estado del PIN"),
+    (
+        "ventana:gate_open_enrollment",
+        "Configuración: definir el PIN",
+    ),
+    (
+        "ventana:gate_abandon_enrollment",
+        "Configuración: dejar el PIN para después",
+    ),
+    ("ventana:gate_enroll", "Configuración: guardar el PIN"),
+    ("ventana:gate_lock", "Configuración: bloquear"),
+    ("ventana:gate_unlock", "Configuración: desbloquear"),
+    ("ventana:gate_events", "Configuración: eventos de seguridad"),
     ("ventana:list_repositories", "Lista de repositorios"),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
@@ -167,6 +180,13 @@ fn skipped(id: &str) -> Option<&'static str> {
             "envía una clave a la plataforma y escribe en el Administrador de credenciales"
         }
         "ventana:lumi_capture_screen" => "captura la pantalla de la persona",
+        "ventana:gate_open_enrollment"
+        | "ventana:gate_abandon_enrollment"
+        | "ventana:gate_enroll"
+        | "ventana:gate_lock"
+        | "ventana:gate_unlock" => {
+            "cambia el estado del PIN o pide el PIN, que solo la persona teclea en la ventana"
+        }
         "ventana:lumi_transcribe" => "envía audio a la plataforma de IA",
         "ventana:lumi_ask" | "herramienta:ask_lumi" => "envía la pregunta a la plataforma de IA",
         "ventana:agent_refuse" | "ventana:agent_forget" | "mcp:pairing" => {
@@ -823,6 +843,28 @@ pub(crate) async fn run(
                 "ventana:index_location" => {
                     let p = crate::index_location(state());
                     if Path::new(&p).is_file() { pass("el archivo del índice existe") } else { fail(format!("no existe {p}")) }
+                }
+                "ventana:gate_status" => match crate::pin::gate_status() {
+                    Ok(s) => pass(format!("{s:?}")),
+                    Err(e) => fail(e),
+                },
+                "ventana:gate_events" => {
+                    let p = crate::index_location(state());
+                    match (crate::pin::gate_events(50), index::Index::open(Path::new(&p)).and_then(|i| i.security_events(50))) {
+                        (Ok(shown), Ok(kept)) => {
+                            const FIELDS: [&str; 10] = ["at", "surface", "actor", "outcome", "counter", "action_id", "grant_id", "transition", "retry_after_s", "form"];
+                            let leaks = shown.iter().filter(|e| e.as_object().is_none_or(|o| o.keys().any(|k| !FIELDS.contains(&k.as_str())))).count();
+                            if shown.len() != kept.len() {
+                                fail(format!("la ventana muestra {} eventos, el índice guarda {}", shown.len(), kept.len()))
+                            } else if leaks > 0 {
+                                fail(format!("{leaks} eventos con un campo que no es de la sección 5.5"))
+                            } else {
+                                pass(format!("{} eventos, los mismos que guarda el índice", shown.len()))
+                            }
+                        }
+                        (Err(e), _) => fail(e),
+                        (_, Err(e)) => fail(e.to_string()),
+                    }
                 }
                 "ventana:upload_rows" => {
                     let p = crate::index_location(state());
@@ -1564,7 +1606,7 @@ mod tests {
         let end = start + main[start..].find(']').expect("end of list");
         let commands: BTreeSet<String> = main[start..end]
             .split(',')
-            .map(|s| s.trim().to_owned())
+            .map(|s| s.trim().rsplit("::").next().unwrap_or("").to_owned())
             .filter(|s| !s.is_empty())
             .collect();
         assert_eq!(commands, ids("ventana:"));

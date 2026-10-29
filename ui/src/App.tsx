@@ -1,7 +1,7 @@
 // The workbench screen of Figma frame "D-coder · Workbench · History"
 // (IG1gDRsAOOHHhyanW2ObUj, node 273:2), backed by the local index and git.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult } from "./api";
+import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -139,6 +139,14 @@ export function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [lumiOpen, setLumiOpen] = useState(readLumiOpen);
   const [lumiConversation, setLumiConversation] = useState(0);
+  // Lumi's gate state, shown as text in the panel (spec/19 R-19.11); Configuración says when it changes.
+  const [gate, setGate] = useState<GateStatus | null>(null);
+  useEffect(() => {
+    const read = () => { api.gateStatus().then(setGate, () => setGate(null)); };
+    read();
+    window.addEventListener("sounding:gate", read);
+    return () => window.removeEventListener("sounding:gate", read);
+  }, []);
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
   const repoGroups = useMemo(() => {
     const grouped = new Map<string, { parent: string; repos: RepositoryRow[] }>();
@@ -898,6 +906,7 @@ export function App() {
                 {repo ? `Repositorio: ${repoName(repo.root)}` : "Sin repositorio"}
                 {commit ? ` · Commit: ${short(commit.id)}` : ""}
               </span>
+              {gate && <span className="badge badge-muted t-label" data-gate-state={gate.state} title="Estado del PIN de Lumi; se gestiona en Configuración">{gate.text}</span>}
             </div>
             {(agentSteps.length > 0 || peers.length > 0 || grants.length > 0) && (
               <AgentSession

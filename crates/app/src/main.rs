@@ -17,6 +17,7 @@ mod knowledge;
 mod lumi;
 mod original_views;
 mod pairing;
+mod pin;
 mod selfcheck;
 mod sessions;
 mod splash;
@@ -1055,6 +1056,9 @@ fn main() {
         }
     };
     audit::init(&path);
+    if let Some(dir) = path.parent() {
+        pin::init(dir, &path);
+    }
     let state = AppState {
         index: Mutex::new(index),
         index_path: path.display().to_string(),
@@ -1068,6 +1072,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             index_location,
             upload_rows,
+            pin::gate_status,
+            pin::gate_open_enrollment,
+            pin::gate_abandon_enrollment,
+            pin::gate_enroll,
+            pin::gate_lock,
+            pin::gate_unlock,
+            pin::gate_events,
             list_repositories,
             github_remote_repositories,
             list_commits,

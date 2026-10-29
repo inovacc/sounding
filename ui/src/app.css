@@ -304,6 +304,12 @@ p { margin: 0; }
 .lumi-history-item { display: flex; justify-content: space-between; gap: var(--space-3); text-align: left; }
 .lumi-history-item > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lumi-uploads { flex: none; max-height: 60vh; overflow-y: auto; }
+.pin-settings { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border-border); }
+.pin-settings h3, .pin-settings p { margin: 0; }
+.pin-settings .muted { color: var(--content-muted); }
+.pin-form { display: flex; flex-direction: column; gap: var(--space-2); }
+.pin-field { display: flex; flex-direction: column; gap: var(--space-1); }
+.pin-events ul { margin: var(--space-2) 0 0; padding-left: var(--space-4); max-height: 160px; overflow-y: auto; }
 .lumi-upload-row { display: flex; flex-direction: column; gap: var(--space-1); padding-bottom: var(--space-2); border-bottom: 1px solid var(--border-border); overflow-wrap: anywhere; }
 .lumi-upload-row .muted { color: var(--content-muted); }
 .lumi-setup-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel-hi); color: var(--content-text); }
