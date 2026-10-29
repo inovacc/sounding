@@ -142,7 +142,7 @@ export interface KnowledgeGraphEdge {
 }
 
 /** Understand Anything with AI for one repository: the person's permission, a client's repository (never), and what
- * UA's agents wrote for the current HEAD: the domain graph and the layers (UA's JSON). */
+ * UA's agents wrote for the current HEAD: the domain graph, the layers and the tour (UA's JSON). */
 export interface UaAiStatus {
   allowed: boolean;
   client: string | null;
@@ -150,6 +150,8 @@ export interface UaAiStatus {
   generated_at: number | null;
   layers: string | null;
   layers_at: number | null;
+  tour: string | null;
+  tour_at: number | null;
 }
 
 /** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
@@ -277,6 +279,7 @@ export const api = {
   uaAiAllow: (repoId: number, allow: boolean) => invoke<UaAiStatus>("ua_ai_allow", { repoId, allow }),
   uaDomainGenerate: (repoId: number) => invoke<string>("ua_domain_generate", { repoId }),
   uaLayersGenerate: (repoId: number) => invoke<string>("ua_layers_generate", { repoId }),
+  uaTourGenerate: (repoId: number) => invoke<string>("ua_tour_generate", { repoId }),
   originalView: (repoId: number, tool: "codegraph" | "graphify", retry = false) =>
     invoke<OriginalViewStatus>("original_view", { repoId, tool, retry }),
   knowledgeSourceFile: (repoId: number, path: string) =>

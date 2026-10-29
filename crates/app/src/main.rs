@@ -487,6 +487,8 @@ struct UaAiStatus {
     generated_at: Option<i64>,
     layers: Option<String>,
     layers_at: Option<i64>,
+    tour: Option<String>,
+    tour_at: Option<i64>,
 }
 
 fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStatus, String> {
@@ -508,6 +510,7 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
     };
     let domain = current(ua_ai::DOMAIN_DOC);
     let layers = current(ua_ai::LAYERS_DOC);
+    let tour = current(ua_ai::TOUR_DOC);
     Ok(UaAiStatus {
         allowed: client.is_none() && ua_ai::allowed(&dir, repo_id, &root),
         client,
@@ -515,6 +518,8 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
         domain: domain.map(|d| d.0),
         layers_at: layers.as_ref().map(|d| d.1),
         layers: layers.map(|d| d.0),
+        tour_at: tour.as_ref().map(|d| d.1),
+        tour: tour.map(|d| d.0),
     })
 }
 
@@ -562,13 +567,24 @@ async fn ua_layers_generate(app: AppHandle, repo_id: i64) -> Result<String, Stri
     ua_generate(app, repo_id, ua_ai::LAYERS_DOC, ua_ai::layers).await
 }
 
+/// UA's `tour-builder` writes the repository's guided tour over its knowledge graph and the layers written for this
+/// HEAD (else the directory groups), on the platform; same rules as the domain view.
+#[tauri::command]
+async fn ua_tour_generate(app: AppHandle, repo_id: i64) -> Result<String, String> {
+    let layers = ua_ai_status_of(&app.state::<AppState>(), repo_id)?.layers;
+    ua_generate(app, repo_id, ua_ai::TOUR_DOC, move |graph| {
+        ua_ai::tour(graph, layers.as_deref())
+    })
+    .await
+}
+
 /// Runs one of UA's agents for an allowed repository that is not a client's and keeps its answer in the index for the
 /// current HEAD.
 async fn ua_generate(
     app: AppHandle,
     repo_id: i64,
     doc: &'static str,
-    agent: fn(&knowledge::KnowledgeGraph) -> Result<String, String>,
+    agent: impl FnOnce(&knowledge::KnowledgeGraph) -> Result<String, String> + Send + 'static,
 ) -> Result<String, String> {
     let status = ua_ai_status_of(&app.state::<AppState>(), repo_id)?;
     if let Some(client) = status.client {
@@ -991,6 +1007,7 @@ fn main() {
             ua_ai_allow,
             ua_domain_generate,
             ua_layers_generate,
+            ua_tour_generate,
             lumi_ask,
             agent_refuse,
             agent_peers,

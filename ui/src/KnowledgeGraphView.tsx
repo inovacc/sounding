@@ -110,7 +110,22 @@ function aiLayers(json: string | null | undefined): UnderstandAnythingGraph["lay
   }
 }
 
-function adaptGraph(source: SoundingGraph, layers: UnderstandAnythingGraph["layers"] | null): UnderstandAnythingGraph {
+/** The tour UA's tour-builder wrote on the platform (stored JSON), when it parses. */
+function aiTour(json: string | null | undefined): UnderstandAnythingGraph["tour"] | null {
+  if (!json) return null;
+  try {
+    const tour = JSON.parse(json) as UnderstandAnythingGraph["tour"];
+    return Array.isArray(tour) && tour.every((s) => typeof s.title === "string" && Array.isArray(s.nodeIds)) ? tour : null;
+  } catch {
+    return null;
+  }
+}
+
+function adaptGraph(
+  source: SoundingGraph,
+  layers: UnderstandAnythingGraph["layers"] | null,
+  tour: UnderstandAnythingGraph["tour"] | null,
+): UnderstandAnythingGraph {
   // The whole graph goes to the viewer: its overview groups it by layer and opens one layer at a time, which is how
   // upstream keeps large repositories readable.
   const nodes = source.nodes.map((node) => ({
@@ -163,7 +178,12 @@ function adaptGraph(source: SoundingGraph, layers: UnderstandAnythingGraph["laye
   graph.layers = layers
     ? layers.map((layer) => ({ ...layer, nodeIds: layer.nodeIds.filter((id) => nodeIds.has(id)) })).filter((layer) => layer.nodeIds.length > 0)
     : detectLayers(graph);
-  graph.tour = generateHeuristicTour(graph);
+  // Likewise the tour: the agent's steps over files of this graph, renumbered, or upstream's heuristic tour.
+  const steps = tour
+    ?.map((step) => ({ ...step, nodeIds: step.nodeIds.filter((id) => nodeIds.has(id)) }))
+    .filter((step) => step.nodeIds.length > 0)
+    .map((step, i) => ({ ...step, order: i + 1 }));
+  graph.tour = steps && steps.length > 0 ? steps : generateHeuristicTour(graph);
   return graph;
 }
 
@@ -184,10 +204,14 @@ export function KnowledgeGraphView({
   const frameReady = useRef(false);
   const repoId = graph?.repo_id ?? null;
   const [ai, setAi] = useState<UaAiStatus | null>(null);
-  const [aiBusy, setAiBusy] = useState<"domain" | "layers" | null>(null);
+  const [aiBusy, setAiBusy] = useState<"domain" | "layers" | "tour" | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const layersJson = ai?.layers;
-  const adapted = useMemo(() => graph ? adaptGraph(graph, aiLayers(layersJson)) : null, [graph, layersJson]);
+  const tourJson = ai?.tour;
+  const adapted = useMemo(
+    () => graph ? adaptGraph(graph, aiLayers(layersJson), aiTour(tourJson)) : null,
+    [graph, layersJson, tourJson],
+  );
   const [overlay, setOverlay] = useState<ReturnType<typeof diffOverlay> | null>(null);
   const overlayRef = useRef<ReturnType<typeof diffOverlay> | null>(null);
   useEffect(() => {
@@ -224,11 +248,11 @@ export function KnowledgeGraphView({
     setAiError(null);
     api.uaAiAllow(repoId, value).then(setAi, (e) => setAiError(errorText(e)));
   };
-  const generate = (what: "domain" | "layers") => {
+  const generate = (what: "domain" | "layers" | "tour") => {
     if (repoId === null) return;
     setAiBusy(what);
     setAiError(null);
-    (what === "domain" ? api.uaDomainGenerate(repoId) : api.uaLayersGenerate(repoId)).then(
+    (what === "domain" ? api.uaDomainGenerate(repoId) : what === "layers" ? api.uaLayersGenerate(repoId) : api.uaTourGenerate(repoId)).then(
       () => api.uaAiStatus(repoId).then(setAi),
       (e) => setAiError(errorText(e)),
     ).finally(() => setAiBusy(null));
@@ -296,15 +320,16 @@ export function KnowledgeGraphView({
           ? <span className="t-body-sm muted">Repositorio de un cliente ({ai.client}): Understand Anything con IA no se usa con él.</span>
           : !ai.allowed
             ? <>
-              <span className="t-body-sm muted">Understand Anything con IA (dominio y capas): envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
+              <span className="t-body-sm muted">Understand Anything con IA (dominio, capas y recorrido): envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
               <button className="btn btn-sm t-button-sm" type="button" onClick={() => allow(true)}>Permitir para este repositorio</button>
             </>
             : <>
               <span className="t-body-sm muted">{aiBusy
-                ? `Lumi está escribiendo ${aiBusy === "domain" ? "la vista de dominio" : "las capas"} en la plataforma…`
-                : `Con IA · Dominio: ${written(ai.domain ? ai.generated_at : null)} (botón «Domain») · Capas: ${ai.layers ? written(ai.layers_at) : "las locales, por rutas"}.`}</span>
+                ? `Lumi está escribiendo ${aiBusy === "domain" ? "la vista de dominio" : aiBusy === "layers" ? "las capas" : "el recorrido"} en la plataforma…`
+                : `Con IA · Dominio: ${written(ai.domain ? ai.generated_at : null)} (botón «Domain») · Capas: ${ai.layers ? written(ai.layers_at) : "las locales, por rutas"} · Recorrido: ${ai.tour ? written(ai.tour_at) : "el local"}.`}</span>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("domain")}>{ai.domain ? "Rehacer dominio" : "Escribir dominio"}</button>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("layers")}>{ai.layers ? "Rehacer capas" : "Escribir capas"}</button>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("tour")}>{ai.tour ? "Rehacer recorrido" : "Escribir recorrido"}</button>
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allow(false)}>Retirar permiso</button>
             </>}
       </div>}
