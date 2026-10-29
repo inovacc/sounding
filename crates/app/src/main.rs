@@ -478,13 +478,15 @@ async fn knowledge_graph(
 }
 
 /// Understand Anything with AI for one repository: whether the person allowed it, whether it is a client's (never
-/// allowed), and its domain graph for the current HEAD when one was written.
+/// allowed), and what UA's agents wrote for the current HEAD: the domain graph and the layers.
 #[derive(serde::Serialize)]
 struct UaAiStatus {
     allowed: bool,
     client: Option<String>,
     domain: Option<String>,
     generated_at: Option<i64>,
+    layers: Option<String>,
+    layers_at: Option<i64>,
 }
 
 fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStatus, String> {
@@ -499,14 +501,20 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
     let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
     let client = ua_ai::client_of(&root, &remotes);
     let dir = index_dir(state)?;
-    let doc = docs
-        .into_iter()
-        .find(|d| d.doc == ua_ai::DOMAIN_DOC && d.head.is_some() && d.head == head);
+    let current = |name: &str| {
+        docs.iter()
+            .find(|d| d.doc == name && d.head.is_some() && d.head == head)
+            .map(|d| (d.markdown.clone(), d.generated_at))
+    };
+    let domain = current(ua_ai::DOMAIN_DOC);
+    let layers = current(ua_ai::LAYERS_DOC);
     Ok(UaAiStatus {
         allowed: client.is_none() && ua_ai::allowed(&dir, repo_id, &root),
         client,
-        generated_at: doc.as_ref().map(|d| d.generated_at),
-        domain: doc.map(|d| d.markdown),
+        generated_at: domain.as_ref().map(|d| d.1),
+        domain: domain.map(|d| d.0),
+        layers_at: layers.as_ref().map(|d| d.1),
+        layers: layers.map(|d| d.0),
     })
 }
 
@@ -544,6 +552,24 @@ fn ua_ai_allow(
 /// keeps it for the current HEAD. Only for a repository the person allowed, never a client's.
 #[tauri::command]
 async fn ua_domain_generate(app: AppHandle, repo_id: i64) -> Result<String, String> {
+    ua_generate(app, repo_id, ua_ai::DOMAIN_DOC, ua_ai::domain_graph).await
+}
+
+/// UA's `architecture-analyzer` writes the repository's layers over its knowledge graph, on the platform; same rules as
+/// the domain view.
+#[tauri::command]
+async fn ua_layers_generate(app: AppHandle, repo_id: i64) -> Result<String, String> {
+    ua_generate(app, repo_id, ua_ai::LAYERS_DOC, ua_ai::layers).await
+}
+
+/// Runs one of UA's agents for an allowed repository that is not a client's and keeps its answer in the index for the
+/// current HEAD.
+async fn ua_generate(
+    app: AppHandle,
+    repo_id: i64,
+    doc: &'static str,
+    agent: fn(&knowledge::KnowledgeGraph) -> Result<String, String>,
+) -> Result<String, String> {
     let status = ua_ai_status_of(&app.state::<AppState>(), repo_id)?;
     if let Some(client) = status.client {
         return Err(format!(
@@ -554,16 +580,16 @@ async fn ua_domain_generate(app: AppHandle, repo_id: i64) -> Result<String, Stri
         return Err("Primero permite Understand Anything con IA para este repositorio.".to_owned());
     }
     let handle = app.clone();
-    let (graph, domain) = tauri::async_runtime::spawn_blocking(move || {
+    let (graph, written) = tauri::async_runtime::spawn_blocking(move || {
         let graph = knowledge::ensure_graph(handle.state::<AppState>(), repo_id)?;
-        let domain = ua_ai::domain_graph(&graph)?;
-        Ok::<_, String>((graph, domain))
+        let written = agent(&graph)?;
+        Ok::<_, String>((graph, written))
     })
     .await
     .map_err(|e| report(&e))??;
     let saved = index::KnowledgeDoc {
-        doc: ua_ai::DOMAIN_DOC.to_owned(),
-        markdown: domain.clone(),
+        doc: doc.to_owned(),
+        markdown: written.clone(),
         head: Some(graph.head),
         model: ua_ai::MODEL.to_owned(),
         generated_at: std::time::SystemTime::now()
@@ -573,7 +599,7 @@ async fn ua_domain_generate(app: AppHandle, repo_id: i64) -> Result<String, Stri
     with_index(&app.state::<AppState>(), |idx| {
         idx.save_knowledge(repo_id, &saved)
     })?;
-    Ok(domain)
+    Ok(written)
 }
 
 /// Selects `repo_id` for the original CodeGraph or Graphify view and says whether it is ready (with the frame's
@@ -964,6 +990,7 @@ fn main() {
             ua_ai_status,
             ua_ai_allow,
             ua_domain_generate,
+            ua_layers_generate,
             lumi_ask,
             agent_refuse,
             agent_peers,

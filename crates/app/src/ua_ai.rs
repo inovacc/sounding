@@ -2,9 +2,10 @@
 //! operator's platform over what Sounding extracted locally, for one repository at a time, only after the person allowed
 //! that repository, and never for a client's repository (operator: AI phase never on client repositories).
 //!
-//! This slice is the domain view: UA's `domain-analyzer` agent, given the knowledge graph (its "Option B": declaration
-//! names and kinds, file paths, relations between files; no source text), writes UA's domain graph (domains, flows,
-//! steps), which the index keeps for that repository's HEAD.
+//! Two agents run so far, each over the knowledge graph only (declaration names and kinds, file paths, relations
+//! between files; no source text), each answer kept in the index for that repository's HEAD: `domain-analyzer` writes
+//! UA's domain graph (domains, flows, steps; its "Option B"), and `architecture-analyzer` writes UA's layers, with its
+//! Phase 1 script computed here.
 //!
 //! A repository is a client's when its folder or one of its remotes names a client: `bullla` by default, more in
 //! `SOUNDING_CLIENT_NAMES` (comma-separated). The person's permission is kept beside the index, per repository id and
@@ -103,17 +104,25 @@ pub(crate) fn set(dir: &Path, repo_id: i64, root: &str, allow: bool) -> Result<(
         .map_err(|_| "No se pudo guardar el permiso.".to_owned())
 }
 
-/// The graph as the agent's "Option B" context: per file, its declarations; then the file-to-file relations.
-pub(crate) fn context(graph: &KnowledgeGraph) -> String {
+/// Per file path, its declarations as "kind name".
+fn declarations(graph: &KnowledgeGraph) -> BTreeMap<&str, Vec<String>> {
     let mut by_file: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    let mut file_of = BTreeMap::new();
     for node in &graph.nodes {
-        file_of.insert(node.id.as_str(), node.path.as_str());
         let entry = by_file.entry(node.path.as_str()).or_default();
         if node.kind != "file" {
             entry.push(format!("{} {}", node.kind, node.label));
         }
     }
+    by_file
+}
+
+/// How many calls, references and extensions go from a symbol of one file to a symbol of another, per pair of paths.
+fn file_relations(graph: &KnowledgeGraph) -> BTreeMap<(&str, &str), usize> {
+    let file_of: BTreeMap<&str, &str> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.path.as_str()))
+        .collect();
     let mut relations: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for edge in graph.edges.iter().filter(|e| e.kind != "contains") {
         if let (Some(a), Some(b)) = (
@@ -121,10 +130,16 @@ pub(crate) fn context(graph: &KnowledgeGraph) -> String {
             file_of.get(edge.target.as_str()),
         ) && a != b
         {
-            *relations.entry((a, b)).or_default() += 1;
+            *relations.entry((*a, *b)).or_default() += 1;
         }
     }
-    let mut files: Vec<(&str, Vec<String>)> = by_file.into_iter().collect();
+    relations
+}
+
+/// The graph as the agent's "Option B" context: per file, its declarations; then the file-to-file relations.
+pub(crate) fn context(graph: &KnowledgeGraph) -> String {
+    let relations = file_relations(graph);
+    let mut files: Vec<(&str, Vec<String>)> = declarations(graph).into_iter().collect();
     files.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
     let mut out = format!(
         "Project: {}\nCommit: {}\nFiles: {}\n\n## Files and their declarations\n",
@@ -374,6 +389,280 @@ pub(crate) fn domain_graph(graph: &KnowledgeGraph) -> Result<String, String> {
     Ok(domain.to_string())
 }
 
+/// The index document that keeps a repository's layers (UA's `layers`, file node ids).
+pub(crate) const LAYERS_DOC: &str = "ua-layers";
+const ARCHITECTURE_AGENT: &str = include_str!(
+    "../../../ui/vendor/understand-anything/understand-anything-plugin/agents/architecture-analyzer.md"
+);
+/// Up to this many files the agent also sees every file with its declarations; above it, the groups only.
+const LIST_EVERY_FILE_UP_TO: usize = 200;
+const ROOT_GROUP: &str = "(root)";
+const TEST_GROUP: &str = "(tests)";
+
+/// What the agent's Phase 1 script computes (its "Directory Grouping"): the first directory under the common prefix of
+/// every file; a project with every file in one directory is grouped into tests and the rest.
+fn directory_groups<'a>(paths: &[&'a str]) -> (String, BTreeMap<&'a str, String>) {
+    let dirs: Vec<Vec<&str>> = paths
+        .iter()
+        .map(|p| {
+            let mut s: Vec<&str> = p.split('/').collect();
+            s.pop();
+            s
+        })
+        .collect();
+    let mut prefix = dirs.first().cloned().unwrap_or_default();
+    for d in &dirs {
+        let same = prefix.iter().zip(d).take_while(|(a, b)| a == b).count();
+        prefix.truncate(same);
+    }
+    let flat = dirs.iter().all(|d| d.len() == prefix.len());
+    let groups = paths
+        .iter()
+        .zip(&dirs)
+        .map(|(path, d)| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+            let group = if flat {
+                let test = name.contains("_test.")
+                    || name.contains(".test.")
+                    || name.contains(".spec.")
+                    || name.starts_with("test_");
+                if test { TEST_GROUP } else { ROOT_GROUP }.to_owned()
+            } else {
+                d.get(prefix.len())
+                    .map_or(ROOT_GROUP.to_owned(), |s| (*s).to_owned())
+            };
+            (*path, group)
+        })
+        .collect();
+    let prefix = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", prefix.join("/"))
+    };
+    (prefix, groups)
+}
+
+/// The architecture analyzer's input as text: the directory groups with their references (between groups and inside
+/// each), the most referenced files and, for a small project, every file with its declarations. No source text.
+pub(crate) fn layers_context(graph: &KnowledgeGraph) -> String {
+    let files: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "file")
+        .map(|n| n.path.as_str())
+        .collect();
+    let (prefix, group_of) = directory_groups(&files);
+    let relations = file_relations(graph);
+    let mut members: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (path, group) in &group_of {
+        members.entry(group.as_str()).or_default().push(path);
+    }
+    let mut between: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut internal: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut touching: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut fan_in: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut fan_out: BTreeMap<&str, usize> = BTreeMap::new();
+    for ((a, b), n) in &relations {
+        let (Some(ga), Some(gb)) = (group_of.get(a), group_of.get(b)) else {
+            continue;
+        };
+        *fan_out.entry(a).or_default() += n;
+        *fan_in.entry(b).or_default() += n;
+        *touching.entry(ga.as_str()).or_default() += n;
+        if ga == gb {
+            *internal.entry(ga.as_str()).or_default() += n;
+        } else {
+            *touching.entry(gb.as_str()).or_default() += n;
+            *between.entry((ga.as_str(), gb.as_str())).or_default() += n;
+        }
+    }
+    let mut out = format!(
+        "Project: {}\nCommit: {}\nFile nodes: {}\nCommon path prefix: {}\n\n## Directory groups\n",
+        graph.repository_name,
+        graph.head,
+        files.len(),
+        if prefix.is_empty() { "(none)" } else { &prefix }
+    );
+    for (group, paths) in &members {
+        let inside = internal.get(group).copied().unwrap_or(0);
+        let total = touching.get(group).copied().unwrap_or(0);
+        let density = if total == 0 {
+            0.0
+        } else {
+            inside as f64 / total as f64
+        };
+        let sample: Vec<&str> = paths.iter().take(12).copied().collect();
+        out.push_str(&format!(
+            "- {group}: {} files; references inside {inside}, touching it {total} (density {density:.2}); e.g. {}{}\n",
+            paths.len(),
+            sample.join(", "),
+            if paths.len() > sample.len() { ", …" } else { "" }
+        ));
+    }
+    out.push_str(
+        "\n## References between groups (from -> to: count; the first depends on the second)\n",
+    );
+    let mut between: Vec<_> = between.into_iter().collect();
+    between.sort_by_key(|r| std::cmp::Reverse(r.1));
+    for ((a, b), n) in between.iter().take(150) {
+        out.push_str(&format!("- {a} -> {b}: {n}\n"));
+    }
+    for (title, counts) in [
+        ("most referenced (fan-in)", &fan_in),
+        ("referencing the most (fan-out)", &fan_out),
+    ] {
+        out.push_str(&format!("\n## Files {title}\n"));
+        let mut top: Vec<_> = counts.iter().collect();
+        top.sort_by_key(|r| std::cmp::Reverse(*r.1));
+        for (path, n) in top.into_iter().take(10) {
+            out.push_str(&format!("- {path}: {n}\n"));
+        }
+    }
+    if files.len() <= LIST_EVERY_FILE_UP_TO {
+        out.push_str("\n## Every file, its group and its declarations\n");
+        let decls = declarations(graph);
+        for path in &files {
+            let d = decls.get(path).map(|d| {
+                d.iter()
+                    .take(MAX_DECLARATIONS_PER_FILE)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            });
+            out.push_str(&format!(
+                "- {path} [{}]: {}\n",
+                group_of[path],
+                d.unwrap_or_default()
+            ));
+        }
+    }
+    out
+}
+
+/// The compact answer asked of the architecture analyzer instead of its Output Format (deviation, as for the domain
+/// view: a layer names the groups it takes whole and the files it takes one by one; [`expand_layers`] lists the files).
+const LAYERS_COMPACT: &str = r#"[{"id": "layer:<kebab>", "name": "<name>", "description": "<one sentence>",
+  "groups": ["<directory group taken whole>"], "files": ["<relative path of a file taken alone>"]}]"#;
+
+/// UA's layers (`id`, `name`, `description`, `nodeIds` of file nodes) from the compact answer: a file named in a layer's
+/// `files` belongs there, any other file goes with its group, and what no layer took goes to one more layer saying so.
+fn expand_layers(compact: &Value, graph: &KnowledgeGraph) -> Value {
+    let files: Vec<(&str, &str)> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "file")
+        .map(|n| (n.id.as_str(), n.path.as_str()))
+        .collect();
+    let paths: Vec<&str> = files.iter().map(|f| f.1).collect();
+    let (_, group_of) = directory_groups(&paths);
+    let answer = compact.as_array().cloned().unwrap_or_default();
+    let mut by_file: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_group: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, layer) in answer.iter().enumerate() {
+        for g in list_of(layer, "groups") {
+            if let Some(g) = g.as_str() {
+                by_group.entry(g.to_owned()).or_insert(i);
+            }
+        }
+        for f in list_of(layer, "files") {
+            if let Some(f) = f
+                .as_str()
+                .and_then(|f| paths.iter().find(|p| **p == f.trim_start_matches("./")))
+            {
+                by_file.entry(f).or_insert(i);
+            }
+        }
+    }
+    let mut members: Vec<Vec<&str>> = vec![Vec::new(); answer.len() + 1];
+    for (id, path) in &files {
+        let at = by_file
+            .get(path)
+            .or_else(|| group_of.get(path).and_then(|g| by_group.get(g)))
+            .copied()
+            .unwrap_or(answer.len());
+        members[at].push(id);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut layers = Vec::new();
+    for (i, ids) in members.into_iter().enumerate() {
+        if ids.is_empty() {
+            continue;
+        }
+        let (id, name, description) = match answer.get(i) {
+            Some(l) => (str_of(l, "id"), str_of(l, "name"), str_of(l, "description")),
+            None => (
+                "layer:unassigned".to_owned(),
+                "Sin capa".to_owned(),
+                "Archivos que el análisis no asignó a ninguna capa.".to_owned(),
+            ),
+        };
+        let id = if id.starts_with("layer:") && seen.insert(id.clone()) {
+            id
+        } else {
+            format!("layer:{i}")
+        };
+        layers.push(serde_json::json!({ "id": id, "name": name, "description": description, "nodeIds": ids }));
+    }
+    Value::Array(layers)
+}
+
+/// The first JSON array in `text`.
+fn json_array(text: &str) -> Option<Value> {
+    let start = text.find('[')?;
+    let end = text.rfind(']')?;
+    serde_json::from_str(text.get(start..=end)?)
+        .ok()
+        .filter(Value::is_array)
+}
+
+/// Asks UA's `architecture-analyzer` for the repository's layers; UA's `layers` as JSON text.
+///
+/// # Errors
+/// The platform refused or did not answer, or answered something that is not a list of layers.
+pub(crate) fn layers(graph: &KnowledgeGraph) -> Result<String, String> {
+    let system = format!(
+        "{ARCHITECTURE_AGENT}\n\n## How you run here\n\nYou run inside Sounding, not as a file-writing agent: Sounding \
+         already ran Phase 1 and its results arrive as the user's message (directory groups, references between and \
+         inside them, the most referenced files and, for a small project, every file with its declarations; no source \
+         text). Skip Phase 1, do Phase 2, and ignore the Output Format: answer with ONLY this compact JSON array, \
+         nothing before or after it, no code fence; Sounding expands it into the Output Format, so every file still \
+         ends in exactly one layer:\n\n{LAYERS_COMPACT}\n\nWrite names and descriptions in Spanish; ids in kebab-case \
+         English. Take a group whole whenever its files share a purpose; name single files only to split a group."
+    );
+    let material = layers_context(graph);
+    let messages = [
+        lumi::Message {
+            role: "system",
+            content: &system,
+        },
+        lumi::Message {
+            role: "user",
+            content: &material,
+        },
+    ];
+    let answer = lumi::complete(
+        &messages,
+        MODEL,
+        MAX_TOKENS,
+        &["file_paths", "code_symbols", "code_relations"],
+    )?;
+    if answer.cut_short {
+        return Err(
+            "La respuesta de la plataforma llegó cortada; las capas no están completas.".to_owned(),
+        );
+    }
+    let compact =
+        json_array(&answer.text).ok_or("La plataforma no devolvió una lista de capas legible.")?;
+    let layers = expand_layers(&compact, graph);
+    if layers
+        .as_array()
+        .is_none_or(|l| l.iter().all(|l| l["id"] == "layer:unassigned"))
+    {
+        return Err("La plataforma no asignó ningún archivo a una capa.".to_owned());
+    }
+    Ok(layers.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +784,82 @@ mod tests {
         assert_eq!(cross.len(), 1, "no self-referencing edge");
         assert_eq!(d["project"]["languages"][0], "go");
         assert_eq!(rfc3339(1_793_232_168), "2026-10-29T00:02:48Z");
+    }
+
+    fn file(id: &str, path: &str) -> crate::knowledge::GraphNode {
+        crate::knowledge::GraphNode {
+            id: id.to_owned(),
+            label: path.to_owned(),
+            kind: "file".to_owned(),
+            path: path.to_owned(),
+            line: 0,
+            content: None,
+            language: None,
+        }
+    }
+
+    #[test]
+    fn groups_are_the_first_directory_under_the_common_prefix_or_tests_when_flat() {
+        let (prefix, g) =
+            directory_groups(&["src/api/a.ts", "src/api/b.ts", "src/db/c.ts", "src/main.ts"]);
+        assert_eq!(prefix, "src/");
+        assert_eq!(g["src/api/a.ts"], "api");
+        assert_eq!(g["src/db/c.ts"], "db");
+        assert_eq!(g["src/main.ts"], ROOT_GROUP);
+        let (prefix, g) = directory_groups(&["cron.go", "cron_test.go"]);
+        assert_eq!(prefix, "");
+        assert_eq!(g["cron.go"], ROOT_GROUP);
+        assert_eq!(g["cron_test.go"], TEST_GROUP);
+    }
+
+    #[test]
+    fn every_file_ends_in_exactly_one_layer() {
+        let graph = KnowledgeGraph {
+            repo_id: 1,
+            repository_name: "x".to_owned(),
+            head: "h".to_owned(),
+            truncated: false,
+            skipped_files: 0,
+            parser: String::new(),
+            nodes: vec![
+                file("f1", "src/api/a.ts"),
+                file("f2", "src/api/b.ts"),
+                file("f3", "src/db/c.ts"),
+                file("f4", "src/util/d.ts"),
+            ],
+            edges: Vec::new(),
+        };
+        let compact = serde_json::json!([
+            { "id": "layer:api", "name": "API", "description": "d", "groups": ["api"], "files": [] },
+            { "id": "layer:data", "name": "Datos", "description": "d", "groups": ["db"], "files": ["./src/api/b.ts"] },
+            { "id": "layer:api", "name": "Repetida", "description": "d", "groups": ["api"] }
+        ]);
+        let layers = expand_layers(&compact, &graph);
+        let got: Vec<(String, Vec<String>)> = layers
+            .as_array()
+            .expect("layers")
+            .iter()
+            .map(|l| {
+                let ids = l["nodeIds"]
+                    .as_array()
+                    .expect("ids")
+                    .iter()
+                    .map(|i| i.as_str().expect("id").to_owned())
+                    .collect();
+                (l["id"].as_str().expect("id").to_owned(), ids)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("layer:api".to_owned(), vec!["f1".to_owned()]),
+                (
+                    "layer:data".to_owned(),
+                    vec!["f2".to_owned(), "f3".to_owned()]
+                ),
+                ("layer:unassigned".to_owned(), vec!["f4".to_owned()]),
+            ]
+        );
     }
 
     #[test]

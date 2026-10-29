@@ -88,6 +88,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "ventana:ua_domain_generate",
         "Conocimiento: vista de dominio con IA",
     ),
+    ("ventana:ua_layers_generate", "Conocimiento: capas con IA"),
     ("ventana:splash_ready", "Inicio: pantalla de carga lista"),
     ("ventana:main_ready", "Inicio: ventana principal lista"),
     (
@@ -168,7 +169,7 @@ fn skipped(id: &str) -> Option<&'static str> {
             "copia el HEAD del repositorio y arranca CodeGraph y Graphify sobre la copia"
         }
         "ventana:ua_ai_allow" => "cambia el permiso de la persona para el repositorio",
-        "ventana:ua_domain_generate" => {
+        "ventana:ua_domain_generate" | "ventana:ua_layers_generate" => {
             "envía el grafo del repositorio a la plataforma de IA y escribe en el índice"
         }
         "ventana:splash_installing" => {

@@ -141,16 +141,18 @@ export interface KnowledgeGraphEdge {
   kind: string;
 }
 
-/** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
-/** Understand Anything with AI for one repository: the person's permission, a client's repository (never), and the
- * domain graph (UA's JSON) written for the current HEAD. */
+/** Understand Anything with AI for one repository: the person's permission, a client's repository (never), and what
+ * UA's agents wrote for the current HEAD: the domain graph and the layers (UA's JSON). */
 export interface UaAiStatus {
   allowed: boolean;
   client: string | null;
   domain: string | null;
   generated_at: number | null;
+  layers: string | null;
+  layers_at: number | null;
 }
 
+/** An original CodeGraph or Graphify view of the selected repository: its frame address once ready. */
 export interface OriginalViewStatus {
   state: "preparing" | "ready" | "failed";
   step: string;
@@ -274,6 +276,7 @@ export const api = {
   uaAiStatus: (repoId: number) => invoke<UaAiStatus>("ua_ai_status", { repoId }),
   uaAiAllow: (repoId: number, allow: boolean) => invoke<UaAiStatus>("ua_ai_allow", { repoId, allow }),
   uaDomainGenerate: (repoId: number) => invoke<string>("ua_domain_generate", { repoId }),
+  uaLayersGenerate: (repoId: number) => invoke<string>("ua_layers_generate", { repoId }),
   originalView: (repoId: number, tool: "codegraph" | "graphify", retry = false) =>
     invoke<OriginalViewStatus>("original_view", { repoId, tool, retry }),
   knowledgeSourceFile: (repoId: number, path: string) =>

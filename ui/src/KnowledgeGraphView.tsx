@@ -99,7 +99,18 @@ function diffOverlay(graph: UnderstandAnythingGraph, diff: CommitDiff) {
   return { changedNodeIds: [...changed], affectedNodeIds: [...affected] };
 }
 
-function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
+/** The layers UA's architecture-analyzer wrote on the platform (stored JSON), when they parse; file node ids only. */
+function aiLayers(json: string | null | undefined): UnderstandAnythingGraph["layers"] | null {
+  if (!json) return null;
+  try {
+    const layers = JSON.parse(json) as UnderstandAnythingGraph["layers"];
+    return Array.isArray(layers) && layers.every((l) => typeof l.id === "string" && Array.isArray(l.nodeIds)) ? layers : null;
+  } catch {
+    return null;
+  }
+}
+
+function adaptGraph(source: SoundingGraph, layers: UnderstandAnythingGraph["layers"] | null): UnderstandAnythingGraph {
   // The whole graph goes to the viewer: its overview groups it by layer and opens one layer at a time, which is how
   // upstream keeps large repositories readable.
   const nodes = source.nodes.map((node) => ({
@@ -148,7 +159,10 @@ function adaptGraph(source: SoundingGraph): UnderstandAnythingGraph {
     layers: [],
     tour: [],
   };
-  graph.layers = detectLayers(graph);
+  // The agent's layers when the person had them written for this HEAD; otherwise upstream's local heuristic.
+  graph.layers = layers
+    ? layers.map((layer) => ({ ...layer, nodeIds: layer.nodeIds.filter((id) => nodeIds.has(id)) })).filter((layer) => layer.nodeIds.length > 0)
+    : detectLayers(graph);
   graph.tour = generateHeuristicTour(graph);
   return graph;
 }
@@ -168,7 +182,12 @@ export function KnowledgeGraphView({
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const frameReady = useRef(false);
-  const adapted = useMemo(() => graph ? adaptGraph(graph) : null, [graph]);
+  const repoId = graph?.repo_id ?? null;
+  const [ai, setAi] = useState<UaAiStatus | null>(null);
+  const [aiBusy, setAiBusy] = useState<"domain" | "layers" | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const layersJson = ai?.layers;
+  const adapted = useMemo(() => graph ? adaptGraph(graph, aiLayers(layersJson)) : null, [graph, layersJson]);
   const [overlay, setOverlay] = useState<ReturnType<typeof diffOverlay> | null>(null);
   const overlayRef = useRef<ReturnType<typeof diffOverlay> | null>(null);
   useEffect(() => {
@@ -181,10 +200,6 @@ export function KnowledgeGraphView({
     );
     return () => { live = false; };
   }, [adapted, graph]);
-  const repoId = graph?.repo_id ?? null;
-  const [ai, setAi] = useState<UaAiStatus | null>(null);
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
   const domainRef = useRef<unknown>(null);
   useEffect(() => {
     setAi(null);
@@ -209,15 +224,16 @@ export function KnowledgeGraphView({
     setAiError(null);
     api.uaAiAllow(repoId, value).then(setAi, (e) => setAiError(errorText(e)));
   };
-  const generate = () => {
+  const generate = (what: "domain" | "layers") => {
     if (repoId === null) return;
-    setAiBusy(true);
+    setAiBusy(what);
     setAiError(null);
-    api.uaDomainGenerate(repoId).then(
+    (what === "domain" ? api.uaDomainGenerate(repoId) : api.uaLayersGenerate(repoId)).then(
       () => api.uaAiStatus(repoId).then(setAi),
       (e) => setAiError(errorText(e)),
-    ).finally(() => setAiBusy(false));
+    ).finally(() => setAiBusy(null));
   };
+  const written = (at: number | null) => at ? `escrito el ${new Date(at * 1000).toLocaleString()}` : "sin escribir";
   const dashboardTruncated = Boolean(graph?.truncated);
   useEffect(() => {
     const send = (message: unknown) => frame.current?.contentWindow?.postMessage(message, window.location.origin);
@@ -277,20 +293,19 @@ export function KnowledgeGraphView({
       </div>}
       {graph && ai && <div className="ua-ai-bar" role="group" aria-label="Understand Anything con IA">
         {ai.client
-          ? <span className="t-body-sm muted">Repositorio de un cliente ({ai.client}): la vista de dominio con IA no se usa con él.</span>
+          ? <span className="t-body-sm muted">Repositorio de un cliente ({ai.client}): Understand Anything con IA no se usa con él.</span>
           : !ai.allowed
             ? <>
-              <span className="t-body-sm muted">Vista de dominio con IA: envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
+              <span className="t-body-sm muted">Understand Anything con IA (dominio y capas): envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
               <button className="btn btn-sm t-button-sm" type="button" onClick={() => allow(true)}>Permitir para este repositorio</button>
             </>
             : <>
               <span className="t-body-sm muted">{aiBusy
-                ? "Lumi está escribiendo la vista de dominio en la plataforma…"
-                : ai.domain && ai.generated_at
-                  ? `Vista de dominio escrita el ${new Date(ai.generated_at * 1000).toLocaleString()}; ábrela con «Domain» en la barra de Understand Anything.`
-                  : "Permitido: la vista de dominio aún no está escrita."}</span>
-              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy} onClick={generate}>{ai.domain ? "Volver a generar" : "Generar vista de dominio"}</button>
-              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy} onClick={() => allow(false)}>Retirar permiso</button>
+                ? `Lumi está escribiendo ${aiBusy === "domain" ? "la vista de dominio" : "las capas"} en la plataforma…`
+                : `Con IA · Dominio: ${written(ai.domain ? ai.generated_at : null)} (botón «Domain») · Capas: ${ai.layers ? written(ai.layers_at) : "las locales, por rutas"}.`}</span>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("domain")}>{ai.domain ? "Rehacer dominio" : "Escribir dominio"}</button>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => generate("layers")}>{ai.layers ? "Rehacer capas" : "Escribir capas"}</button>
+              <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allow(false)}>Retirar permiso</button>
             </>}
       </div>}
       {aiError && <div className="knowledge-map-status" role="alert">{aiError}</div>}
