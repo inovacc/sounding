@@ -139,6 +139,8 @@ export function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [lumiOpen, setLumiOpen] = useState(readLumiOpen);
   const [lumiConversation, setLumiConversation] = useState(0);
+  // "Nueva conversación" and Lumi's /new command (H-081) start the same empty conversation.
+  const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setLumiConversation((n) => n + 1); };
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
   const repoGroups = useMemo(() => {
     const grouped = new Map<string, { parent: string; repos: RepositoryRow[] }>();
@@ -879,7 +881,7 @@ export function App() {
                 <span className="t-body-sm muted">Asistente de IA</span>
               </span>
               <span className="lumi-actions">
-                <button className="btn btn-sm t-button-sm" type="button" onClick={() => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setLumiConversation((n) => n + 1); }}>
+                <button className="btn btn-sm t-button-sm" type="button" onClick={newLumiConversation}>
                   Nueva conversación
                 </button>
                 <button className="icon-btn" type="button" aria-label="Recargar historial local de Lumi" title="Recargar historial local" onClick={() => window.dispatchEvent(new Event("sounding:lumi-history"))}>
@@ -910,7 +912,7 @@ export function App() {
                 onForget={(tokenSha256) => void invoke("agent_forget", { tokenSha256 }).then(loadPeers)}
               />
             )}
-            <LumiChat key={lumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
+            <LumiChat key={lumiConversation} onNewConversation={newLumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
           </aside>
         )}
 

@@ -7,6 +7,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api, errorText, type LumiImage, type LumiTurn } from "./api";
 import { CameraIcon, MicIcon } from "./icons";
 import { useVoice } from "./useVoice";
+import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, type NoteRow } from "./lumiCommands";
 
 const MAX_CHARS = 4000;
 type SetupState = "idle" | "verifying" | "stored" | "rejected" | "unreachable" | "malformed";
@@ -22,7 +23,7 @@ function inline(text: string) {
   });
 }
 
-export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled }: { repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
+export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation }: { onNewConversation?: () => void; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
   type ChatItem = LumiTurn | { role: "activity"; content: string; at: number };
   const [conversationId, setConversationId] = useState(() => sessionStorage.getItem("sounding.lumi.conversation-id") ?? "0");
   const conversationKey = `sounding.lumi.conversation.${conversationId}`;
@@ -39,6 +40,12 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
   const [capturing, setCapturing] = useState(false);
   const [historyItems, setHistoryItems] = useState<{ id: string; preview: string; count: number }[] | null>(null);
   const end = useRef<HTMLDivElement>(null);
+  // H-081: what an action command answered (R-13.34), never stored with the conversation; the list typed "/" opens
+  // (R-13.33) and its highlighted row; "/setup" showing the key form while a key is already stored.
+  const [notes, setNotes] = useState<NoteRow[][]>([]);
+  const [cmdIndex, setCmdIndex] = useState(0);
+  const [listClosed, setListClosed] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
   const lastContext = useRef<string | null>(null);
   useEffect(() => {
     if (!prefillPrompt) return;
@@ -130,6 +137,28 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
 
   const question = draft.trim();
   const canSend = configured === true && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
+  const commands: Command[] = listClosed ? [] : listFor(draft);
+  const highlighted = Math.min(cmdIndex, Math.max(commands.length - 1, 0));
+
+  function note(rows: NoteRow[]) {
+    setNotes((n) => [...n, rows].slice(-10));
+  }
+
+  /** The action commands of the registry (lumiCommands.ts): they act here and send nothing to the platform. */
+  function runCommand(name: string, args: string) {
+    if (name === "help") {
+      const word = args.split(/\s+/)[0] ?? "";
+      return note(helpRows(word || undefined) ?? [{ command: "", line: unknownCommandWords(word.replace(/^\//, "")) }]);
+    }
+    if (name === "new") return onNewConversation ? onNewConversation() : setTurns([]);
+    if (name === "setup") setShowSetup(true);
+  }
+
+  function complete(c: Command | undefined) {
+    if (!c) return;
+    setDraft(`/${c.name} `);
+    setListClosed(true);
+  }
 
   async function submitPlatformKey(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -144,6 +173,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
         const present = await api.lumiStatus().catch(() => false);
         setConfigured(present);
         setSetupState(present ? "stored" : "unreachable");
+        if (present) setShowSetup(false);
       } else {
         setSetupState(result);
       }
@@ -156,8 +186,14 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
 
   async function send() {
     if (!canSend) return;
+    // H-081 (R-13.29): a "/command" is Sounding's, never the model's.
+    const parsed = parseCommand(question);
+    if (parsed.kind !== "send") {
+      setDraft("");
+      return parsed.kind === "unknown" ? note([{ command: "", line: unknownCommandWords(parsed.name) }]) : runCommand(parsed.name, parsed.args);
+    }
     const sent = image;
-    const next: ChatItem[] = [...turns, { role: "user", content: question, attached: sent !== null }];
+    const next: ChatItem[] = [...turns, { role: "user", content: parsed.text, attached: sent !== null }];
     const history = next.filter((turn): turn is LumiTurn => turn.role === "user" || turn.role === "assistant");
     setTurns(next);
     setDraft("");
@@ -199,7 +235,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
           ))}
           <button className="btn btn-sm t-button-sm" type="button" onClick={() => setHistoryItems(null)}>Cerrar historial</button>
         </div>}
-        {configured === false && (
+        {(configured === false || showSetup) && (
           <section className="lumi-setup-card" aria-labelledby="lumi-setup-title">
             <h3 id="lumi-setup-title" className="t-title">No se detectó una clave de plataforma</h3>
             <p className="t-body-sm">
@@ -244,6 +280,17 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
             {"attached" in t && t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
           </div>
         ))}
+        {notes.map((rows, i) => (
+          <div key={`note-${i}`} className="lumi-note" role="note">
+            <span className="t-label muted">Sounding</span>
+            {rows.map((r, j) => (
+              <div key={j} className="lumi-note-row t-body-sm">
+                {r.command && <code className="t-code">{r.command}</code>}
+                <span className="muted">{r.line}</span>
+              </div>
+            ))}
+          </div>
+        ))}
         {busy && <div className="lumi-msg assistant t-body muted">Lumi está pensando…</div>}
         {error && <div className="t-body-sm err">{error}</div>}
         <div ref={end} />
@@ -272,16 +319,58 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
             </button>
           </div>
         )}
+        {commands.length > 0 && (
+          <div className="lumi-cmds" id="lumi-cmds" role="listbox" aria-label="Comandos">
+            {commands.map((c, i) => (
+              <div
+                key={c.name}
+                id={`lumi-cmd-${c.name}`}
+                className="lumi-cmd t-body-sm"
+                role="option"
+                aria-selected={i === highlighted}
+                onMouseDown={(e) => { e.preventDefault(); complete(c); }}
+              >
+                <code className="t-code">/{c.name}</code>
+                <span className="muted">{c.line}</span>
+              </div>
+            ))}
+          </div>
+        )}
         <textarea
           className="t-body lumi-input"
-          placeholder="Pregunta o pide un análisis…"
+          placeholder="Pregunta o pide un análisis… (/help, los comandos)"
           aria-label="Mensaje para Lumi"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="lumi-cmds"
+          aria-expanded={commands.length > 0}
+          aria-activedescendant={commands.length > 0 ? `lumi-cmd-${commands[highlighted].name}` : undefined}
           value={draft}
           maxLength={MAX_CHARS}
           disabled={configured !== true}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => { setDraft(e.target.value); setCmdIndex(0); setListClosed(false); }}
+          onBlur={() => setListClosed(true)}
           onPaste={paste}
           onKeyDown={(e) => {
+            if (commands.length > 0) {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                const n = commands.length;
+                setCmdIndex((highlighted + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+                return;
+              }
+              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                e.preventDefault();
+                complete(commands[highlighted]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setListClosed(true);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void send();
