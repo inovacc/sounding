@@ -111,7 +111,7 @@ export function KnowledgeGraphView({
         return;
       }
       if (data?.type === "sounding:semantic-search" && typeof data.query === "string" && data.query.trim()) {
-        onAskLumi(`Realiza una búsqueda semántica de «${data.query.trim()}» en el repositorio actual usando Lumi y la plataforma. Mantén el código local. Si todavía no hay embeddings, indica qué se necesita y espera mi confirmación explícita antes de enviar rutas o firmas a ai.inovacc.dev.`);
+        onAskLumi(`Realiza una búsqueda semántica de «${data.query.trim()}» en el repositorio actual usando Lumi y la plataforma. Mantén el código local. Si todavía no hay embeddings, indica qué se necesita y espera mi confirmación explícita antes de enviar rutas o firmas a api.inovacc.dev.`);
       }
     };
     window.addEventListener("message", onFrameMessage);

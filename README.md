@@ -1,10 +1,10 @@
 # Sounding
-<!-- rev:017 (RFC 3339) 2026-10-28T12:19:10Z -->
+<!-- rev:018 (RFC 3339) 2026-10-31T18:44:28Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
 modified; what a scan reads is kept in a local SQLite index. Everything works offline except Lumi, optional semantic
-indexing/search in Conocimiento (both use the operator's AI platform, `ai.inovacc.dev`), and update checks/downloads
+indexing/search in Conocimiento (both use the operator's AI platform, `api.inovacc.dev`), and update checks/downloads
 from Sounding's public GitHub releases.
 
 ## Install
@@ -29,12 +29,12 @@ which Windows 11 ships.
    through the platform's vector service, and documents Lumi writes on request. See [Knowledge and semantic search](docs/KNOWLEDGE.md)
    for the data flow and configuration.
 3. **Buscar** (top bar) finds commits by summary or id prefix and files by path, across all indexed repositories. The icon beside the search switches between light and dark mode.
-4. **Lumi** opens from the tab on the right edge, whether or not you have indexed repositories; whether it is open is remembered. It receives the active Sounding section with each question. It can select another indexed repository and, when asked, read that repository's pull requests, issues, and comments through the official GitHub API using the authenticated `gh` CLI. The results are sent to `ai.inovacc.dev` for Lumi to analyze. Keep `gh` installed and authenticated with `gh auth login`. Ask about the open
+4. **Lumi** opens from the tab on the right edge, whether or not you have indexed repositories; whether it is open is remembered. It receives the active Sounding section with each question. It can select another indexed repository and, when asked, read that repository's pull requests, issues, and comments through the official GitHub API using the authenticated `gh` CLI. The results are sent to `api.inovacc.dev` for Lumi to analyze. Keep `gh` installed and authenticated with `gh auth login`. Ask about the open
    repository: Lumi sends your question and a summary of it (branch, HEAD, the last 30 commits with their author,
-   the names and line counts of uncommitted changes) to `ai.inovacc.dev`, never a file's content, and changes
-   nothing. GitHub descriptions are not retrieved for lists; comment text is fetched only when requested. The requested GitHub results are sent to `ai.inovacc.dev` for analysis. If no platform key is detected, the chat shows a setup card: open https://platform.inovacc.dev, choose “AI services” / “Serviços de IA”, then “Create service” / “Criar serviço”, enable the “Chat” and “Knowledge” / “Conhecimento” capabilities, and copy the secret when it is shown (the platform shows it once). Paste it into the separate masked field in Lumi. Sounding checks the key with a request that has no model or messages, then saves it in Windows Credential Manager (service `sounding`, user `ai.inovacc.dev`) only for the accepted validation statuses. The existing Credential Manager entry still works, including a key under the earlier service name `d-coder` until 2026-11-26. The assumption that a validation error means the key authenticated is unproven until tried against the real platform with a real key; a 2xx response is treated as unreachable and is never saved.
+   the names and line counts of uncommitted changes) to `api.inovacc.dev`, never a file's content, and changes
+   nothing. GitHub descriptions are not retrieved for lists; comment text is fetched only when requested. The requested GitHub results are sent to `api.inovacc.dev` for analysis. If no platform key is detected, the chat shows a setup card: open https://platform.inovacc.dev, choose “AI services” / “Serviços de IA”, then “Create service” / “Criar serviço”, enable the “Chat” and “Knowledge” / “Conhecimento” capabilities, and copy the secret when it is shown (the platform shows it once). Paste it into the separate masked field in Lumi. Sounding checks the key with a request that has no model or messages, then saves it in Windows Credential Manager (service `sounding`, user `ai.inovacc.dev`) only for the accepted validation statuses. The existing Credential Manager entry still works, including a key under the earlier service name `d-coder` until 2026-11-26. The assumption that a validation error means the key authenticated is unproven until tried against the real platform with a real key; a 2xx response is treated as unreachable and is never saved.
    The camera button attaches a capture of the screen (Sounding's window left out), sent with the question; an image
-   can also be pasted or dropped. The microphone's recording is sent to `ai.inovacc.dev` to be transcribed into the
+   can also be pasted or dropped. The microphone's recording is sent to `api.inovacc.dev` to be transcribed into the
    box. Neither the image nor the recording is kept.
 5. **Agents** reach Lumi through MCP: register `sounding mcp` (the installed `sounding.exe` with the argument `mcp`)
    as a stdio server in the agent. The first time, the Lumi panel shows an eight-digit code: read it to the agent,

@@ -20,7 +20,7 @@ const MAX_GRAPH_ITEMS: usize = 30_000;
 const VECTOR_BATCH: usize = 100;
 const MAX_EMBEDDING_SYMBOLS: usize = 2_000;
 const MAX_SEARCH_RESULTS: usize = 10;
-const API_URL: &str = "https://ai.inovacc.dev";
+const API_URL: &str = "https://api.inovacc.dev/ai";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct KnowledgeGraph {
@@ -237,7 +237,7 @@ pub(crate) fn index_embeddings(
     source_upload_confirmed: bool,
 ) -> Result<Value, String> {
     if !source_upload_confirmed {
-        return Err("Confirma primero el envío de rutas y firmas de código a ai.inovacc.dev para crear los embeddings.".to_owned());
+        return Err("Confirma primero el envío de rutas y firmas de código a api.inovacc.dev para crear los embeddings.".to_owned());
     }
     let scope = normalize_scope(scope_path)?;
     let graph = ensure_graph(app.state::<crate::AppState>(), repo_id)?;
@@ -375,7 +375,7 @@ pub(crate) fn index_embeddings(
         "scope": scope,
         "embedding_profile": database["profile"]["id"],
         "embedded_symbols": ingested,
-        "vectors_stored": "ai.inovacc.dev vector database (local scope)",
+        "vectors_stored": "api.inovacc.dev vector database (local scope)",
         "cleanup_pending": cleanup_pending,
         "source_sent": "file paths and declaration signatures",
     }))
@@ -528,7 +528,7 @@ fn platform_client(timeout_seconds: u64) -> Result<reqwest::blocking::Client, St
     reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout_seconds))
         .build()
-        .map_err(|_| "No se pudo preparar la conexión con ai.inovacc.dev.".to_owned())
+        .map_err(|_| "No se pudo preparar la conexión con api.inovacc.dev.".to_owned())
 }
 
 fn ensure_vector_database(

@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:004 (RFC 3339) 2026-10-28T14:03:23Z -->
+<!-- rev:005 (RFC 3339) 2026-10-31T18:44:28Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -34,7 +34,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   distance recorded here, in [`docs/lumi/conformance/`](docs/lumi/conformance/), and never written into that tree.
 - **Secrets stay in the Windows Credential Manager** (the platform key: service `sounding`, user `ai.inovacc.dev`;
   agent tokens: service `sounding agente`; the earlier `d-coder` and `d-coder agente` are read until 2026-11-26). Never print, log or commit one.
-- Lumi conversations and repository summaries go to `ai.inovacc.dev` as documented in `README.md`. The signed updater checks and downloads release artifacts from `github.com/inovacc/sounding`; it does not send repository data.
+- Lumi conversations and repository summaries go to `api.inovacc.dev` as documented in `README.md`. The signed updater checks and downloads release artifacts from `github.com/inovacc/sounding`; it does not send repository data.
 - Every crate keeps `publish = false`. Windows comes first; other platforms are deferred.
 - The visual design comes from the company Figma file `IG1gDRsAOOHHhyanW2ObUj`; the app is Sounding, never shown as
   Inova Cloud.

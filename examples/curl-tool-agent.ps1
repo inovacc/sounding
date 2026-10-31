@@ -47,7 +47,7 @@ X-Operation-Id: sounding-$([guid]::NewGuid().ToString('N'))
 
     # @- makes curl.exe read Authorization from stdin, not its argument list.
     $response = $headers | curl.exe --silent --show-error `
-        --request POST 'https://ai.inovacc.dev/v1/chat/completions' `
+        --request POST 'https://api.inovacc.dev/ai/v1/chat/completions' `
         --header '@-' `
         --data-raw $body
     $curlExitCode = $LASTEXITCODE

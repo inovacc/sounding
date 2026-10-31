@@ -123,7 +123,7 @@ export function KnowledgeView({
           </button>
         ))}
         <p className="t-body-sm muted pad">
-          Lumi guía el mapa y las búsquedas. El código fuente y el grafo permanecen locales. Si confirmas, las rutas y firmas se envían a ai.inovacc.dev. En el primer indexado, Sounding crea la base vectorial si hace falta y elige un perfil multilingual; embeddings, vectores y búsqueda quedan en el alcance local de la credencial de Sounding.
+          Lumi guía el mapa y las búsquedas. El código fuente y el grafo permanecen locales. Si confirmas, las rutas y firmas se envían a api.inovacc.dev. En el primer indexado, Sounding crea la base vectorial si hace falta y elige un perfil multilingual; embeddings, vectores y búsqueda quedan en el alcance local de la credencial de Sounding.
         </p>
       </nav>
       <section className="detail kb-doc" aria-label={current === "understand" ? "Mapa de conocimiento" : entry?.title ?? "Documentación"}>
