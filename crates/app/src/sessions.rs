@@ -501,7 +501,10 @@ async fn act(app: AppHandle, s: Session, text: String) {
             args["repository"] = json!(focus);
         }
         let offset = crate::agents::UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed);
-        match crate::tools::run(&app, "ask_lumi", &args, offset).await {
+        // A granted session is an agent of the machine: its messages continue one Lumi session, keyed by its
+        // session id as the harness's registry proved it (Lumi spec R-14.71).
+        let owner = format!("session:{}", s.id);
+        match crate::tools::run_as(&app, "ask_lumi", &args, offset, Some(&owner)).await {
             Ok(v) => v["answer"].as_str().unwrap_or("").to_owned(),
             Err(e) => format!("Lumi no pudo responder: {e}"),
         }

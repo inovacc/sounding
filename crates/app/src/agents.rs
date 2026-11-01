@@ -409,7 +409,9 @@ async fn handle(
                 }),
             );
             let offset = UTC_OFFSET.load(Ordering::Relaxed);
-            match tools::run(app, &tool, &args, offset).await {
+            // The identity the host proved, not the name the agent wrote: ask_lumi's session is keyed by it.
+            let key = agent.as_ref().map(|p| p.token_sha256.clone());
+            match tools::run_as(app, &tool, &args, offset, key.as_deref()).await {
                 Ok(json) => {
                     let text = json.to_string();
                     let truncated = text.len() > MAX_RESULT;

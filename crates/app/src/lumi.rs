@@ -25,9 +25,11 @@ const SERVICE: &str = "sounding";
 /// The service the key was saved under before the rename. Deprecated: read until 2026-11-26.
 const LEGACY_SERVICE: &str = "d-coder";
 const USER: &str = "ai.inovacc.dev";
-/// Most turns of the conversation sent with a question, and most characters of each.
-const MAX_TURNS: usize = 12;
-const MAX_TURN_CHARS: usize = 8000;
+/// The most earlier messages sent with a question, and the most code points of each (Lumi spec R-02.25).
+const MAX_HISTORY: usize = crate::agent_chat::HISTORY_MESSAGES;
+const MAX_HISTORY_CHARS: usize = crate::agent_chat::HISTORY_CHARS;
+/// The most characters of the question itself (the message limit; the history is cut shorter).
+const MAX_QUESTION_CHARS: usize = 8000;
 pub(crate) const RECENT_COMMITS: i64 = 30;
 const CHANGED_FILES: usize = 100;
 
@@ -379,6 +381,39 @@ pub(crate) fn check_image(image: &Image) -> Result<(), String> {
     Ok(())
 }
 
+/// The `contents` of a request: the last [`MAX_HISTORY`] earlier messages, oldest first, text only, each cut to
+/// [`MAX_HISTORY_CHARS`] code points (R-02.25, R-02.27), then the question (the last turn) with `image` riding on it.
+/// A failed answer is never in `turns` (the window keeps failures out of the conversation and an agent's session
+/// drops them, R-02.26), and Sounding proposes no cards, so there are no status lines.
+fn contents_of(turns: &[Turn], image: Option<&Image>) -> Vec<serde_json::Value> {
+    let Some((question, earlier)) = turns.split_last() else {
+        return Vec::new();
+    };
+    let mut kept: Vec<&Turn> = earlier
+        .iter()
+        .rev()
+        .filter(|t| (t.role == "user" || t.role == "assistant") && !t.content.trim().is_empty())
+        .take(MAX_HISTORY)
+        .collect();
+    kept.reverse();
+    let mut contents: Vec<serde_json::Value> = kept
+        .iter()
+        .map(|t| {
+            let text: String = t.content.chars().take(MAX_HISTORY_CHARS).collect();
+            let role = if t.role == "user" { "user" } else { "model" };
+            serde_json::json!({ "role": role, "parts": [{ "text": text }] })
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if let Some(i) = image {
+        parts.push(serde_json::json!({ "inlineData": { "mimeType": i.mime_type, "data": i.data } }));
+    }
+    let text: String = question.content.chars().take(MAX_QUESTION_CHARS).collect();
+    parts.push(serde_json::json!({ "text": text }));
+    contents.push(serde_json::json!({ "role": "user", "parts": parts }));
+    contents
+}
+
 /// Asks the platform with `turns` (the last one the person's question) over `context`, with
 /// `image` riding on that question.
 ///
@@ -401,27 +436,7 @@ pub(crate) fn ask(
     if let Some(i) = image {
         check_image(i)?;
     }
-    let start = turns.len().saturating_sub(MAX_TURNS);
-    let kept: Vec<&Turn> = turns[start..]
-        .iter()
-        .filter(|t| t.role == "user" || t.role == "assistant")
-        .collect();
-    let contents: Vec<serde_json::Value> = kept
-        .iter()
-        .enumerate()
-        .map(|(n, t)| {
-            let text: String = t.content.chars().take(MAX_TURN_CHARS).collect();
-            let mut parts = Vec::new();
-            if n + 1 == kept.len()
-                && let Some(i) = image
-            {
-                parts.push(serde_json::json!({ "inlineData": { "mimeType": i.mime_type, "data": i.data } }));
-            }
-            parts.push(serde_json::json!({ "text": text }));
-            let role = if t.role == "user" { "user" } else { "model" };
-            serde_json::json!({ "role": role, "parts": parts })
-        })
-        .collect();
+    let contents = contents_of(turns, image);
     let mut body = serde_json::json!({
         "systemInstruction": { "parts": [{ "text": format!("{SYSTEM}\n\n{context}") }] },
         "contents": contents,
@@ -1027,6 +1042,44 @@ fn post(path: &str, body: &serde_json::Value) -> Result<serde_json::Value, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn turn(role: &str, content: &str) -> Turn {
+        Turn { role: role.to_owned(), content: content.to_owned() }
+    }
+
+    fn texts(contents: &[serde_json::Value]) -> Vec<String> {
+        contents.iter().map(|c| c["parts"][0]["text"].as_str().unwrap_or("").to_owned()).collect()
+    }
+
+    #[test]
+    fn a_request_carries_the_last_four_earlier_messages_oldest_first_then_the_question() {
+        let turns: Vec<Turn> = (1..=8)
+            .map(|n| turn(if n % 2 == 1 { "user" } else { "assistant" }, &format!("m{n}")))
+            .collect();
+        let contents = contents_of(&turns, None);
+        assert_eq!(texts(&contents), ["m4", "m5", "m6", "m7", "m8"]);
+        let roles: Vec<&str> = contents.iter().map(|c| c["role"].as_str().unwrap_or("")).collect();
+        assert_eq!(roles, ["model", "user", "model", "user", "user"]);
+    }
+
+    #[test]
+    fn an_earlier_message_is_cut_to_1500_code_points_and_the_question_is_not() {
+        let long = "\u{e9}\u{1f600}".repeat(1000);
+        let turns = [turn("assistant", &long), turn("user", &long)];
+        let sent = texts(&contents_of(&turns, None));
+        assert_eq!(sent[0].chars().count(), 1500);
+        assert!(sent[0].starts_with("\u{e9}\u{1f600}\u{e9}"));
+        assert_eq!(sent[1].chars().count(), 2000, "the question keeps its own limit");
+    }
+
+    #[test]
+    fn the_image_rides_with_the_question_only() {
+        let image = Image { mime_type: "image/png".to_owned(), data: "AA==".to_owned() };
+        let turns = [turn("user", "before"), turn("assistant", "ok"), turn("user", "look")];
+        let contents = contents_of(&turns, Some(&image));
+        assert!(contents[0]["parts"][0].get("inlineData").is_none());
+        assert!(contents[2]["parts"][0].get("inlineData").is_some());
+    }
 
     #[test]
     fn setup_statuses_follow_the_setup_contract() {
