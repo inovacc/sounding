@@ -330,7 +330,7 @@ export function KnowledgeGraphView({
         return;
       }
       if (data?.type === "sounding:semantic-search" && typeof data.query === "string" && data.query.trim()) {
-        onAskLumi(`Realiza una búsqueda semántica de «${data.query.trim()}» en el repositorio actual usando Lumi y la plataforma. Mantén el código local. Si todavía no hay embeddings, indica qué se necesita y espera mi confirmación explícita antes de enviar rutas o firmas a ai.inovacc.dev.`);
+        onAskLumi(`Realiza una búsqueda semántica de «${data.query.trim()}» en el repositorio actual usando Lumi y la plataforma. Mantén el código local. Si todavía no hay embeddings, indica qué se necesita y espera mi confirmación explícita antes de enviar rutas o firmas a api.inovacc.dev.`);
       }
     };
     window.addEventListener("message", onFrameMessage);
@@ -364,7 +364,7 @@ export function KnowledgeGraphView({
           ? <span className="t-body-sm muted">Repositorio de un cliente ({ai.client}): Understand Anything con IA no se usa con él.</span>
           : !ai.allowed
             ? <>
-              <span className="t-body-sm muted">Understand Anything con IA (dominio, capas y recorrido): envía a ai.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
+              <span className="t-body-sm muted">Understand Anything con IA (dominio, capas y recorrido): envía a api.inovacc.dev los nombres de las declaraciones, las rutas y las relaciones entre archivos de este repositorio (no el código fuente).</span>
               <button className="btn btn-sm t-button-sm" type="button" onClick={() => allow(true)}>Permitir para este repositorio</button>
             </>
             : <>
@@ -380,7 +380,7 @@ export function KnowledgeGraphView({
                   <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allowSource(false)}>Retirar código fuente</button>
                 </>
                 : <>
-                  <span className="t-body-sm muted">Resúmenes por nodo: envían además el código fuente de los archivos de este repositorio a ai.inovacc.dev.</span>
+                  <span className="t-body-sm muted">Resúmenes por nodo: envían además el código fuente de los archivos de este repositorio a api.inovacc.dev.</span>
                   <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allowSource(true)}>Permitir código fuente</button>
                 </>}
               <button className="btn btn-sm t-button-sm" type="button" disabled={aiBusy !== null} onClick={() => allow(false)}>Retirar permiso</button>

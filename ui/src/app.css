@@ -318,6 +318,12 @@ p { margin: 0; }
 .lumi-setup-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .lumi-setup-input { width: 100%; min-height: var(--control-md); padding: 0 var(--space-3); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel); color: var(--content-text); }
 .lumi-platform-url { user-select: text; overflow-wrap: anywhere; color: var(--app-accent); }
+/* H-081 (Lumi spec/13 section 4.1): the command list above the composer (R-13.33) and Sounding's note an action command answers with (R-13.34). Tokens only. */
+.lumi-cmds { max-height: calc(8 * 28px); overflow-y: auto; padding: var(--space-1) 0; border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel); }
+.lumi-cmd { display: flex; align-items: baseline; gap: var(--space-3); min-height: 28px; padding: var(--space-1) var(--space-3); cursor: pointer; }
+.lumi-cmd[aria-selected="true"] { background: var(--surface-panel-hi); }
+.lumi-note { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel-hi); }
+.lumi-note-row { display: flex; align-items: baseline; gap: var(--space-3); }
 .lumi-composer { display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-4); border-top: 1px solid var(--border-border); }
 /* grows with its content from 3.2 to 8 rem (spec/13 R-13.7) */
 .lumi-composer textarea { field-sizing: content; min-height: 3.2rem; max-height: 8rem; resize: none; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); border: 1px solid var(--border-border); background: var(--surface-panel); color: var(--content-text); }

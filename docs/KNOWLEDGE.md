@@ -1,5 +1,5 @@
 # Knowledge and semantic search
-<!-- rev:010 (RFC 3339) 2026-10-29T01:14:48Z -->
+<!-- rev:011 (RFC 3339) 2026-11-02T12:15:07Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
@@ -31,7 +31,7 @@ Lumi-authored documents (repository overview, history and C4 diagrams) remain in
 Semantic search is optional and requires a separate explicit confirmation before Sounding sends any indexed source signatures. After confirmation:
 
 1. Sounding takes declaration signatures from the local graph for the selected repository scope. The current limit is 2,000 symbols per indexing request; each sent text is capped at 6,000 bytes.
-2. It sends those signatures, file paths and symbol metadata over HTTPS to `ai.inovacc.dev`. The platform's managed vector database applies its configured embedding profile and stores the resulting vectors in the platform, in `local` scope for the configured organization.
+2. It sends those signatures, file paths and symbol metadata over HTTPS to `api.inovacc.dev`. The platform's managed vector database applies its configured embedding profile and stores the resulting vectors in the platform, in `local` scope for the configured organization.
 3. Sounding sends semantic queries to the same platform vector database and returns matching symbols, paths, lines and similarity scores to the UI.
 4. Sounding keeps the graph, and references needed to synchronize/delete remote vector IDs, in its local SQLite index. It does not store vector values there. When indexing a new `HEAD`, Sounding attempts to delete old remote vectors after the replacement is ingested.
 
@@ -42,6 +42,6 @@ Here, **local scope names the platform's vector-data scope; it does not mean the
 - Save the platform key in Windows Credential Manager under service `sounding`, user `ai.inovacc.dev` (the legacy credential name is documented in the root README).
 - Set `SOUNDING_ORGANIZATION_ID` in the environment available to Sounding.
 - The organization must have vector database access enabled and a database in `READY` state. If no database exists, Sounding requests a multilingual profile and creates one. The platform may reject this when the feature is disabled or no suitable profile is available.
-- Select a repository with an indexed `HEAD`, then request indexing or semantic search from the Knowledge view through Lumi. Before it indexes source signatures, Lumi explains the upload and requires the exact reply `Confirmo el envío de firmas de código a ai.inovacc.dev`. Choose a repository-relative scope (or `all`). Semantic search needs a prior index for the same repository and `HEAD`.
+- Select a repository with an indexed `HEAD`, then request indexing or semantic search from the Knowledge view through Lumi. Before it indexes source signatures, Lumi explains the upload and requires the exact reply `Confirmo el envío de firmas de código a api.inovacc.dev`. Choose a repository-relative scope (or `all`). Semantic search needs a prior index for the same repository and `HEAD`.
 
 `SOUNDING_ORGANIZATION_ID` is not configured in the environment used for this documentation update. Database readiness, upload, query and stale-vector deletion have therefore not been exercised against a live organization.

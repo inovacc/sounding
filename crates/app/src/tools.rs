@@ -57,7 +57,7 @@ pub(crate) fn catalogue() -> Value {
         { "name": "map_repository", "description": "El mapa de un repositorio según el índice local: carpetas y lenguajes por tamaño, manifiestos de compilación, archivos de prueba (heurística), archivos de CI. Con patterns añade el resultado de search_code.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "patterns": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "maxItems": 20 } }, "required": ["repository"] } },
         { "name": "ask_lumi", "description": "Hace una pregunta a Lumi sobre un repositorio; Lumi responde con lo que sabe de él (rama, commits recientes, cambios).",
-          "inputSchema": { "type": "object", "properties": { "question": { "type": "string", "minLength": 1 }, "repository": repo_arg() }, "required": ["question"] } }
+          "inputSchema": { "type": "object", "properties": { "question": { "type": "string", "minLength": 1 }, "repository": repo_arg(), "session_id": { "type": "integer", "minimum": 1, "description": "La conversación de este agente que continúa; por defecto, la última. Cada respuesta indica su session_id." }, "new_session": { "type": "boolean", "description": "true: empieza una conversación nueva, sin historial." } }, "required": ["question"] } }
     ])
 }
 
@@ -152,6 +152,24 @@ pub(crate) async fn run(
     tool: &str,
     args: &Value,
     utc_offset_minutes: i64,
+) -> Result<Value, String> {
+    run_as(app, tool, args, utc_offset_minutes, None).await
+}
+
+/// [`run`] for a command of a paired agent, `agent` being the identity the host proved (never a name the command
+/// wrote): `ask_lumi` then continues that agent's one conversation session (Lumi spec R-14.71, [`crate::agent_chat`]).
+/// Without an agent every `ask_lumi` is a one-off question, as the self-check asks them.
+///
+/// # Errors
+///
+/// As [`run`], and `turn.session_not_found` / `turn.session_other_context` for a `session_id` that is not the
+/// agent's own.
+pub(crate) async fn run_as(
+    app: &AppHandle,
+    tool: &str,
+    args: &Value,
+    utc_offset_minutes: i64,
+    agent: Option<&str>,
 ) -> Result<Value, String> {
     let state = || app.state::<AppState>();
     let ser = |v: Result<Value, serde_json::Error>| v.map_err(|e| e.to_string());
@@ -298,11 +316,27 @@ pub(crate) async fn run(
             } else {
                 Some(resolve(app, args)?.id)
             };
-            let turns = vec![crate::lumi::Turn {
+            let (requested, fresh) = session_args(args)?;
+            // R-14.71: an agent's commands continue one session, keyed by the identity the host proved; the turn
+            // waits for the session's earlier one (R-02.7), so its history holds that answer.
+            let chat = match agent {
+                Some(owner) => Some(
+                    crate::agent_chat::settle(owner, requested, fresh)
+                        .map_err(|(code, why)| format!("{code}: {why}"))?,
+                ),
+                None => None,
+            };
+            let lock = chat.and_then(crate::agent_chat::turn_lock);
+            let _turn = match &lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            let mut turns = chat.map(crate::agent_chat::history).unwrap_or_default();
+            turns.push(crate::lumi::Turn {
                 role: "user".to_owned(),
-                content: question,
-            }];
-            let a = crate::lumi_ask(
+                content: question.clone(),
+            });
+            let asked = crate::lumi_ask(
                 app.clone(),
                 state(),
                 repo_id,
@@ -311,11 +345,40 @@ pub(crate) async fn run(
                 utc_offset_minutes,
                 None,
             )
-            .await?;
-            Ok(json!({ "answer": a.text, "cut_short": a.cut_short }))
+            .await;
+            if let Some(id) = chat {
+                crate::agent_chat::record(
+                    id,
+                    &question,
+                    asked.as_ref().map(|a| a.text.as_str()).map_err(String::as_str),
+                );
+            }
+            let a = asked?;
+            let mut answer = json!({ "answer": a.text, "cut_short": a.cut_short });
+            if let Some(id) = chat {
+                answer["session_id"] = json!(id);
+            }
+            Ok(answer)
         }
         other => Err(format!("La herramienta «{other}» no existe en Sounding.")),
     }
+}
+
+/// An `ask_lumi` command's optional session fields: `session_id` (a whole number from 1) and `new_session`.
+fn session_args(args: &Value) -> Result<(Option<u64>, bool), String> {
+    let requested = match args.get("session_id") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .filter(|id| *id > 0)
+                .ok_or("session_id es un número entero desde 1.")?,
+        ),
+    };
+    let fresh = match args.get("new_session") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("new_session es true o false.")?,
+    };
+    Ok((requested, fresh))
 }
 
 fn github_repository(row: &index::RepositoryRow) -> crate::github::IndexedRepository {
@@ -516,6 +579,21 @@ fn repository_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_lumi_takes_a_session_id_and_new_session_and_nothing_else_in_their_place() {
+        assert_eq!(session_args(&json!({})), Ok((None, false)));
+        assert_eq!(session_args(&json!({ "session_id": 3, "new_session": true })), Ok((Some(3), true)));
+        assert_eq!(session_args(&json!({ "session_id": null, "new_session": null })), Ok((None, false)));
+        assert!(session_args(&json!({ "session_id": "3" })).is_err());
+        assert!(session_args(&json!({ "session_id": 0 })).is_err());
+        assert!(session_args(&json!({ "session_id": -1 })).is_err());
+        assert!(session_args(&json!({ "new_session": "yes" })).is_err());
+        let tools = catalogue();
+        let ask = tools.as_array().and_then(|t| t.iter().find(|t| t["name"] == "ask_lumi")).expect("ask_lumi");
+        assert!(ask["inputSchema"]["properties"]["session_id"].is_object());
+        assert!(ask["inputSchema"]["properties"]["new_session"].is_object());
+    }
 
     #[test]
     fn every_catalogued_tool_has_a_label() {
