@@ -1,5 +1,5 @@
 # Backlog
-<!-- rev:022 (RFC 3339) 2026-11-02T12:15:07Z -->
+<!-- rev:023 (RFC 3339) 2026-11-02T14:03:18Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
@@ -17,3 +17,4 @@ Future work, in the order the operator set. Accepted limitations are in [`ISSUES
 | B-11 | 2026-10-28 | Understand Anything with AI through the Lumi platform: node summaries, layers, tour and the domain view (from B-10) from UA's own agents (`file-analyzer`, `architecture-analyzer`, `tour-builder`, `domain-analyzer`), with the person's permission per repository and never for a client's repository. **Done 2026-10-29**: the permission per repository, the client refusal, the domain view (`domain-analyzer`), the layers (`architecture-analyzer`), the tour (`tour-builder`) and the node summaries (`file-analyzer`, under a second permission for the source text), tried on cron only ([`KNOWLEDGE.md`](KNOWLEDGE.md)) | Operator, 2026-10-28 (same decision) |
 | B-12 | 2026-10-28 | Ship the original CodeGraph and Graphify in the installer (their runtimes, Node 22 and Python, and their built trees), so the views work outside development builds. **Deferred 2026-10-28 by the operator** | `ISSUES.md` I-16 |
 | B-13 | 2026-10-31 | The composer's `/stop` and `/debug` (Lumi `spec/13` R-13.31, core set): Sounding registers `/help`, `/new` and `/setup` only, because a question to the platform cannot be cancelled and Lumi has no diagnostic mode here; add the cancel and the mode, then the two commands to `ui/src/lumiCommands.ts` | Lumi H-081; `ui/src/lumiCommands.ts` header |
+| B-14 | 2026-11-01 | **Organizar**: map a disk, group the repositories that are the same project (`origin`, else root commit), propose `<destino>/<org>/<repo>`, and consolidate every copy as branches `copia/<ruta>/<rama>` of one repository, uncommitted changes as a `wip` commit; sources never written, nothing deleted, nothing pushed. Specified only, no code: [`ORGANIZE.md`](ORGANIZE.md), plan [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md), [ADR-0002](adr/0002-organize-writes-only-its-own-destination-tree.md). Open decision: branch names `copia/<slug>/<rama>` or `1`, `2`, `3` | Operator, 2026-11-01: *"tengo repositorio A y hice tres copias, 1, 2 y 3. Entonces el repositorio A va a tener branches 1, 2 y 3"*; *"solamente genera los documentos"* |
