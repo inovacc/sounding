@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:005 (RFC 3339) 2026-10-31T18:44:28Z -->
+<!-- rev:006 (RFC 3339) 2026-11-01T04:20:02Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -28,6 +28,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 - **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
   analyses; tests run on throwaway copies.
+  **Organizar** (specified 2026-11-01, not built: [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) will be the one
+  exception, writing only into the destination tree the person chooses; the rule above changes text only when that
+  slice lands.
 - **Lumi's rules come from the Lumi specification** at `B:\rust\standards\lumi` (folder `lumi/` of
   `github.com/inovacc/standards`, branch `master`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a
