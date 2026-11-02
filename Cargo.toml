@@ -38,7 +38,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # CodeGraph's extraction kernel, ported to Rust: github.com/inovacc-shared/codegraph, mounted as a submodule at
 # crates/inovacc/codegraph (pinned commit; update it deliberately).
 codegraph = { path = "../../crates/inovacc/codegraph" }
-# Lumi's gate credential core (spec/19), in the same clone and branch, under the same TEMPORARY path for the same reason.
+# Lumi's gate credential core (spec/19): github.com/inovacc-shared/gate, submodule at crates/inovacc/gate.
 gate = { path = "../../crates/inovacc/gate", features = ["os-keyring"] }
 
 # Argon2id at the gate's cost (64 MiB, t = 3) takes seconds per hash unoptimized; a dev build hashes as a release one.
