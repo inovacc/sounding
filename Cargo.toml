@@ -35,9 +35,8 @@ getrandom = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Foundation"] }
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-# CodeGraph's extraction kernel, ported to Rust in inovacc/crates (`codegraph/`). TEMPORARY path to a local clone of
-# that repository on branch feat/codegraph: the monorepo mounts inovacc/crates as a submodule at crates/inovacc only
-# on branch chore/crates-inovacc-submodule, not yet on main. Repoint to ../../crates/inovacc/codegraph when it lands.
+# CodeGraph's extraction kernel, ported to Rust: github.com/inovacc-shared/codegraph, mounted as a submodule at
+# crates/inovacc/codegraph (pinned commit; update it deliberately).
 codegraph = { path = "../../crates/inovacc/codegraph" }
 # Lumi's gate credential core (spec/19), in the same clone and branch, under the same TEMPORARY path for the same reason.
 gate = { path = "../../crates/inovacc/gate", features = ["os-keyring"] }
