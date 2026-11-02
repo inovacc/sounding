@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:006 (RFC 3339) 2026-11-01T04:20:02Z -->
+<!-- rev:007 (RFC 3339) 2026-11-02T14:04:19Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -31,8 +31,8 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   **Organizar** (specified 2026-11-01, not built: [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) will be the one
   exception, writing only into the destination tree the person chooses; the rule above changes text only when that
   slice lands.
-- **Lumi's rules come from the Lumi specification** at `B:\rust\standards\lumi` (folder `lumi/` of
-  `github.com/inovacc/standards`, branch `master`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
+- **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
+  `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a
   distance recorded here, in [`docs/lumi/conformance/`](docs/lumi/conformance/), and never written into that tree.
 - **Secrets stay in the Windows Credential Manager** (the platform key: service `sounding`, user `ai.inovacc.dev`;
