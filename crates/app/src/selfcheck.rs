@@ -72,6 +72,9 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:agent_forget", "Agentes: olvidar"),
     ("ventana:agent_clock", "Agentes: reloj de la persona"),
     ("ventana:agent_focus", "Agentes: repositorio abierto"),
+    ("ventana:scope_grants", "Agentes: permisos concedidos"),
+    ("ventana:scope_decide", "Agentes: decidir un permiso"),
+    ("ventana:scope_revoke", "Agentes: revocar un permiso"),
     ("ventana:session_list", "Sesiones del equipo"),
     ("ventana:session_grants", "Sesiones con permiso"),
     ("ventana:session_grant", "Sesiones: permitir"),
@@ -195,6 +198,7 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:session_grant" | "ventana:session_revoke" | "ventana:session_ignore" => {
             "cambia los permisos o los mensajes retenidos"
         }
+        "ventana:scope_decide" | "ventana:scope_revoke" => "escribe un permiso de agente",
         "ventana:lumi_save_key" => "escribe en el Administrador de credenciales",
         "ventana:original_view" => {
             "copia el HEAD del repositorio y arranca CodeGraph y Graphify sobre la copia"
@@ -1074,6 +1078,7 @@ pub(crate) async fn run(
                     }
                 }
                 "ventana:agent_peers" => pass(format!("{} agentes emparejados", crate::agent_peers().len())),
+                "ventana:scope_grants" => pass(format!("{} permisos concedidos", crate::scope_grants().len())),
                 "ventana:ua_ai_status" => match crate::ua_ai_status(state(), r.id) {
                     Ok(s) => pass(match (&s.client, s.allowed) {
                         (Some(c), _) => format!("repositorio de un cliente ({c}): sin IA"),
@@ -1694,7 +1699,7 @@ mod tests {
 
     #[test]
     fn every_command_line_subcommand_is_mapped() {
-        let cli = include_str!("../../cli/src/lib.rs");
+        let cli = include_str!("../../cli/src/lib.rs").replace("\r\n", "\n");
         let start = cli.find("enum Cmd {").expect("Cmd");
         let body = &cli[start..start + cli[start..].find("\n}\n").expect("end")];
         let subcommands: BTreeSet<String> = body
