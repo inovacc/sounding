@@ -71,12 +71,25 @@ pub(crate) struct PreparedCommand {
 
 /// For `git` with a token: clears inherited credential helpers, installs ours, and hands the
 /// token over in the environment. Anything else passes through untouched.
-pub(crate) fn prepare_command(program: &str, args: &[&str], token: Option<&Token>) -> PreparedCommand {
+pub(crate) fn prepare_command(
+    program: &str,
+    args: &[&str],
+    token: Option<&Token>,
+) -> PreparedCommand {
     let plain = || args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     // git's messages are matched as text (transient failures, "Already up to date."), so they must not be translated.
-    let locale = || if program == "git" { vec![("LC_ALL", "C".to_owned())] } else { Vec::new() };
+    let locale = || {
+        if program == "git" {
+            vec![("LC_ALL", "C".to_owned())]
+        } else {
+            Vec::new()
+        }
+    };
     let Some(token) = token.filter(|_| program == "git") else {
-        return PreparedCommand { args: plain(), env: locale() };
+        return PreparedCommand {
+            args: plain(),
+            env: locale(),
+        };
     };
     let mut prepared = vec![
         "-c".to_owned(),
@@ -88,7 +101,10 @@ pub(crate) fn prepare_command(program: &str, args: &[&str], token: Option<&Token
     let mut env = locale();
     env.push((TOKEN_ENV, token.expose().to_owned()));
     env.push(("GIT_TERMINAL_PROMPT", "0".to_owned()));
-    PreparedCommand { args: prepared, env }
+    PreparedCommand {
+        args: prepared,
+        env,
+    }
 }
 
 impl Runner for OsRunner {
@@ -128,10 +144,16 @@ mod tests {
     #[test]
     fn git_credential_is_passed_outside_the_arguments() {
         let token = Token::new("secret-token");
-        let prepared =
-            prepare_command("git", &["clone", "https://github.com/acme/private.git", "target"], Some(&token));
+        let prepared = prepare_command(
+            "git",
+            &["clone", "https://github.com/acme/private.git", "target"],
+            Some(&token),
+        );
         let joined = prepared.args.join(" ");
-        assert!(!joined.contains("secret-token"), "token must not appear in arguments");
+        assert!(
+            !joined.contains("secret-token"),
+            "token must not appear in arguments"
+        );
         assert!(joined.contains("credential.helper="));
         assert!(joined.contains(TOKEN_ENV));
         assert_eq!(prepared.args[..2], ["-c", "credential.helper="]);
@@ -140,8 +162,16 @@ mod tests {
             "https://github.com/acme/private.git".to_owned(),
             "target".to_owned()
         ]));
-        assert!(prepared.env.contains(&(TOKEN_ENV, "secret-token".to_owned())));
-        assert!(prepared.env.contains(&("GIT_TERMINAL_PROMPT", "0".to_owned())));
+        assert!(
+            prepared
+                .env
+                .contains(&(TOKEN_ENV, "secret-token".to_owned()))
+        );
+        assert!(
+            prepared
+                .env
+                .contains(&("GIT_TERMINAL_PROMPT", "0".to_owned()))
+        );
     }
 
     #[test]

@@ -145,13 +145,21 @@ impl Resolver {
         F: Fn(&Path) -> io::Result<String> + 'static,
         K: Fn(&str, &str) -> Result<String, CredentialError> + 'static,
     {
-        Self { env: Box::new(env), read_file: Box::new(read_file), keyring_get: Box::new(keyring_get) }
+        Self {
+            env: Box::new(env),
+            read_file: Box::new(read_file),
+            keyring_get: Box::new(keyring_get),
+        }
     }
 
     /// The real process environment, file system and Windows Credential Manager.
     #[must_use]
     pub fn system() -> Self {
-        Self::new(|name| std::env::var(name).ok(), |path| std::fs::read_to_string(path), system_keyring_get)
+        Self::new(
+            |name| std::env::var(name).ok(),
+            |path| std::fs::read_to_string(path),
+            system_keyring_get,
+        )
     }
 
     /// Finds a token for `host` (`github.com` or an enterprise host).
@@ -177,19 +185,32 @@ impl Resolver {
         }
 
         let config = self.load_hosts()?;
-        let user = config.get(&[host, "user"]).filter(|u| !u.is_empty()).map(str::to_owned);
+        let user = config
+            .get(&[host, "user"])
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned);
         let user_token = user
             .as_deref()
             .and_then(|name| config.get(&[host, "users", name, "oauth_token"]))
             .filter(|token| !token.is_empty());
         if let Some(token) = user_token {
-            return Ok(Resolved { token: Token::new(token), user: user.clone(), source: TokenSource::HostsFile });
+            return Ok(Resolved {
+                token: Token::new(token),
+                user: user.clone(),
+                source: TokenSource::HostsFile,
+            });
         }
         if let Some(token) = config.get(&[host, "oauth_token"]).filter(|t| !t.is_empty()) {
-            return Ok(Resolved { token: Token::new(token), user, source: TokenSource::HostsFile });
+            return Ok(Resolved {
+                token: Token::new(token),
+                user,
+                source: TokenSource::HostsFile,
+            });
         }
         let Some(user) = user else {
-            return Err(AuthError::NoAccount { host: host.to_owned() });
+            return Err(AuthError::NoAccount {
+                host: host.to_owned(),
+            });
         };
 
         let service = format!("gh:{host}");
@@ -207,9 +228,16 @@ impl Resolver {
             reason,
         })?;
         if token.is_empty() {
-            return Err(AuthError::Empty { host: host.to_owned(), user });
+            return Err(AuthError::Empty {
+                host: host.to_owned(),
+                user,
+            });
         }
-        Ok(Resolved { token: Token::new(token), user: Some(user), source: TokenSource::CredentialManager })
+        Ok(Resolved {
+            token: Token::new(token),
+            user: Some(user),
+            source: TokenSource::CredentialManager,
+        })
     }
 
     fn hosts_path(&self) -> Option<PathBuf> {
@@ -217,7 +245,8 @@ impl Resolver {
         if let Some(dir) = non_empty("GH_CONFIG_DIR") {
             return Some(PathBuf::from(dir).join("hosts.yml"));
         }
-        non_empty("APPDATA").map(|appdata| PathBuf::from(appdata).join("GitHub CLI").join("hosts.yml"))
+        non_empty("APPDATA")
+            .map(|appdata| PathBuf::from(appdata).join("GitHub CLI").join("hosts.yml"))
     }
 
     fn load_hosts(&self) -> Result<HostsConfig, AuthError> {
@@ -227,7 +256,10 @@ impl Resolver {
         match (self.read_file)(&path) {
             Ok(text) => Ok(HostsConfig::parse(&text)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(HostsConfig::default()),
-            Err(source) => Err(AuthError::Config { path: path.to_string_lossy().into_owned(), source }),
+            Err(source) => Err(AuthError::Config {
+                path: path.to_string_lossy().into_owned(),
+                source,
+            }),
         }
     }
 }
@@ -262,8 +294,9 @@ fn system_keyring_get(service: &str, account: &str) -> Result<String, Credential
     // Not `get_password`: keyring-rs decodes the Windows blob as UTF-16, while go-keyring writes UTF-8 bytes, so
     // `get_password` returned a garbled token that GitHub rejected with 401 (seen 2026-11-11 against a real gh login).
     match entry.get_secret() {
-        Ok(bytes) => credential_blob_text(&bytes)
-            .ok_or_else(|| CredentialError::Failed("stored credential is not valid text".to_owned())),
+        Ok(bytes) => credential_blob_text(&bytes).ok_or_else(|| {
+            CredentialError::Failed("stored credential is not valid text".to_owned())
+        }),
         Err(keyring::Error::NoEntry) => Err(CredentialError::NotFound),
         Err(error) => Err(CredentialError::Failed(error.to_string())),
     }
@@ -309,8 +342,10 @@ mod tests {
     }
 
     fn env_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + 'static {
-        let map: HashMap<String, String> =
-            pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
         move |name| map.get(name).cloned()
     }
 
@@ -338,7 +373,9 @@ mod tests {
             env_from(&[("APPDATA", "C:\\Users\\me\\AppData\\Roaming")]),
             file_with("github.com:\n    user: octocat\n"),
             move |service, account| {
-                seen.lock().expect("lock").push((service.to_owned(), account.to_owned()));
+                seen.lock()
+                    .expect("lock")
+                    .push((service.to_owned(), account.to_owned()));
                 Ok(encoded("gho_example_token"))
             },
         );
@@ -346,21 +383,35 @@ mod tests {
         assert_eq!(resolved.token.expose(), "gho_example_token");
         assert_eq!(resolved.user.as_deref(), Some("octocat"));
         assert_eq!(resolved.source, TokenSource::CredentialManager);
-        assert_eq!(*calls.lock().expect("lock"), vec![("gh:github.com".to_owned(), "octocat".to_owned())]);
+        assert_eq!(
+            *calls.lock().expect("lock"),
+            vec![("gh:github.com".to_owned(), "octocat".to_owned())]
+        );
     }
 
     #[test]
     fn environment_wins_in_order_and_skips_blank_values() {
-        let both = Resolver::new(env_from(&[("GH_TOKEN", " first "), ("GITHUB_TOKEN", "second")]), no_file, no_keyring);
+        let both = Resolver::new(
+            env_from(&[("GH_TOKEN", " first "), ("GITHUB_TOKEN", "second")]),
+            no_file,
+            no_keyring,
+        );
         let resolved = both.resolve("github.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "first");
         assert_eq!(resolved.source, TokenSource::Environment("GH_TOKEN".into()));
         assert_eq!(resolved.user, None);
 
-        let blank = Resolver::new(env_from(&[("GH_TOKEN", "   "), ("GITHUB_TOKEN", "second")]), no_file, no_keyring);
+        let blank = Resolver::new(
+            env_from(&[("GH_TOKEN", "   "), ("GITHUB_TOKEN", "second")]),
+            no_file,
+            no_keyring,
+        );
         let resolved = blank.resolve("github.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "second");
-        assert_eq!(resolved.source, TokenSource::Environment("GITHUB_TOKEN".into()));
+        assert_eq!(
+            resolved.source,
+            TokenSource::Environment("GITHUB_TOKEN".into())
+        );
     }
 
     #[test]
@@ -372,15 +423,20 @@ mod tests {
         );
         let resolved = resolver.resolve("ghe.example.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "ghe");
-        assert_eq!(resolved.source, TokenSource::Environment("GITHUB_ENTERPRISE_TOKEN".into()));
+        assert_eq!(
+            resolved.source,
+            TokenSource::Environment("GITHUB_ENTERPRISE_TOKEN".into())
+        );
     }
 
     #[test]
     fn hosts_file_per_user_token_beats_host_token_and_keyring() {
         let text = "github.com:\n    users:\n        alice:\n            oauth_token: gho_alice\n    oauth_token: gho_host\n    user: alice\n";
-        let resolver = Resolver::new(env_from(&[("GH_CONFIG_DIR", "C:\\cfg")]), file_with(text), |_, _| {
-            panic!("keyring must not be consulted")
-        });
+        let resolver = Resolver::new(
+            env_from(&[("GH_CONFIG_DIR", "C:\\cfg")]),
+            file_with(text),
+            |_, _| panic!("keyring must not be consulted"),
+        );
         let resolved = resolver.resolve("github.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "gho_alice");
         assert_eq!(resolved.user.as_deref(), Some("alice"));
@@ -390,7 +446,11 @@ mod tests {
     #[test]
     fn hosts_file_host_level_token_is_used_when_no_per_user_token() {
         let text = "github.com:\n    oauth_token: gho_host\n    user: alice\n";
-        let resolver = Resolver::new(env_from(&[("GH_CONFIG_DIR", "C:\\cfg")]), file_with(text), no_keyring);
+        let resolver = Resolver::new(
+            env_from(&[("GH_CONFIG_DIR", "C:\\cfg")]),
+            file_with(text),
+            no_keyring,
+        );
         let resolved = resolver.resolve("github.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "gho_host");
         assert_eq!(resolved.user.as_deref(), Some("alice"));
@@ -405,12 +465,19 @@ mod tests {
             file_with("github.com:\n    user: octocat\n"),
             move |_service, account| {
                 seen.lock().expect("lock").push(account.to_owned());
-                if account.is_empty() { Ok("plain-token".to_owned()) } else { Err(CredentialError::NotFound) }
+                if account.is_empty() {
+                    Ok("plain-token".to_owned())
+                } else {
+                    Err(CredentialError::NotFound)
+                }
             },
         );
         let resolved = resolver.resolve("github.com").expect("resolve");
         assert_eq!(resolved.token.expose(), "plain-token");
-        assert_eq!(*calls.lock().expect("lock"), vec!["octocat".to_owned(), String::new()]);
+        assert_eq!(
+            *calls.lock().expect("lock"),
+            vec!["octocat".to_owned(), String::new()]
+        );
     }
 
     #[test]
@@ -440,7 +507,10 @@ mod tests {
             |_: &Path| Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied")),
             no_keyring,
         );
-        assert!(matches!(resolver.resolve("github.com"), Err(AuthError::Config { .. })));
+        assert!(matches!(
+            resolver.resolve("github.com"),
+            Err(AuthError::Config { .. })
+        ));
     }
 
     #[test]
@@ -458,17 +528,32 @@ mod tests {
             no_keyring,
         );
         let _ = both.resolve("github.com");
-        let appdata_only = Resolver::new(env_from(&[("APPDATA", "C:\\app")]), record(Arc::clone(&seen)), no_keyring);
+        let appdata_only = Resolver::new(
+            env_from(&[("APPDATA", "C:\\app")]),
+            record(Arc::clone(&seen)),
+            no_keyring,
+        );
         let _ = appdata_only.resolve("github.com");
         let paths = seen.lock().expect("lock").clone();
         assert_eq!(paths[0], PathBuf::from("C:\\cfg").join("hosts.yml"));
-        assert_eq!(paths[1], PathBuf::from("C:\\app").join("GitHub CLI").join("hosts.yml"));
+        assert_eq!(
+            paths[1],
+            PathBuf::from("C:\\app")
+                .join("GitHub CLI")
+                .join("hosts.yml")
+        );
     }
 
     #[test]
     fn keyring_values_decode_base64_or_pass_through() {
-        assert_eq!(decode_keyring_value(&encoded("gho_abc")).as_deref(), Ok("gho_abc"));
-        assert_eq!(decode_keyring_value("gho_plain").as_deref(), Ok("gho_plain"));
+        assert_eq!(
+            decode_keyring_value(&encoded("gho_abc")).as_deref(),
+            Ok("gho_abc")
+        );
+        assert_eq!(
+            decode_keyring_value("gho_plain").as_deref(),
+            Ok("gho_plain")
+        );
     }
 
     #[test]
@@ -484,12 +569,19 @@ mod tests {
             file_with("github.com:\n    user: octocat\n"),
             |_, _| Ok(encoded("")),
         );
-        assert!(matches!(resolver.resolve("github.com"), Err(AuthError::Empty { .. })));
+        assert!(matches!(
+            resolver.resolve("github.com"),
+            Err(AuthError::Empty { .. })
+        ));
     }
 
     #[test]
     fn token_and_resolved_debug_are_redacted() {
-        let resolved = Resolved { token: Token::new("gho_secret"), user: None, source: TokenSource::HostsFile };
+        let resolved = Resolved {
+            token: Token::new("gho_secret"),
+            user: None,
+            source: TokenSource::HostsFile,
+        };
         assert!(!format!("{resolved:?}").contains("gho_secret"));
         assert!(!format!("{:?}", Token::new("gho_secret")).contains("gho_secret"));
     }

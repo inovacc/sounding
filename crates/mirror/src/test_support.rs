@@ -24,21 +24,37 @@ pub(crate) struct FakeClock {
 
 impl FakeClock {
     pub(crate) fn new(unix_origin: u64) -> Self {
-        Self { unix_origin, state: Mutex::new(FakeState { now: Duration::ZERO, sleeps: Vec::new() }) }
+        Self {
+            unix_origin,
+            state: Mutex::new(FakeState {
+                now: Duration::ZERO,
+                sleeps: Vec::new(),
+            }),
+        }
     }
 
     pub(crate) fn sleeps(&self) -> Vec<Duration> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).sleeps.clone()
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sleeps
+            .clone()
     }
 
     pub(crate) fn advance(&self, by: Duration) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).now += by;
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .now += by;
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).now
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .now
     }
 
     fn unix_now(&self) -> u64 {
@@ -64,7 +80,10 @@ impl TempDir {
     pub(crate) fn new(label: &str) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("sounding-mirror-{label}-{}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "sounding-mirror-{label}-{}-{n}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
     }
@@ -83,7 +102,9 @@ impl Drop for TempDir {
 
 /// The key a scripted response is registered under: `<dir> <program> <args...>`.
 pub(crate) fn command_key(dir: Option<&Path>, program: &str, args: &[&str]) -> String {
-    let dir = dir.map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = dir
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
     format!("{dir} {program} {}", args.join(" "))
 }
 
@@ -103,13 +124,24 @@ pub(crate) struct ScriptedRunner {
 
 impl ScriptedRunner {
     pub(crate) fn respond(&mut self, key: String, output: &str) -> &mut Self {
-        self.responses.insert(key, Scripted { output: output.to_owned(), error: None });
+        self.responses.insert(
+            key,
+            Scripted {
+                output: output.to_owned(),
+                error: None,
+            },
+        );
         self
     }
 
     pub(crate) fn fail(&mut self, key: String, output: &str, message: &str) -> &mut Self {
-        self.responses
-            .insert(key, Scripted { output: output.to_owned(), error: Some(message.to_owned()) });
+        self.responses.insert(
+            key,
+            Scripted {
+                output: output.to_owned(),
+                error: Some(message.to_owned()),
+            },
+        );
         self
     }
 
@@ -138,13 +170,26 @@ impl Runner for ScriptedRunner {
             *entry += 1;
             *entry
         };
-        if self.succeed_after.get(&key).is_some_and(|after| count >= *after) {
+        if self
+            .succeed_after
+            .get(&key)
+            .is_some_and(|after| count >= *after)
+        {
             return Ok(String::new());
         }
         match self.responses.get(&key) {
-            Some(Scripted { output, error: Some(message) }) => Err(RunError::new(message.clone(), output.clone())),
-            Some(Scripted { output, error: None }) => Ok(output.clone()),
-            None => Err(RunError::new(format!("unexpected command: {key}"), String::new())),
+            Some(Scripted {
+                output,
+                error: Some(message),
+            }) => Err(RunError::new(message.clone(), output.clone())),
+            Some(Scripted {
+                output,
+                error: None,
+            }) => Ok(output.clone()),
+            None => Err(RunError::new(
+                format!("unexpected command: {key}"),
+                String::new(),
+            )),
         }
     }
 }

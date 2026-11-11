@@ -90,7 +90,11 @@ pub struct SyncResult {
     #[serde(rename = "localSHA", skip_serializing_if = "String::is_empty", default)]
     pub local_sha: String,
     /// The upstream tip after the sync, when it could be read.
-    #[serde(rename = "remoteSHA", skip_serializing_if = "String::is_empty", default)]
+    #[serde(
+        rename = "remoteSHA",
+        skip_serializing_if = "String::is_empty",
+        default
+    )]
     pub remote_sha: String,
 }
 
@@ -173,7 +177,10 @@ mod tests {
         assert!(!json.contains("defaultBranch"));
         assert!(!json.contains("truncated"));
 
-        let truncated = Metadata { truncated: true, ..metadata };
+        let truncated = Metadata {
+            truncated: true,
+            ..metadata
+        };
         let json = serde_json::to_string(&truncated).expect("serialize");
         assert!(json.contains("\"truncated\":true"));
     }

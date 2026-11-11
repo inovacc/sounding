@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use mirror::{
-    GithubSource, MirrorOptions, Mode, OsRunner, Outcome, Pacer, PacerOptions, ProgressEvent, ProgressKind,
-    RateLimited, ReqwestGetter, Resolver, RetryPolicy, Service, SyncResult,
+    GithubSource, MirrorOptions, Mode, OsRunner, Outcome, Pacer, PacerOptions, ProgressEvent,
+    ProgressKind, RateLimited, ReqwestGetter, Resolver, RetryPolicy, Service, SyncResult,
 };
 
 const HOST: &str = "github.com";
@@ -36,12 +36,20 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
             "--dest" => dest = Some(PathBuf::from(args.next().with_context(|| USAGE)?)),
             "--dry-run" => mode = Mode::DryRun,
             "--limit" => {
-                let value: usize = args.next().with_context(|| USAGE)?.parse().context("--limit takes a number")?;
+                let value: usize = args
+                    .next()
+                    .with_context(|| USAGE)?
+                    .parse()
+                    .context("--limit takes a number")?;
                 // 0 means no cap, as in the Go tool.
                 limit = (value > 0).then_some(value);
             }
             "--delay-ms" => {
-                let value: u64 = args.next().with_context(|| USAGE)?.parse().context("--delay-ms takes a number")?;
+                let value: u64 = args
+                    .next()
+                    .with_context(|| USAGE)?
+                    .parse()
+                    .context("--delay-ms takes a number")?;
                 delay = Duration::from_millis(value);
             }
             flag if flag.starts_with("--") => bail!("unknown flag {flag}\n{USAGE}"),
@@ -61,7 +69,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
 fn main() -> anyhow::Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
 
-    let resolved = Resolver::system().resolve(HOST).context("resolve a GitHub token")?;
+    let resolved = Resolver::system()
+        .resolve(HOST)
+        .context("resolve a GitHub token")?;
     match &resolved.user {
         Some(user) => println!("authenticated as {user} (token from {:?})", resolved.source),
         None => println!("authenticated (token from {:?})", resolved.source),
@@ -71,12 +81,19 @@ fn main() -> anyhow::Result<()> {
         .with_notify(|reason, wait| eprintln!("waiting {}s: {reason}", wait.as_secs()));
     let source = GithubSource::new(client);
     match source.rate_limit() {
-        Ok(core) => println!("rate limit: {}/{} remaining, resets at unix {}", core.remaining, core.limit, core.reset),
+        Ok(core) => println!(
+            "rate limit: {}/{} remaining, resets at unix {}",
+            core.remaining, core.limit, core.reset
+        ),
         Err(error) => eprintln!("could not read the rate limit: {error}"),
     }
 
     let runner = OsRunner::new(Some(resolved.token));
-    let pacer = Pacer::new(PacerOptions { interval: args.delay, jitter: 0.3, ..PacerOptions::default() });
+    let pacer = Pacer::new(PacerOptions {
+        interval: args.delay,
+        jitter: 0.3,
+        ..PacerOptions::default()
+    });
     let retry = RetryPolicy::exponential(3, Duration::from_secs(2), Duration::from_secs(60));
     let service = Service::new(&runner).with_source(&source).with_retry(retry);
 
@@ -90,7 +107,10 @@ fn main() -> anyhow::Result<()> {
         pacer: Some(&pacer),
         limit: args.limit,
         on_result: Some(Box::new(|result: &SyncResult| {
-            println!("{:<22}  {}  {}", result.outcome, result.repository.name_with_owner, result.message);
+            println!(
+                "{:<22}  {}  {}",
+                result.outcome, result.repository.name_with_owner, result.message
+            );
             *counts.entry(result.outcome).or_insert(0) += 1;
             Ok(())
         })),

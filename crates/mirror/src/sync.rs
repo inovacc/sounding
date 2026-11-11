@@ -70,7 +70,11 @@ impl<'a> Service<'a> {
     /// A service that can [`sync`](Self::sync) but not discover.
     #[must_use]
     pub fn new(runner: &'a dyn Runner) -> Self {
-        Self { runner, source: None, retry: RetryPolicy::none() }
+        Self {
+            runner,
+            source: None,
+            retry: RetryPolicy::none(),
+        }
     }
 
     /// Adds discovery.
@@ -107,7 +111,10 @@ impl<'a> Service<'a> {
                     result.message = "dry-run: would clone repository".to_owned();
                     return result;
                 }
-                if let Err(error) = self.run_git(None, &["clone", repository.clone_url.as_str(), path_text.as_str()]) {
+                if let Err(error) = self.run_git(
+                    None,
+                    &["clone", repository.clone_url.as_str(), path_text.as_str()],
+                ) {
                     result.message = format!("clone repository: {error}");
                     return result;
                 }
@@ -122,13 +129,17 @@ impl<'a> Service<'a> {
             Ok(true) => {}
         }
 
-        let status = match self.runner.run(Some(&path), "git", &["status", "--branch", "--porcelain"]) {
-            Ok(status) => status,
-            Err(error) => {
-                result.message = format!("inspect Git status: {error}");
-                return result;
-            }
-        };
+        let status =
+            match self
+                .runner
+                .run(Some(&path), "git", &["status", "--branch", "--porcelain"])
+            {
+                Ok(status) => status,
+                Err(error) => {
+                    result.message = format!("inspect Git status: {error}");
+                    return result;
+                }
+            };
         (result.local_sha, result.remote_sha) = self.repository_shas(&path);
         if let Some(message) = conflict_message(&status) {
             result.outcome = Outcome::Conflict;
@@ -144,7 +155,10 @@ impl<'a> Service<'a> {
             result.message = format!("fetch origin: {error}");
             return result;
         }
-        let merged = match self.runner.run(Some(&path), "git", &["merge", "--ff-only", "@{u}"]) {
+        let merged = match self
+            .runner
+            .run(Some(&path), "git", &["merge", "--ff-only", "@{u}"])
+        {
             Ok(output) => output,
             Err(error) => {
                 result.message = format!("fast-forward working copy: {error}");
@@ -153,7 +167,11 @@ impl<'a> Service<'a> {
         };
         (result.local_sha, result.remote_sha) = self.repository_shas(&path);
         // Deviation: Go always reported `updated`; a fast-forward that moved nothing is `unchanged` here.
-        result.outcome = if merged.contains("Already up to date") { Outcome::Unchanged } else { Outcome::Updated };
+        result.outcome = if merged.contains("Already up to date") {
+            Outcome::Unchanged
+        } else {
+            Outcome::Updated
+        };
         result
     }
 
@@ -195,7 +213,10 @@ impl<'a> Service<'a> {
         let source = self.source.ok_or(Error::SourceNotConfigured)?;
         source
             .list_repositories(organization)
-            .map_err(|source| Error::Discovery { organization: organization.to_owned(), source })
+            .map_err(|source| Error::Discovery {
+                organization: organization.to_owned(),
+                source,
+            })
     }
 
     /// Discovers and syncs every repository of `organization` into `root/<organization>/<name>`,
@@ -211,12 +232,25 @@ impl<'a> Service<'a> {
         mode: Mode,
         options: MirrorOptions<'_>,
     ) -> Result<Metadata, Error> {
-        let MirrorOptions { mut report, pacer, skip, limit, mut on_result, cancel } = options;
+        let MirrorOptions {
+            mut report,
+            pacer,
+            skip,
+            limit,
+            mut on_result,
+            cancel,
+        } = options;
         if !is_safe_component(organization) {
-            return Err(Error::UnsafeName { kind: "organization", name: organization.to_owned() });
+            return Err(Error::UnsafeName {
+                kind: "organization",
+                name: organization.to_owned(),
+            });
         }
 
-        emit(&mut report, ProgressEvent::new(ProgressKind::DiscoveryStarted, organization));
+        emit(
+            &mut report,
+            ProgressEvent::new(ProgressKind::DiscoveryStarted, organization),
+        );
         let repositories = self.discover(organization)?;
         let total = repositories.len();
         let mut discovered = ProgressEvent::new(ProgressKind::DiscoveryCompleted, organization);
@@ -238,11 +272,17 @@ impl<'a> Service<'a> {
             }
 
             if let Some(reason) = skip.get(&repository.name_with_owner) {
-                let path = organization_root.join(&repository.name).to_string_lossy().into_owned();
+                let path = organization_root
+                    .join(&repository.name)
+                    .to_string_lossy()
+                    .into_owned();
                 let mut result = SyncResult::new(repository.clone(), path, Outcome::Skipped);
                 result.message.clone_from(reason);
                 notify(&mut on_result, &result)?;
-                emit(&mut report, completed_event(organization, &result, index + 1, total));
+                emit(
+                    &mut report,
+                    completed_event(organization, &result, index + 1, total),
+                );
                 metadata.repositories.push(result);
                 continue;
             }
@@ -263,7 +303,10 @@ impl<'a> Service<'a> {
             let result = self.sync(repository, &organization_root, mode);
             processed += 1;
             notify(&mut on_result, &result)?;
-            emit(&mut report, completed_event(organization, &result, index + 1, total));
+            emit(
+                &mut report,
+                completed_event(organization, &result, index + 1, total),
+            );
             metadata.repositories.push(result);
         }
 
@@ -281,7 +324,12 @@ impl<'a> Service<'a> {
     }
 }
 
-fn completed_event(organization: &str, result: &SyncResult, completed: usize, total: usize) -> ProgressEvent {
+fn completed_event(
+    organization: &str,
+    result: &SyncResult,
+    completed: usize,
+    total: usize,
+) -> ProgressEvent {
     let mut event = ProgressEvent::new(ProgressKind::RepositoryCompleted, organization);
     event.repository = Some(result.repository.clone());
     event.result = Some(result.clone());
@@ -373,9 +421,14 @@ mod tests {
             let path = root.join("acme").join(name);
             let url = format!("https://github.com/acme/{name}.git");
             let path_text = text(&path);
-            runner.respond(command_key(None, "git", &["clone", url.as_str(), path_text.as_str()]), "");
+            runner.respond(
+                command_key(None, "git", &["clone", url.as_str(), path_text.as_str()]),
+                "",
+            );
             let (head, upstream) = rev_parse_keys(&path);
-            runner.respond(head, "local\n").respond(upstream, "remote\n");
+            runner
+                .respond(head, "local\n")
+                .respond(upstream, "remote\n");
         }
         runner
     }
@@ -388,7 +441,11 @@ mod tests {
 
     impl ScriptedSource {
         fn new(repositories: Vec<Repository>) -> Self {
-            Self { repositories, organization: RefCell::new(String::new()), error: None }
+            Self {
+                repositories,
+                organization: RefCell::new(String::new()),
+                error: None,
+            }
         }
 
         fn three() -> Self {
@@ -413,14 +470,21 @@ mod tests {
 
     impl CountingWaiter {
         fn new(fail: bool) -> Self {
-            Self { waits: Cell::new(0), fail }
+            Self {
+                waits: Cell::new(0),
+                fail,
+            }
         }
     }
 
     impl Waiter for CountingWaiter {
         fn wait(&self) -> Result<(), BoxError> {
             self.waits.set(self.waits.get() + 1);
-            if self.fail { Err("cancelled".into()) } else { Ok(()) }
+            if self.fail {
+                Err("cancelled".into())
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -439,7 +503,8 @@ mod tests {
         assert_eq!(metadata.repositories.len(), 1);
         assert_eq!(metadata.repositories[0].outcome, Outcome::Cloned);
         assert_eq!(*source.organization.borrow(), "acme");
-        let written = fs::read_to_string(root.path().join("acme").join("metadata.json")).expect("metadata file");
+        let written = fs::read_to_string(root.path().join("acme").join("metadata.json"))
+            .expect("metadata file");
         assert!(written.contains("\"outcome\": \"cloned\""));
     }
 
@@ -450,14 +515,22 @@ mod tests {
         let mut runner = ScriptedRunner::default();
         let url = "https://github.com/acme/api.git";
         let path_text = text(&path);
-        runner.respond(command_key(None, "git", &["clone", url, path_text.as_str()]), "");
+        runner.respond(
+            command_key(None, "git", &["clone", url, path_text.as_str()]),
+            "",
+        );
         let (head, upstream) = rev_parse_keys(&path);
-        runner.respond(head, "local-sha\n").respond(upstream, "remote-sha\n");
+        runner
+            .respond(head, "local-sha\n")
+            .respond(upstream, "remote-sha\n");
 
         let result = Service::new(&runner).sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Cloned);
         assert_eq!(result.path, path_text);
-        assert_eq!((result.local_sha.as_str(), result.remote_sha.as_str()), ("local-sha", "remote-sha"));
+        assert_eq!(
+            (result.local_sha.as_str(), result.remote_sha.as_str()),
+            ("local-sha", "remote-sha")
+        );
     }
 
     #[test]
@@ -467,18 +540,33 @@ mod tests {
         fs::create_dir(&path).expect("mkdir");
         let mut runner = ScriptedRunner::default();
         runner
-            .respond(command_key(Some(&path), "git", &STATUS_KEY_ARGS), "## main...origin/main [behind 1]\n")
+            .respond(
+                command_key(Some(&path), "git", &STATUS_KEY_ARGS),
+                "## main...origin/main [behind 1]\n",
+            )
             .respond(command_key(Some(&path), "git", &["fetch", "origin"]), "")
-            .respond(command_key(Some(&path), "git", &["merge", "--ff-only", "@{u}"]), "");
+            .respond(
+                command_key(Some(&path), "git", &["merge", "--ff-only", "@{u}"]),
+                "",
+            );
         let (head, upstream) = rev_parse_keys(&path);
-        runner.respond(head, "local-sha\n").respond(upstream, "remote-sha\n");
+        runner
+            .respond(head, "local-sha\n")
+            .respond(upstream, "remote-sha\n");
 
         let result = Service::new(&runner).sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Updated, "{result:?}");
-        assert_eq!((result.local_sha.as_str(), result.remote_sha.as_str()), ("local-sha", "remote-sha"));
+        assert_eq!(
+            (result.local_sha.as_str(), result.remote_sha.as_str()),
+            ("local-sha", "remote-sha")
+        );
         let calls = runner.calls();
         assert!(calls.iter().any(|call| call.ends_with("fetch origin")));
-        assert!(calls.iter().any(|call| call.ends_with("merge --ff-only @{u}")));
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.ends_with("merge --ff-only @{u}"))
+        );
     }
 
     #[test]
@@ -488,11 +576,19 @@ mod tests {
         fs::create_dir(&path).expect("mkdir");
         let mut runner = ScriptedRunner::default();
         runner
-            .respond(command_key(Some(&path), "git", &STATUS_KEY_ARGS), "## main...origin/main\n")
+            .respond(
+                command_key(Some(&path), "git", &STATUS_KEY_ARGS),
+                "## main...origin/main\n",
+            )
             .respond(command_key(Some(&path), "git", &["fetch", "origin"]), "")
-            .respond(command_key(Some(&path), "git", &["merge", "--ff-only", "@{u}"]), "Already up to date.\n");
+            .respond(
+                command_key(Some(&path), "git", &["merge", "--ff-only", "@{u}"]),
+                "Already up to date.\n",
+            );
         let (head, upstream) = rev_parse_keys(&path);
-        runner.respond(head, "same-sha\n").respond(upstream, "same-sha\n");
+        runner
+            .respond(head, "same-sha\n")
+            .respond(upstream, "same-sha\n");
 
         let result = Service::new(&runner).sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Unchanged, "{result:?}");
@@ -504,19 +600,31 @@ mod tests {
         let path = root.path().join("api");
         fs::create_dir(&path).expect("mkdir");
         let mut runner = ScriptedRunner::default();
-        runner.respond(command_key(Some(&path), "git", &STATUS_KEY_ARGS), "## main...origin/main\n M README.md\n");
+        runner.respond(
+            command_key(Some(&path), "git", &STATUS_KEY_ARGS),
+            "## main...origin/main\n M README.md\n",
+        );
         let (head, upstream) = rev_parse_keys(&path);
-        runner.respond(head, "local-sha\n").respond(upstream, "remote-sha\n");
+        runner
+            .respond(head, "local-sha\n")
+            .respond(upstream, "remote-sha\n");
 
         let result = Service::new(&runner).sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Conflict);
         assert!(result.message.contains("uncommitted"));
-        assert_eq!(runner.calls().len(), 3, "a conflicted repository must not fetch or merge");
+        assert_eq!(
+            runner.calls().len(),
+            3,
+            "a conflicted repository must not fetch or merge"
+        );
     }
 
     #[test]
     fn conflict_classification_covers_detached_diverged_ahead_and_dirty() {
-        assert_eq!(conflict_message("## HEAD (no branch)\n"), Some("working copy is detached from a branch"));
+        assert_eq!(
+            conflict_message("## HEAD (no branch)\n"),
+            Some("working copy is detached from a branch")
+        );
         assert_eq!(
             conflict_message("## main...origin/main [diverged]\n"),
             Some("working copy has diverged from its upstream")
@@ -566,14 +674,22 @@ mod tests {
         let path = root.path().join("api");
         fs::create_dir(&path).expect("mkdir");
         let mut runner = ScriptedRunner::default();
-        runner.respond(command_key(Some(&path), "git", &STATUS_KEY_ARGS), "## main...origin/main [behind 1]\n");
+        runner.respond(
+            command_key(Some(&path), "git", &STATUS_KEY_ARGS),
+            "## main...origin/main [behind 1]\n",
+        );
         let (head, upstream) = rev_parse_keys(&path);
         runner.respond(head, "l\n").respond(upstream, "r\n");
 
         let result = Service::new(&runner).sync(&repo("api"), root.path(), Mode::DryRun);
         assert_eq!(result.outcome, Outcome::Updated);
         assert_eq!(result.message, "dry-run: would fetch and fast-forward");
-        assert!(runner.calls().iter().all(|call| !call.contains("fetch") && !call.contains("merge")));
+        assert!(
+            runner
+                .calls()
+                .iter()
+                .all(|call| !call.contains("fetch") && !call.contains("merge"))
+        );
     }
 
     #[test]
@@ -596,7 +712,15 @@ mod tests {
         let mut runner = ScriptedRunner::default();
         let path_text = text(&path);
         runner.fail(
-            command_key(None, "git", &["clone", "https://github.com/acme/api.git", path_text.as_str()]),
+            command_key(
+                None,
+                "git",
+                &[
+                    "clone",
+                    "https://github.com/acme/api.git",
+                    path_text.as_str(),
+                ],
+            ),
             "remote: Repository not found.",
             "exit status 128",
         );
@@ -635,7 +759,9 @@ mod tests {
         let source = ScriptedSource::new(vec![repo("api"), repo("web")]);
         let events = RefCell::new(Vec::new());
         let options = MirrorOptions {
-            report: Some(Box::new(|event: &ProgressEvent| events.borrow_mut().push(event.clone()))),
+            report: Some(Box::new(|event: &ProgressEvent| {
+                events.borrow_mut().push(event.clone())
+            })),
             ..MirrorOptions::default()
         };
         Service::new(&runner)
@@ -668,7 +794,9 @@ mod tests {
         let source = ScriptedSource::new(vec![repo("api")]);
         let events = RefCell::new(Vec::new());
         let options = MirrorOptions {
-            report: Some(Box::new(|event: &ProgressEvent| events.borrow_mut().push(event.clone()))),
+            report: Some(Box::new(|event: &ProgressEvent| {
+                events.borrow_mut().push(event.clone())
+            })),
             ..MirrorOptions::default()
         };
         Service::new(&runner)
@@ -678,20 +806,32 @@ mod tests {
         let events = events.into_inner();
         let last = events.last().expect("events");
         assert_eq!(last.kind, ProgressKind::MetadataWritten);
-        assert!(last.path.as_deref().is_some_and(|p| p.ends_with("metadata.json")));
+        assert!(
+            last.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with("metadata.json"))
+        );
     }
 
     #[test]
     fn discover_uses_the_source_and_requires_one() {
         let runner = ScriptedRunner::default();
-        let source = ScriptedSource::new(vec![Repository { private: true, ..repo("api") }]);
-        let found = Service::new(&runner).with_source(&source).discover("acme").expect("discover");
+        let source = ScriptedSource::new(vec![Repository {
+            private: true,
+            ..repo("api")
+        }]);
+        let found = Service::new(&runner)
+            .with_source(&source)
+            .discover("acme")
+            .expect("discover");
         assert_eq!(found.len(), 1);
         assert!(found[0].private);
         assert_eq!(*source.organization.borrow(), "acme");
         assert!(runner.calls().is_empty(), "discovery must not run commands");
 
-        let error = Service::new(&runner).discover("acme").expect_err("no source");
+        let error = Service::new(&runner)
+            .discover("acme")
+            .expect_err("no source");
         assert!(matches!(error, Error::SourceNotConfigured));
     }
 
@@ -702,7 +842,10 @@ mod tests {
         source.error = Some("boom");
         let error = Service::new(&runner).discover("acme").err();
         assert!(error.is_some());
-        let error = Service::new(&runner).with_source(&source).discover("acme").expect_err("must fail");
+        let error = Service::new(&runner)
+            .with_source(&source)
+            .discover("acme")
+            .expect_err("must fail");
         assert!(matches!(error, Error::Discovery { .. }));
         assert_eq!(error.source().expect("cause").to_string(), "boom");
     }
@@ -719,7 +862,10 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { pacer: Some(&waiter), ..MirrorOptions::default() },
+                MirrorOptions {
+                    pacer: Some(&waiter),
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories.len(), 3);
@@ -733,7 +879,15 @@ mod tests {
         let failed = root.path().join("acme").join("one");
         let failed_text = text(&failed);
         runner.fail(
-            command_key(None, "git", &["clone", "https://github.com/acme/one.git", failed_text.as_str()]),
+            command_key(
+                None,
+                "git",
+                &[
+                    "clone",
+                    "https://github.com/acme/one.git",
+                    failed_text.as_str(),
+                ],
+            ),
             "remote: Repository not found.",
             "exit status 128",
         );
@@ -745,7 +899,10 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { pacer: Some(&waiter), ..MirrorOptions::default() },
+                MirrorOptions {
+                    pacer: Some(&waiter),
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories[0].outcome, Outcome::Error);
@@ -765,7 +922,11 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { pacer: Some(&waiter), skip, ..MirrorOptions::default() },
+                MirrorOptions {
+                    pacer: Some(&waiter),
+                    skip,
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories[0].outcome, Outcome::Skipped);
@@ -785,12 +946,16 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { limit: Some(2), ..MirrorOptions::default() },
+                MirrorOptions {
+                    limit: Some(2),
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories.len(), 2);
         assert!(metadata.truncated);
-        let written = fs::read_to_string(root.path().join("acme").join("metadata.json")).expect("metadata");
+        let written =
+            fs::read_to_string(root.path().join("acme").join("metadata.json")).expect("metadata");
         assert!(written.contains("\"truncated\": true"));
     }
 
@@ -806,7 +971,11 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { limit: Some(1), skip, ..MirrorOptions::default() },
+                MirrorOptions {
+                    limit: Some(1),
+                    skip,
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories.len(), 2);
@@ -825,7 +994,10 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { limit: Some(3), ..MirrorOptions::default() },
+                MirrorOptions {
+                    limit: Some(3),
+                    ..MirrorOptions::default()
+                },
             )
             .expect("mirror");
         assert_eq!(metadata.repositories.len(), 3);
@@ -842,7 +1014,9 @@ mod tests {
         let options = MirrorOptions {
             skip,
             on_result: Some(Box::new(|result: &SyncResult| {
-                recorded.borrow_mut().push(format!("{} {}", result.outcome, result.repository.name));
+                recorded
+                    .borrow_mut()
+                    .push(format!("{} {}", result.outcome, result.repository.name));
                 Ok(())
             })),
             ..MirrorOptions::default()
@@ -851,7 +1025,10 @@ mod tests {
             .with_source(&source)
             .mirror_with_options("acme", root.path(), Mode::Apply, options)
             .expect("mirror");
-        assert_eq!(recorded.into_inner(), vec!["skipped one", "cloned two", "cloned three"]);
+        assert_eq!(
+            recorded.into_inner(),
+            vec!["skipped one", "cloned two", "cloned three"]
+        );
     }
 
     #[test]
@@ -884,7 +1061,10 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { pacer: Some(&waiter), ..MirrorOptions::default() },
+                MirrorOptions {
+                    pacer: Some(&waiter),
+                    ..MirrorOptions::default()
+                },
             )
             .expect_err("must stop");
         assert!(matches!(error, Error::Pacer(_)));
@@ -903,7 +1083,10 @@ mod tests {
                 "acme",
                 root.path(),
                 Mode::Apply,
-                MirrorOptions { cancel: Some(&cancel), ..MirrorOptions::default() },
+                MirrorOptions {
+                    cancel: Some(&cancel),
+                    ..MirrorOptions::default()
+                },
             )
             .expect_err("must stop");
         assert!(matches!(error, Error::Cancelled));
@@ -925,7 +1108,15 @@ mod tests {
 
     fn api_clone(root: &Path) -> (std::path::PathBuf, String) {
         let path = root.join("api");
-        let key = command_key(None, "git", &["clone", "https://github.com/acme/api.git", text(&path).as_str()]);
+        let key = command_key(
+            None,
+            "git",
+            &[
+                "clone",
+                "https://github.com/acme/api.git",
+                text(&path).as_str(),
+            ],
+        );
         (path, key)
     }
 
@@ -934,12 +1125,17 @@ mod tests {
         let root = TempDir::new("retry-ok");
         let (path, key) = api_clone(root.path());
         let mut runner = ScriptedRunner::default();
-        runner.fail(key.clone(), TRANSIENT_OUTPUT, "exit status 128").succeed_after(key.clone(), 2);
+        runner
+            .fail(key.clone(), TRANSIENT_OUTPUT, "exit status 128")
+            .succeed_after(key.clone(), 2);
         let (head, upstream) = rev_parse_keys(&path);
         runner.respond(head, "l\n").respond(upstream, "r\n");
         let (policy, sleeps) = recording_policy(3);
 
-        let result = Service::new(&runner).with_retry(policy).sync(&repo("api"), root.path(), Mode::Apply);
+        let result =
+            Service::new(&runner)
+                .with_retry(policy)
+                .sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Cloned, "{result:?}");
         assert_eq!(runner.count(&key), 2);
         assert_eq!(*sleeps.lock().expect("lock"), vec![Duration::from_secs(1)]);
@@ -950,10 +1146,17 @@ mod tests {
         let root = TempDir::new("retry-permanent");
         let (_, key) = api_clone(root.path());
         let mut runner = ScriptedRunner::default();
-        runner.fail(key.clone(), "remote: Repository not found.", "exit status 128");
+        runner.fail(
+            key.clone(),
+            "remote: Repository not found.",
+            "exit status 128",
+        );
         let (policy, sleeps) = recording_policy(3);
 
-        let result = Service::new(&runner).with_retry(policy).sync(&repo("api"), root.path(), Mode::Apply);
+        let result =
+            Service::new(&runner)
+                .with_retry(policy)
+                .sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Error);
         assert_eq!(runner.count(&key), 1);
         assert!(sleeps.lock().expect("lock").is_empty());
@@ -967,11 +1170,17 @@ mod tests {
         runner.fail(key.clone(), TRANSIENT_OUTPUT, "exit status 128");
         let (policy, sleeps) = recording_policy(3);
 
-        let result = Service::new(&runner).with_retry(policy).sync(&repo("api"), root.path(), Mode::Apply);
+        let result =
+            Service::new(&runner)
+                .with_retry(policy)
+                .sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Error);
         assert_eq!(result.message, "clone repository: exit status 128");
         assert_eq!(runner.count(&key), 3);
-        assert_eq!(*sleeps.lock().expect("lock"), vec![Duration::from_secs(1), Duration::from_secs(2)]);
+        assert_eq!(
+            *sleeps.lock().expect("lock"),
+            vec![Duration::from_secs(1), Duration::from_secs(2)]
+        );
     }
 
     #[test]
@@ -984,7 +1193,10 @@ mod tests {
         runner.fail(status_key.clone(), TRANSIENT_OUTPUT, "exit status 128");
         let (policy, _) = recording_policy(3);
 
-        let result = Service::new(&runner).with_retry(policy).sync(&repo("api"), root.path(), Mode::Apply);
+        let result =
+            Service::new(&runner)
+                .with_retry(policy)
+                .sync(&repo("api"), root.path(), Mode::Apply);
         assert_eq!(result.outcome, Outcome::Error);
         assert!(result.message.starts_with("inspect Git status: "));
         assert_eq!(runner.count(&status_key), 1);

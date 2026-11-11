@@ -90,20 +90,27 @@ impl HttpResponse {
     /// A response with no headers.
     #[must_use]
     pub fn new(status: u16, body: impl Into<String>) -> Self {
-        Self { status, headers: BTreeMap::new(), body: body.into() }
+        Self {
+            status,
+            headers: BTreeMap::new(),
+            body: body.into(),
+        }
     }
 
     /// Adds a header (name matched case-insensitively).
     #[must_use]
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.insert(name.to_ascii_lowercase(), value.to_owned());
+        self.headers
+            .insert(name.to_ascii_lowercase(), value.to_owned());
         self
     }
 
     /// A header's value, if present.
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     fn header_u64(&self, name: &str) -> Option<u64> {
@@ -150,7 +157,11 @@ impl ReqwestGetter {
         } else {
             format!("https://{host}/api/v3/")
         };
-        Ok(Self { client, base_url, token })
+        Ok(Self {
+            client,
+            base_url,
+            token,
+        })
     }
 }
 
@@ -257,19 +268,33 @@ impl<G: HttpGet> RateLimited<G> {
             403 if is_rate_limited(response) => {
                 Some(self.throttle_delay(response, attempt, "GitHub rate limit reached"))
             }
-            status if status >= 500 => Some((backoff(attempt), format!("GitHub returned {status}, retrying"))),
+            status if status >= 500 => Some((
+                backoff(attempt),
+                format!("GitHub returned {status}, retrying"),
+            )),
             _ => None,
         }
     }
 
-    fn throttle_delay(&self, response: &HttpResponse, attempt: u32, reason: &str) -> (Duration, String) {
+    fn throttle_delay(
+        &self,
+        response: &HttpResponse,
+        attempt: u32,
+        reason: &str,
+    ) -> (Duration, String) {
         if let Some(seconds) = response.header_u64("retry-after").filter(|s| *s > 0) {
-            return (Duration::from_secs(seconds), format!("{reason}, honouring retry-after"));
+            return (
+                Duration::from_secs(seconds),
+                format!("{reason}, honouring retry-after"),
+            );
         }
         if let Some(reset) = response.header_u64("x-ratelimit-reset") {
             let wait = reset.saturating_sub(self.clock.unix_now());
             if wait > 0 {
-                return (Duration::from_secs(wait), format!("{reason}, waiting for the reset"));
+                return (
+                    Duration::from_secs(wait),
+                    format!("{reason}, waiting for the reset"),
+                );
             }
         }
         (backoff(attempt), format!("{reason}, backing off"))
@@ -285,7 +310,10 @@ impl<G: HttpGet> HttpGet for RateLimited<G> {
                     if attempt >= self.max_attempts {
                         return Err(error);
                     }
-                    self.pause(&format!("request failed ({error}), retrying"), backoff(attempt));
+                    self.pause(
+                        &format!("request failed ({error}), retrying"),
+                        backoff(attempt),
+                    );
                 }
                 Ok(response) => {
                     let Some((delay, reason)) = self.plan(&response, attempt) else {
@@ -310,7 +338,9 @@ impl<G: HttpGet> HttpGet for RateLimited<G> {
 
 /// Tells a throttled 403 from a permission error without reading the body.
 fn is_rate_limited(response: &HttpResponse) -> bool {
-    response.header("retry-after").is_some_and(|value| !value.is_empty())
+    response
+        .header("retry-after")
+        .is_some_and(|value| !value.is_empty())
         || response.header_u64("x-ratelimit-remaining") == Some(0)
 }
 
@@ -393,8 +423,10 @@ impl<G: HttpGet> GithubSource<G> {
                 detail: status_detail(&response.body),
             });
         }
-        serde_json::from_str(&response.body)
-            .map_err(|error| GithubError::Decode { path: path.to_owned(), message: error.to_string() })
+        serde_json::from_str(&response.body).map_err(|error| GithubError::Decode {
+            path: path.to_owned(),
+            message: error.to_string(),
+        })
     }
 
     fn list(&self, organization: &str) -> Result<Vec<Repository>, GithubError> {
@@ -437,7 +469,12 @@ impl<G: HttpGet> RepositorySource for GithubSource<G> {
 fn status_detail(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
-        .and_then(|value| value.get("message").and_then(|m| m.as_str()).map(str::to_owned))
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_owned)
+        })
         .map(|message| format!(": {}", message.chars().take(200).collect::<String>()))
         .unwrap_or_default()
 }
@@ -447,7 +484,9 @@ fn path_escape(segment: &str) -> String {
     let mut escaped = String::with_capacity(segment.len());
     for byte in segment.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => escaped.push(char::from(byte)),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                escaped.push(char::from(byte))
+            }
             other => escaped.push_str(&format!("%{other:02X}")),
         }
     }
@@ -470,7 +509,10 @@ mod tests {
 
     impl ScriptedGetter {
         fn new(script: Vec<Result<HttpResponse, GithubError>>) -> Self {
-            Self { script: RefCell::new(script.into()), paths: RefCell::new(Vec::new()) }
+            Self {
+                script: RefCell::new(script.into()),
+                paths: RefCell::new(Vec::new()),
+            }
         }
 
         fn paths(&self) -> Vec<String> {
@@ -482,7 +524,10 @@ mod tests {
         fn get(&self, path: &str) -> Result<HttpResponse, GithubError> {
             self.paths.borrow_mut().push(path.to_owned());
             self.script.borrow_mut().pop_front().unwrap_or_else(|| {
-                Err(GithubError::Transport { path: path.to_owned(), message: "script exhausted".into() })
+                Err(GithubError::Transport {
+                    path: path.to_owned(),
+                    message: "script exhausted".into(),
+                })
             })
         }
     }
@@ -499,7 +544,10 @@ mod tests {
 
     fn limited(getter: &ScriptedGetter) -> (RateLimited<&ScriptedGetter>, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(1_000));
-        (RateLimited::new(getter).with_clock(Arc::clone(&clock) as Arc<dyn Clock>), clock)
+        (
+            RateLimited::new(getter).with_clock(Arc::clone(&clock) as Arc<dyn Clock>),
+            clock,
+        )
     }
 
     fn rows(count: usize, prefix: &str) -> String {
@@ -520,22 +568,32 @@ mod tests {
             {"name":"legacy","full_name":"inovacc/legacy","clone_url":"https://github.com/inovacc/legacy.git","default_branch":"master","private":false,"archived":true,"fork":true}
         ]"#;
         let getter = ScriptedGetter::new(vec![ok(body)]);
-        let repositories = GithubSource::new(&getter).list_repositories("inovacc").expect("list");
+        let repositories = GithubSource::new(&getter)
+            .list_repositories("inovacc")
+            .expect("list");
 
         assert_eq!(repositories.len(), 2);
         assert_eq!(repositories[0].name_with_owner, "inovacc/private-api");
         assert!(repositories[0].private);
-        assert_eq!(repositories[0].clone_url, "https://github.com/inovacc/private-api.git");
+        assert_eq!(
+            repositories[0].clone_url,
+            "https://github.com/inovacc/private-api.git"
+        );
         assert_eq!(repositories[0].open_issues, 7);
         assert_eq!(repositories[1].default_branch, "master");
         assert!(repositories[1].archived && repositories[1].fork);
-        assert_eq!(getter.paths(), vec!["orgs/inovacc/repos?per_page=100&page=1&type=all"]);
+        assert_eq!(
+            getter.paths(),
+            vec!["orgs/inovacc/repos?per_page=100&page=1&type=all"]
+        );
     }
 
     #[test]
     fn follows_pages_until_a_short_page() {
         let getter = ScriptedGetter::new(vec![ok(&rows(100, "a")), ok(&rows(2, "b"))]);
-        let repositories = GithubSource::new(&getter).list_repositories("acme").expect("list");
+        let repositories = GithubSource::new(&getter)
+            .list_repositories("acme")
+            .expect("list");
         assert_eq!(repositories.len(), 102);
         assert_eq!(repositories[100].name, "b0");
         assert_eq!(
@@ -551,14 +609,21 @@ mod tests {
     fn a_null_default_branch_is_empty() {
         let body = r#"[{"name":"x","full_name":"a/x","clone_url":"u","default_branch":null}]"#;
         let getter = ScriptedGetter::new(vec![ok(body)]);
-        let repositories = GithubSource::new(&getter).list_repositories("a").expect("list");
+        let repositories = GithubSource::new(&getter)
+            .list_repositories("a")
+            .expect("list");
         assert_eq!(repositories[0].default_branch, "");
     }
 
     #[test]
     fn a_non_success_status_is_an_error_with_github_message() {
-        let getter = ScriptedGetter::new(vec![Ok(HttpResponse::new(404, r#"{"message":"Not Found"}"#))]);
-        let error = GithubSource::new(&getter).list_repositories("ghost").expect_err("must fail");
+        let getter = ScriptedGetter::new(vec![Ok(HttpResponse::new(
+            404,
+            r#"{"message":"Not Found"}"#,
+        ))]);
+        let error = GithubSource::new(&getter)
+            .list_repositories("ghost")
+            .expect_err("must fail");
         let text = error.to_string();
         assert!(text.contains("ghost"), "{text}");
         let source = error.source().expect("has source").to_string();
@@ -576,7 +641,15 @@ mod tests {
         let body = r#"{"resources":{"core":{"limit":5000,"used":12,"remaining":4988,"reset":1700000000},"search":{"limit":30,"used":0,"remaining":30,"reset":1}}}"#;
         let getter = ScriptedGetter::new(vec![ok(body)]);
         let core = GithubSource::new(&getter).rate_limit().expect("rate limit");
-        assert_eq!(core, CoreRateLimit { limit: 5000, used: 12, remaining: 4988, reset: 1_700_000_000 });
+        assert_eq!(
+            core,
+            CoreRateLimit {
+                limit: 5000,
+                used: 12,
+                remaining: 4988,
+                reset: 1_700_000_000
+            }
+        );
         assert_eq!(getter.paths(), vec!["rate_limit"]);
     }
 
@@ -608,7 +681,10 @@ mod tests {
 
     #[test]
     fn a_plain_403_is_a_permission_error_and_is_not_retried() {
-        let getter = ScriptedGetter::new(vec![Ok(HttpResponse::new(403, r#"{"message":"Forbidden"}"#))]);
+        let getter = ScriptedGetter::new(vec![Ok(HttpResponse::new(
+            403,
+            r#"{"message":"Forbidden"}"#,
+        ))]);
         let (client, clock) = limited(&getter);
         assert_eq!(client.get("x").expect("get").status, 403);
         assert!(clock.sleeps().is_empty());
@@ -617,10 +693,18 @@ mod tests {
 
     #[test]
     fn a_wait_beyond_the_cap_fails_loudly() {
-        let getter = ScriptedGetter::new(vec![Ok(HttpResponse::new(429, "").with_header("retry-after", "901"))]);
+        let getter = ScriptedGetter::new(vec![Ok(
+            HttpResponse::new(429, "").with_header("retry-after", "901")
+        )]);
         let (client, clock) = limited(&getter);
         let error = client.get("x").expect_err("must fail");
-        assert!(matches!(error, GithubError::WaitTooLong { wait_secs: 901, max_secs: 900 }));
+        assert!(matches!(
+            error,
+            GithubError::WaitTooLong {
+                wait_secs: 901,
+                max_secs: 900
+            }
+        ));
         assert!(clock.sleeps().is_empty());
     }
 
@@ -637,7 +721,11 @@ mod tests {
 
     #[test]
     fn throttling_without_signals_backs_off_and_stops_after_five_attempts() {
-        let getter = ScriptedGetter::new((0..5).map(|_| Ok(HttpResponse::new(429, "slow down"))).collect());
+        let getter = ScriptedGetter::new(
+            (0..5)
+                .map(|_| Ok(HttpResponse::new(429, "slow down")))
+                .collect(),
+        );
         let (client, clock) = limited(&getter);
         let response = client.get("x").expect("last response is returned");
         assert_eq!(response.status, 429);
@@ -650,12 +738,18 @@ mod tests {
     fn server_errors_and_transport_failures_are_retried() {
         let getter = ScriptedGetter::new(vec![
             Ok(HttpResponse::new(502, "")),
-            Err(GithubError::Transport { path: "x".into(), message: "reset".into() }),
+            Err(GithubError::Transport {
+                path: "x".into(),
+                message: "reset".into(),
+            }),
             ok("[]"),
         ]);
         let (client, clock) = limited(&getter);
         assert_eq!(client.get("x").expect("get").status, 200);
-        assert_eq!(clock.sleeps(), vec![Duration::from_secs(1), Duration::from_secs(2)]);
+        assert_eq!(
+            clock.sleeps(),
+            vec![Duration::from_secs(1), Duration::from_secs(2)]
+        );
     }
 
     #[test]
@@ -669,7 +763,9 @@ mod tests {
         let clock = Arc::new(FakeClock::new(0));
         let client = RateLimited::new(&getter)
             .with_clock(clock as Arc<dyn Clock>)
-            .with_notify(move |reason, wait| sink.lock().expect("lock").push((reason.to_owned(), wait)));
+            .with_notify(move |reason, wait| {
+                sink.lock().expect("lock").push((reason.to_owned(), wait))
+            });
         client.get("x").expect("get");
         let heard = heard.lock().expect("lock");
         assert_eq!(heard.len(), 1);
@@ -679,7 +775,8 @@ mod tests {
 
     #[test]
     fn errors_and_debug_output_carry_no_token() {
-        let getter = ReqwestGetter::new("github.com", Token::new("gho_secret_value")).expect("client");
+        let getter =
+            ReqwestGetter::new("github.com", Token::new("gho_secret_value")).expect("client");
         assert!(!format!("{getter:?}").contains("gho_secret_value"));
     }
 }

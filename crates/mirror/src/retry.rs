@@ -37,14 +37,17 @@ const TRANSIENT_MESSAGES: [&str; 22] = [
 #[must_use]
 pub fn is_transient_git_failure(error: &RunError) -> bool {
     let haystack = format!("{} {}", error.output(), error).to_lowercase();
-    TRANSIENT_MESSAGES.iter().any(|message| haystack.contains(message))
+    TRANSIENT_MESSAGES
+        .iter()
+        .any(|message| haystack.contains(message))
 }
 
 /// `base << (attempt - 1)`, capped at `ceiling`. `attempt` counts from 1.
 #[must_use]
 pub fn exponential_backoff(attempt: u32, base: Duration, ceiling: Duration) -> Duration {
     let shift = attempt.saturating_sub(1).min(30);
-    base.checked_mul(1u32 << shift).map_or(ceiling, |delay| delay.min(ceiling))
+    base.checked_mul(1u32 << shift)
+        .map_or(ceiling, |delay| delay.min(ceiling))
 }
 
 type BackoffFn = Box<dyn Fn(u32) -> Duration + Send + Sync>;
@@ -70,7 +73,11 @@ impl RetryPolicy {
     /// [`with_backoff`](Self::with_backoff) and [`with_sleep`](Self::with_sleep) to wait.
     #[must_use]
     pub fn with_attempts(attempts: u32) -> Self {
-        Self { attempts, backoff: None, sleep: None }
+        Self {
+            attempts,
+            backoff: None,
+            sleep: None,
+        }
     }
 
     /// `attempts` tries with exponential backoff from `base` up to `ceiling`, sleeping the thread.
@@ -83,7 +90,10 @@ impl RetryPolicy {
 
     /// Sets how long to wait before the retry that follows failed attempt `n` (from 1).
     #[must_use]
-    pub fn with_backoff(mut self, backoff: impl Fn(u32) -> Duration + Send + Sync + 'static) -> Self {
+    pub fn with_backoff(
+        mut self,
+        backoff: impl Fn(u32) -> Duration + Send + Sync + 'static,
+    ) -> Self {
         self.backoff = Some(Box::new(backoff));
         self
     }
@@ -112,7 +122,9 @@ impl RetryPolicy {
 
 impl fmt::Debug for RetryPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RetryPolicy").field("attempts", &self.attempts()).finish_non_exhaustive()
+        f.debug_struct("RetryPolicy")
+            .field("attempts", &self.attempts())
+            .finish_non_exhaustive()
     }
 }
 
@@ -127,15 +139,27 @@ mod tests {
     #[test]
     fn transient_messages_are_recognised_in_output_or_error() {
         let cases = [
-            ("fatal: unable to access: Could not resolve host: github.com", "exit status 128"),
+            (
+                "fatal: unable to access: Could not resolve host: github.com",
+                "exit status 128",
+            ),
             ("error: RPC failed; curl 56", "exit status 128"),
             ("", "read: Connection reset by peer"),
-            ("The requested URL returned error: HTTP 503", "exit status 128"),
-            ("fatal: the remote end hung up unexpectedly", "exit status 128"),
+            (
+                "The requested URL returned error: HTTP 503",
+                "exit status 128",
+            ),
+            (
+                "fatal: the remote end hung up unexpectedly",
+                "exit status 128",
+            ),
             ("fatal: early EOF", "exit status 128"),
         ];
         for (output, message) in cases {
-            assert!(is_transient_git_failure(&error(output, message)), "{output} / {message}");
+            assert!(
+                is_transient_git_failure(&error(output, message)),
+                "{output} / {message}"
+            );
         }
     }
 
@@ -148,7 +172,10 @@ mod tests {
             "Your local changes would be overwritten",
         ];
         for output in cases {
-            assert!(!is_transient_git_failure(&error(output, "exit status 128")), "{output}");
+            assert!(
+                !is_transient_git_failure(&error(output, "exit status 128")),
+                "{output}"
+            );
         }
     }
 
@@ -163,7 +190,9 @@ mod tests {
     fn backoff_doubles_and_caps() {
         let base = Duration::from_secs(1);
         let ceiling = Duration::from_secs(60);
-        let seen: Vec<_> = (1..=8).map(|n| exponential_backoff(n, base, ceiling).as_secs()).collect();
+        let seen: Vec<_> = (1..=8)
+            .map(|n| exponential_backoff(n, base, ceiling).as_secs())
+            .collect();
         assert_eq!(seen, vec![1, 2, 4, 8, 16, 32, 60, 60]);
         assert_eq!(exponential_backoff(500, base, ceiling), ceiling);
     }

@@ -13,8 +13,12 @@ use crate::model::Metadata;
 /// # Errors
 /// [`Error::Metadata`] naming the step that failed.
 pub fn write_metadata(path: &Path, document: &Metadata) -> Result<(), Error> {
-    let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(directory).map_err(|e| Error::metadata_io(path, "create metadata directory", &e))?;
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(directory)
+        .map_err(|e| Error::metadata_io(path, "create metadata directory", &e))?;
 
     let mut json = serde_json::to_string_pretty(document).map_err(|e| Error::Metadata {
         path: path.to_string_lossy().into_owned(),
@@ -23,7 +27,8 @@ pub fn write_metadata(path: &Path, document: &Metadata) -> Result<(), Error> {
     json.push('\n');
 
     let temporary = directory.join(format!(".metadata-{}.tmp", std::process::id()));
-    fs::write(&temporary, json).map_err(|e| Error::metadata_io(path, "write temporary metadata file", &e))?;
+    fs::write(&temporary, json)
+        .map_err(|e| Error::metadata_io(path, "write temporary metadata file", &e))?;
     if let Err(error) = fs::rename(&temporary, path) {
         // The rename error is the one worth reporting; a leftover temp file is harmless and the
         // next run overwrites it.
@@ -37,7 +42,9 @@ pub fn write_metadata(path: &Path, document: &Metadata) -> Result<(), Error> {
 #[must_use]
 pub fn now_rfc3339() -> String {
     // A clock set before 1970 reads as the epoch; the timestamp is informational.
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     format_rfc3339(seconds)
 }
 
@@ -50,11 +57,16 @@ pub fn format_rfc3339(unix_seconds: u64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_index = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
 
     format!(
@@ -87,7 +99,11 @@ mod tests {
     }
 
     fn document() -> Metadata {
-        let repository = Repository { name: "api".into(), name_with_owner: "acme/api".into(), ..Repository::default() };
+        let repository = Repository {
+            name: "api".into(),
+            name_with_owner: "acme/api".into(),
+            ..Repository::default()
+        };
         Metadata {
             organization: "acme".into(),
             generated_at: "2026-11-10T00:00:00Z".into(),

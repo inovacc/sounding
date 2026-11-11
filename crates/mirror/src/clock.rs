@@ -22,7 +22,9 @@ impl SystemClock {
     /// A clock whose monotonic origin is now.
     #[must_use]
     pub fn new() -> Self {
-        Self { origin: Instant::now() }
+        Self {
+            origin: Instant::now(),
+        }
     }
 }
 
@@ -40,7 +42,9 @@ impl Clock for SystemClock {
     fn unix_now(&self) -> u64 {
         // A clock set before 1970 reads as 0; the only consumer compares it with a reset time
         // and falls back to exponential backoff when the difference is not positive.
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs())
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
     }
 
     fn sleep(&self, duration: Duration) {

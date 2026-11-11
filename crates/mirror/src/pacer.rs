@@ -50,13 +50,22 @@ impl Pacer {
     /// Builds a pacer; a negative or NaN jitter counts as zero.
     #[must_use]
     pub fn new(options: PacerOptions) -> Self {
-        let jitter = if options.jitter.is_finite() { options.jitter.max(0.0) } else { 0.0 };
+        let jitter = if options.jitter.is_finite() {
+            options.jitter.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             interval: options.interval,
             jitter,
-            clock: options.clock.unwrap_or_else(|| Arc::new(SystemClock::new())),
+            clock: options
+                .clock
+                .unwrap_or_else(|| Arc::new(SystemClock::new())),
             random: options.random.unwrap_or_else(|| Arc::new(system_random)),
-            state: Mutex::new(PacerState { last: Duration::ZERO, started: false }),
+            state: Mutex::new(PacerState {
+                last: Duration::ZERO,
+                started: false,
+            }),
         }
     }
 
