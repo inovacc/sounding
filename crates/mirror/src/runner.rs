@@ -78,9 +78,13 @@ pub(crate) fn prepare_command(
 ) -> PreparedCommand {
     let plain = || args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
     // git's messages are matched as text (transient failures, "Already up to date."), so they must not be translated.
+    // GIT_OPTIONAL_LOCKS=0 stops read-only commands (`status`) from rewriting the index of a repository that is only being analysed.
     let locale = || {
         if program == "git" {
-            vec![("LC_ALL", "C".to_owned())]
+            vec![
+                ("LC_ALL", "C".to_owned()),
+                ("GIT_OPTIONAL_LOCKS", "0".to_owned()),
+            ]
         } else {
             Vec::new()
         }
@@ -172,6 +176,11 @@ mod tests {
                 .env
                 .contains(&("GIT_TERMINAL_PROMPT", "0".to_owned()))
         );
+        assert!(
+            prepared
+                .env
+                .contains(&("GIT_OPTIONAL_LOCKS", "0".to_owned()))
+        );
     }
 
     #[test]
@@ -183,8 +192,14 @@ mod tests {
 
         let anonymous = prepare_command("git", &["status"], None);
         assert_eq!(anonymous.args, ["status"]);
-        // No token and no helper, only the untranslated locale git output is matched against.
-        assert_eq!(anonymous.env, [("LC_ALL", "C".to_owned())]);
+        // No token and no helper: only the untranslated locale and the no-index-refresh switch.
+        assert_eq!(
+            anonymous.env,
+            [
+                ("LC_ALL", "C".to_owned()),
+                ("GIT_OPTIONAL_LOCKS", "0".to_owned())
+            ]
+        );
     }
 
     #[test]

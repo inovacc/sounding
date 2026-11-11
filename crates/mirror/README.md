@@ -1,5 +1,5 @@
 # mirror
-<!-- rev:001 (RFC 3339) 2026-11-11T00:40:47Z -->
+<!-- rev:002 (RFC 3339) 2026-11-11T01:06:02Z -->
 
 Mirrors every repository of a GitHub organization into a local folder. A blocking Rust port of the
 core of `inovacc/org-mirror`, taken at commit `a694eb865af4a56014f3b8c2bd6c3d19056beb6f`
@@ -21,12 +21,36 @@ A copy that is detached, diverged, ahead, or has uncommitted changes is reported
 exactly as found. The token reaches git through a credential helper that reads an environment
 variable, so it is never in an argument list, a log line, an error or a `Debug` output.
 
+## Verify
+
+```
+cargo run -p mirror --example verify -- <folder> [--depth N] [--delay-ms N]
+```
+
+Reports, for each git repository found under `<folder>` (default depth 2; a repository is not
+descended into; `node_modules`, `target` and `.git` are skipped), how it stands against its remote:
+`in_sync`, `ahead`, `behind`, `diverged`, `no_remote`, `detached`, `branch_gone_upstream`,
+`remote_unreachable`, `not_a_repository`, plus `error` when a local comparison command fails. The
+working tree's `dirty` flag is recorded separately.
+
+**Read-only guarantee.** The analysed repository is never written. The only git commands run are
+`rev-parse`, `symbolic-ref`, `config --get`, `status --porcelain`, `cat-file -e`,
+`merge-base --is-ancestor`, `rev-list --count` and `ls-remote` (network, writes nothing). Never
+`fetch`, `pull`, `remote update`, `gc` or `checkout`. Every `git` call carries
+`GIT_OPTIONAL_LOCKS=0` so `status` does not refresh the index. A unit test fails if a command
+outside that list is run. The token is handed only to `ls-remote` of `github.com` URLs; userinfo is
+stripped from any stored URL.
+
+**Limitation: behind-unknown.** Without a fetch, git cannot tell "behind" from "diverged" when the
+remote tip is not present locally. That case is reported as `behind` with `behind_unknown` set and
+no counts: "upstream has commits not present locally; fetch is not done by design".
+
 ## Deviations from the Go original
 
 - A branch git reports as `[ahead N, behind M]` is classified as diverged; Go only looked for the
   word "diverged", which git never prints, and reported it as ahead.
 - A fast-forward that moved nothing (`Already up to date.`) is `unchanged`; Go reported every
-  fetched copy as `updated`. git runs with `LC_ALL=C` so the messages matched are never translated.
+  fetched copy as `updated`. git runs with `LC_ALL=C` (and `GIT_OPTIONAL_LOCKS=0`) so the messages matched are never translated.
 - The Windows Credential Manager blob is read as bytes and decoded as UTF-8 (how go-keyring/`gh`
   writes it), falling back to UTF-16LE.
 - No `context.Context`: calls block. Cancellation is an `AtomicBool` checked between repositories.

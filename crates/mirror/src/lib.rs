@@ -19,6 +19,7 @@ pub mod progress;
 pub mod retry;
 pub mod runner;
 pub mod sync;
+pub mod verify;
 
 #[cfg(test)]
 mod test_support;
@@ -40,6 +41,7 @@ pub use progress::{ProgressEvent, ProgressKind};
 pub use retry::{RetryPolicy, is_transient_git_failure};
 pub use runner::{OsRunner, RunError, Runner};
 pub use sync::{MirrorOptions, Mode, RepositorySource, Service};
+pub use verify::{Verifier, VerifyHook, VerifyResult, VerifyState, find_repositories};
 
 /// Why a mirror run stopped.
 #[derive(Debug, thiserror::Error)]
