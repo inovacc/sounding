@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
@@ -62,6 +63,45 @@ enum Cmd {
         #[arg(long)]
         numstat: bool,
     },
+    /// Mirror every repository of a GitHub organization into a folder (clone, or fast-forward;
+    /// never reset or delete). Progress is checkpointed in a history database, so an interrupted
+    /// run continues with the next `mirror` of the same organization. Prints
+    /// `outcome<TAB>full_name<TAB>message` per repository, then a count per outcome. Exits
+    /// non-zero when a repository failed or the run did.
+    Mirror {
+        /// The GitHub organization.
+        organization: String,
+        /// Folder that receives `<dest>/<organization>/<repository>`.
+        #[arg(long)]
+        dest: PathBuf,
+        /// Report what would happen without cloning, fetching or recording anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Process at most this many repositories (0 is no cap); run again to continue.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Minimum pause between repositories, in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        delay_ms: u64,
+        /// Start a new run instead of continuing an interrupted one.
+        #[arg(long)]
+        no_resume: bool,
+        /// History database; defaults to %LOCALAPPDATA%\Sounding\mirror.sqlite.
+        #[arg(long)]
+        history: Option<PathBuf>,
+    },
+    /// Report how each git repository under a folder stands against its remote, as
+    /// `state<TAB>ahead/behind<TAB>dirty|clean<TAB>path<TAB>message`, then a count per state.
+    /// Read-only: nothing is fetched, checked out or written.
+    Verify {
+        folder: PathBuf,
+        /// How many folder levels to search for repositories.
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        /// Minimum pause between remote calls, in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        delay_ms: u64,
+    },
 }
 
 fn open_index(db: &Path) -> Result<Index> {
@@ -104,10 +144,87 @@ where
 }
 
 fn execute(cli: Cli) -> Result<()> {
-    let db = cli.db.unwrap_or_else(index::default_path);
+    // `mirror` and `verify` never touch Sounding's index, so it is not opened for them.
+    match cli.cmd {
+        Cmd::Mirror {
+            organization,
+            dest,
+            dry_run,
+            limit,
+            delay_ms,
+            no_resume,
+            history,
+        } => mirror_command(
+            &organization,
+            &dest,
+            dry_run,
+            limit,
+            Duration::from_millis(delay_ms),
+            no_resume,
+            history,
+        ),
+        Cmd::Verify {
+            folder,
+            depth,
+            delay_ms,
+        } => verify_command(&folder, depth, Duration::from_millis(delay_ms)),
+        cmd => execute_indexed(cmd, cli.db),
+    }
+}
+
+fn mirror_command(
+    organization: &str,
+    dest: &Path,
+    dry_run: bool,
+    limit: Option<usize>,
+    delay: Duration,
+    no_resume: bool,
+    history: Option<PathBuf>,
+) -> Result<()> {
+    let history_path = history
+        .or_else(mirror::default_history_path)
+        .context("LOCALAPPDATA is not set; pass --history <file>")?;
+    let resolved = mirror::authenticate().context("resolve a GitHub token")?;
+    println!("{}", mirror::authentication_line(&resolved));
+    let request = mirror::MirrorRequest {
+        organization,
+        dest,
+        mode: if dry_run {
+            mirror::Mode::DryRun
+        } else {
+            mirror::Mode::Apply
+        },
+        // 0 means no cap, as in the Go tool.
+        limit: limit.filter(|n| *n > 0),
+        delay,
+        no_resume,
+        history_path: &history_path,
+        // No signal crate: Ctrl+C ends the process and the run stays `running`, which the next
+        // `mirror` of the organization continues.
+        cancel: None,
+    };
+    let report = mirror::mirror_organization(&resolved, &request, &mut std::io::stdout().lock())?;
+    match report.failed() {
+        0 => Ok(()),
+        failed => anyhow::bail!("{failed} repositories failed"),
+    }
+}
+
+fn verify_command(folder: &Path, depth: usize, delay: Duration) -> Result<()> {
+    let request = mirror::VerifyRequest {
+        folder,
+        depth,
+        delay,
+    };
+    mirror::verify_folder(&request, &mut std::io::stdout().lock())?;
+    Ok(())
+}
+
+fn execute_indexed(cmd: Cmd, db: Option<PathBuf>) -> Result<()> {
+    let db = db.unwrap_or_else(index::default_path);
     let mut idx = open_index(&db)?;
 
-    match cli.cmd {
+    match cmd {
         Cmd::Scan {
             path,
             max_commits,
@@ -223,6 +340,8 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         }
+        // Dispatched in `execute` before the index is opened.
+        Cmd::Mirror { .. } | Cmd::Verify { .. } => {}
         Cmd::Refs { repo } => {
             let id = repo_id(&idx, &repo)?;
             for r in idx.refs(id)? {
@@ -236,4 +355,99 @@ fn execute(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args.iter().copied()).expect("arguments parse")
+    }
+
+    #[test]
+    fn mirror_takes_its_defaults() {
+        let cli = parse(&["sounding", "mirror", "acme", "--dest", "mirrors"]);
+        let Cmd::Mirror {
+            organization,
+            dest,
+            dry_run,
+            limit,
+            delay_ms,
+            no_resume,
+            history,
+        } = cli.cmd
+        else {
+            panic!("expected the mirror command");
+        };
+        assert_eq!(organization, "acme");
+        assert_eq!(dest, PathBuf::from("mirrors"));
+        assert!(!dry_run && !no_resume);
+        assert_eq!((limit, delay_ms, history), (None, 1000, None));
+    }
+
+    #[test]
+    fn mirror_takes_all_of_its_flags() {
+        let cli = parse(&[
+            "sounding",
+            "mirror",
+            "acme",
+            "--dest",
+            "d",
+            "--dry-run",
+            "--limit",
+            "5",
+            "--delay-ms",
+            "250",
+            "--no-resume",
+            "--history",
+            "h.sqlite",
+        ]);
+        let Cmd::Mirror {
+            dry_run,
+            limit,
+            delay_ms,
+            no_resume,
+            history,
+            ..
+        } = cli.cmd
+        else {
+            panic!("expected the mirror command");
+        };
+        assert!(dry_run && no_resume);
+        assert_eq!((limit, delay_ms), (Some(5), 250));
+        assert_eq!(history, Some(PathBuf::from("h.sqlite")));
+    }
+
+    #[test]
+    fn mirror_requires_a_destination() {
+        assert!(Cli::try_parse_from(["sounding", "mirror", "acme"]).is_err());
+    }
+
+    #[test]
+    fn verify_takes_its_defaults() {
+        let cli = parse(&["sounding", "verify", "repos"]);
+        let Cmd::Verify {
+            folder,
+            depth,
+            delay_ms,
+        } = cli.cmd
+        else {
+            panic!("expected the verify command");
+        };
+        assert_eq!(folder, PathBuf::from("repos"));
+        assert_eq!((depth, delay_ms), (2, 1000));
+    }
+
+    #[test]
+    fn verify_takes_depth_and_delay() {
+        let cli = parse(&["sounding", "verify", "r", "--depth", "4", "--delay-ms", "0"]);
+        let Cmd::Verify {
+            depth, delay_ms, ..
+        } = cli.cmd
+        else {
+            panic!("expected the verify command");
+        };
+        assert_eq!((depth, delay_ms), (4, 0));
+    }
 }

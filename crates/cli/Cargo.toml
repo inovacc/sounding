@@ -15,5 +15,6 @@ workspace = true
 domain.workspace = true
 git.workspace = true
 index.workspace = true
+mirror.workspace = true
 anyhow.workspace = true
 clap.workspace = true

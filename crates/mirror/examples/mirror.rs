@@ -1,21 +1,21 @@
-//! `mirror <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N]`
+//! `mirror <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N] [--no-resume] [--history <file>]`
 //!
-//! Mirrors every repository of a GitHub organization under `<dir>/<org>/`. Prints one line per
-//! repository (`outcome  full_name  message`) and a count per outcome. The token is resolved the
-//! way the GitHub CLI does and is never printed.
+//! Mirrors every repository of a GitHub organization under `<dir>/<org>/`, checkpointing into the
+//! history database so an interrupted run continues. Prints one line per repository
+//! (`outcome<TAB>full_name<TAB>message`), a count per outcome and the number of repositories
+//! recorded in the run. The token is resolved the way the GitHub CLI does and is never printed.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use mirror::{
-    GithubSource, MirrorOptions, Mode, OsRunner, Outcome, Pacer, PacerOptions, ProgressEvent,
-    ProgressKind, RateLimited, ReqwestGetter, Resolver, RetryPolicy, Service, SyncResult,
+    MirrorRequest, Mode, authenticate, authentication_line, default_history_path,
+    mirror_organization,
 };
 
-const HOST: &str = "github.com";
-const USAGE: &str = "usage: mirror <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N]";
+const USAGE: &str = "usage: mirror <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N] \
+                     [--no-resume] [--history <file>]";
 
 struct Args {
     organization: String,
@@ -23,6 +23,8 @@ struct Args {
     mode: Mode,
     limit: Option<usize>,
     delay: Duration,
+    no_resume: bool,
+    history: Option<PathBuf>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
@@ -31,10 +33,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
     let mut mode = Mode::Apply;
     let mut limit = None;
     let mut delay = Duration::from_millis(1000);
+    let mut no_resume = false;
+    let mut history = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dest" => dest = Some(PathBuf::from(args.next().with_context(|| USAGE)?)),
+            "--history" => history = Some(PathBuf::from(args.next().with_context(|| USAGE)?)),
             "--dry-run" => mode = Mode::DryRun,
+            "--no-resume" => no_resume = true,
             "--limit" => {
                 let value: usize = args
                     .next()
@@ -63,71 +69,33 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> anyhow::Result<Args> {
         mode,
         limit,
         delay,
+        no_resume,
+        history,
     })
 }
 
 fn main() -> anyhow::Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
+    let history_path = args
+        .history
+        .or_else(default_history_path)
+        .context("LOCALAPPDATA is not set; pass --history <file>")?;
 
-    let resolved = Resolver::system()
-        .resolve(HOST)
-        .context("resolve a GitHub token")?;
-    match &resolved.user {
-        Some(user) => println!("authenticated as {user} (token from {:?})", resolved.source),
-        None => println!("authenticated (token from {:?})", resolved.source),
-    }
+    let resolved = authenticate().context("resolve a GitHub token")?;
+    println!("{}", authentication_line(&resolved));
 
-    let client = RateLimited::new(ReqwestGetter::new(HOST, resolved.token.clone())?)
-        .with_notify(|reason, wait| eprintln!("waiting {}s: {reason}", wait.as_secs()));
-    let source = GithubSource::new(client);
-    match source.rate_limit() {
-        Ok(core) => println!(
-            "rate limit: {}/{} remaining, resets at unix {}",
-            core.remaining, core.limit, core.reset
-        ),
-        Err(error) => eprintln!("could not read the rate limit: {error}"),
-    }
-
-    let runner = OsRunner::new(Some(resolved.token));
-    let pacer = Pacer::new(PacerOptions {
-        interval: args.delay,
-        jitter: 0.3,
-        ..PacerOptions::default()
-    });
-    let retry = RetryPolicy::exponential(3, Duration::from_secs(2), Duration::from_secs(60));
-    let service = Service::new(&runner).with_source(&source).with_retry(retry);
-
-    let mut counts: BTreeMap<Outcome, usize> = BTreeMap::new();
-    let options = MirrorOptions {
-        report: Some(Box::new(|event: &ProgressEvent| {
-            if event.kind == ProgressKind::DiscoveryCompleted {
-                eprintln!("discovered {} repositories", event.total);
-            }
-        })),
-        pacer: Some(&pacer),
+    let request = MirrorRequest {
+        organization: &args.organization,
+        dest: &args.dest,
+        mode: args.mode,
         limit: args.limit,
-        on_result: Some(Box::new(|result: &SyncResult| {
-            println!(
-                "{:<22}  {}  {}",
-                result.outcome, result.repository.name_with_owner, result.message
-            );
-            *counts.entry(result.outcome).or_insert(0) += 1;
-            Ok(())
-        })),
-        ..MirrorOptions::default()
+        delay: args.delay,
+        no_resume: args.no_resume,
+        history_path: &history_path,
+        cancel: None,
     };
-    let metadata = service
-        .mirror_with_options(&args.organization, &args.dest, args.mode, options)
-        .with_context(|| format!("mirror {}", args.organization))?;
-
-    println!();
-    for (outcome, count) in &counts {
-        println!("{outcome:<22}  {count}");
-    }
-    if metadata.truncated {
-        println!("truncated: the limit stopped the run; run again to continue");
-    }
-    let failed = counts.get(&Outcome::Error).copied().unwrap_or(0);
+    let report = mirror_organization(&resolved, &request, &mut std::io::stdout().lock())?;
+    let failed = report.failed();
     if failed > 0 {
         bail!("{failed} repositories failed");
     }

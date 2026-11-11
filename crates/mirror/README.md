@@ -1,13 +1,16 @@
 # mirror
-<!-- rev:002 (RFC 3339) 2026-11-11T01:06:02Z -->
+<!-- rev:003 (RFC 3339) 2026-11-11T02:17:56Z -->
 
 Mirrors every repository of a GitHub organization into a local folder. A blocking Rust port of the
 core of `inovacc/org-mirror`, taken at commit `a694eb865af4a56014f3b8c2bd6c3d19056beb6f`
 (`internal/mirror`, `internal/ratelimit`, `internal/githubauth`, `internal/githubapi`).
 
 ```
-cargo run -p mirror --example mirror -- <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N]
+cargo run -p mirror --example mirror -- <org> --dest <dir> [--dry-run] [--limit N] [--delay-ms N] [--no-resume] [--history <file>]
 ```
+
+Sounding's own command line runs the same code: `sounding mirror <org> --dest <dir> ...` and
+`sounding verify <folder> ...` (`commands.rs`; the examples are thin wrappers over it).
 
 ## What it writes
 
@@ -45,6 +48,35 @@ stripped from any stored URL.
 remote tip is not present locally. That case is reported as `behind` with `behind_unknown` set and
 no counts: "upstream has commits not present locally; fetch is not done by design".
 
+## History and resume
+
+`history.rs` is the port of the Go `internal/history`: a SQLite database (bundled `rusqlite`) with the
+same tables, `sync_runs` and `repositories`. Its default place is `%LOCALAPPDATA%\Sounding\mirror.sqlite`
+(`default_history_path()`), a separate file from Sounding's index; `--history <file>` overrides it.
+
+`run_with_history` (`resume.rs`) is what the Go `sync` command does around the mirror:
+
+- Unless `no_resume` is set, the latest non-dry run of the organization in `running` or `interrupted`
+  is continued: the repositories it recorded as cloned, updated, unchanged, conflict or skipped become
+  the skip map (reason `<outcome> in run <id>`). An `error` is not skipped, it is retried. Otherwise
+  a new run starts.
+- Every result is recorded the moment it is produced; a failure to record aborts the run.
+- The run ends `completed`; `interrupted` when the cancel flag stopped it or `--limit` capped it (both
+  resumable); `failed` on any other error (not resumable, the next run starts clean).
+- The closing "recorded N repositories in run R" is read from the database, not from the results held
+  in memory. A resumed run records its skipped repositories again as `skipped` rows (as Go does), so the
+  count includes them.
+- A dry run never resumes, records no repository, and its row (`dry_run = 1`) is never resumable.
+
+**Ctrl+C.** No signal crate is used. In the command line the cancel flag is not wired: Ctrl+C kills the
+process, the run stays `running`, which is resumable, and the next `mirror` of the organization continues
+it. Repositories already checkpointed are not visited again; the one in flight is retried. The cancel
+flag (`HistoryRequest::cancel`) is for callers that have a signal source, such as the app.
+
+Deviations: timestamps have whole-second precision (Go: nanoseconds); `Run::finish` takes the time
+and an optional error text and reads the count itself; a mirror that stops returns
+`ResumeError::Mirror` carrying the run id, final status and recorded count instead of a partial result.
+
 ## Deviations from the Go original
 
 - A branch git reports as `[ahead N, behind M]` is classified as diverged; Go only looked for the
@@ -73,7 +105,8 @@ no counts: "upstream has commits not present locally; fetch is not done by desig
 - A repository or organization name containing a path separator, drive colon, `.` or `..` is refused
   (Go joined it unchecked).
 - Not ported: `ProgressWaiting`, `RepositoryCount`, the authenticated-user call, the full
-  `/rate_limit` resource list (only `core`), the CLI commands and checkpoint store.
+  `/rate_limit` resource list (only `core`), the TUI and the Go `sync`/`verify` cobra commands (Sounding's
+  `mirror` and `verify` subcommands replace them).
 - `Outcome::Unchanged` and `AbsentFromDiscovery` exist for metadata compatibility; as in Go, sync
   never produces them.
 - Jitter randomness comes from `std::hash::RandomState`, not a PRNG crate.

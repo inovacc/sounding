@@ -10,12 +10,15 @@
 
 pub mod auth;
 pub mod clock;
+pub mod commands;
 pub mod github;
+pub mod history;
 pub mod hosts;
 pub mod metadata;
 pub mod model;
 pub mod pacer;
 pub mod progress;
+pub mod resume;
 pub mod retry;
 pub mod runner;
 pub mod sync;
@@ -32,12 +35,18 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub use auth::{AuthError, CredentialError, Resolved, Resolver, Token, TokenSource};
 pub use clock::{Clock, SystemClock};
+pub use commands::{
+    CommandError, GITHUB_HOST, MirrorReport, MirrorRequest, VerifyReport, VerifyRequest, authenticate,
+    authentication_line, mirror_organization, result_line, verify_folder, verify_line,
+};
 pub use github::{
     CoreRateLimit, GithubError, GithubSource, HttpGet, HttpResponse, RateLimited, ReqwestGetter,
 };
+pub use history::{History, HistoryError, RunStatus, default_history_path};
 pub use model::{Metadata, Outcome, Repository, SyncResult};
 pub use pacer::{Pacer, PacerOptions, Waiter};
 pub use progress::{ProgressEvent, ProgressKind};
+pub use resume::{HistoryOutcome, HistoryRequest, ResumeError, run_with_history};
 pub use retry::{RetryPolicy, is_transient_git_failure};
 pub use runner::{OsRunner, RunError, Runner};
 pub use sync::{MirrorOptions, Mode, RepositorySource, Service};
