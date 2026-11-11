@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/domain", "crates/git", "crates/index", "crates/cli", "crates/app"]
+members = ["crates/domain", "crates/git", "crates/mirror", "crates/index", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 domain = { path = "crates/domain" }
 git = { path = "crates/git" }
+mirror = { path = "crates/mirror" }
 index = { path = "crates/index" }
 cli = { path = "crates/cli" }
 complexity = { path = "../../crates/complexity/complexity" }
