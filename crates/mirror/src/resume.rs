@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use crate::history::{History, HistoryError, Run, RunStatus};
-use crate::model::{Metadata, SyncResult};
+use crate::model::{Metadata, Outcome, SyncResult};
 use crate::pacer::Waiter;
 use crate::sync::{MirrorOptions, Mode, ProgressHook, ResultHook, Service};
 use crate::{BoxError, Error};
@@ -95,10 +95,10 @@ pub enum ResumeError {
         /// failed.
         recorded: Option<usize>,
         /// Set when marking the run's final status failed too.
-        finish_error: Option<HistoryError>,
-        /// Why the mirror stopped.
+        finish_error: Option<Box<HistoryError>>,
+        /// Why the mirror stopped, boxed to keep the `Result` small.
         #[source]
-        source: Error,
+        source: Box<Error>,
     },
 }
 
@@ -127,12 +127,16 @@ pub fn run_with_history(
     } = request;
     let dry_run = mode == Mode::DryRun;
 
-    let (run, skip, resumed) = resume_or_start(history, organization, no_resume || dry_run, dry_run)?;
+    let (run, skip, resumed) =
+        resume_or_start(history, organization, no_resume || dry_run, dry_run)?;
     let already_completed = skip.len();
 
     let checkpoint = &run;
     let on_result: ResultHook<'_> = Box::new(move |result: &SyncResult| -> Result<(), BoxError> {
-        if !dry_run {
+        // A repository skipped on resume is already in this run's history; recording it again
+        // would count it twice. Deviation from org-mirror, which records it again
+        // (cmd/org-mirror/cmd_sync.go OnResult), so its "recorded N" counts skips twice.
+        if !dry_run && result.outcome != Outcome::Skipped {
             checkpoint.record_repository(result, SystemTime::now())?;
         }
         if let Some(hook) = user_hook.as_mut() {
@@ -174,8 +178,8 @@ pub fn run_with_history(
             run_id: run.id(),
             status,
             recorded: run.recorded_repositories().ok(),
-            finish_error: finished.err(),
-            source,
+            finish_error: finished.err().map(Box::new),
+            source: Box::new(source),
         }),
     }
 }
@@ -321,6 +325,9 @@ mod tests {
         assert_eq!(second_runner.count(&clone_key(dest.path(), "two")), 1);
         assert_eq!(second.status, RunStatus::Completed);
         assert_eq!(history.status_of(second.run_id), "completed");
+        // first: one (cloned) + two (error); second: two (cloned) + three (cloned). The skipped
+        // one is not recorded a second time.
+        assert_eq!(second.recorded, 4);
 
         // A completed run is not resumed: the third run starts a new one.
         let third_runner = runner(dest.path(), &[], &[]);
@@ -434,12 +441,13 @@ mod tests {
             run_id,
             status,
             recorded,
-            source: Error::Cancelled,
+            source,
             ..
         } = error
         else {
-            panic!("expected a cancelled mirror error");
+            panic!("expected a mirror error");
         };
+        assert!(matches!(*source, Error::Cancelled), "got {source:?}");
         assert_eq!(status, RunStatus::Interrupted);
         assert_eq!(recorded, Some(0));
         assert_eq!(history.status_of(run_id), "interrupted");
@@ -489,12 +497,16 @@ mod tests {
         let ResumeError::Mirror {
             status,
             recorded,
-            source: Error::ResultHook { .. },
+            source,
             ..
         } = error
         else {
-            panic!("expected a result hook error");
+            panic!("expected a mirror error");
         };
+        assert!(
+            matches!(*source, Error::ResultHook { .. }),
+            "got {source:?}"
+        );
         assert_eq!(status, RunStatus::Failed);
         // The checkpoint is written before the hook runs, so the first repository is recorded.
         assert_eq!(recorded, Some(1));
@@ -518,8 +530,9 @@ mod tests {
         .expect("first run");
         assert_eq!(first.recorded, 2);
 
-        // The resumed run hands back three results (two skipped, one cloned) but the database
-        // holds five rows for the run: the two cloned earlier plus the three written now.
+        // The resumed run hands back three results (two skipped, one cloned) and the database
+        // holds three rows for the run: the two cloned earlier plus the one cloned now; the
+        // skips are not written again.
         let second_runner = runner(dest.path(), &["three"], &[]);
         let second = run_with_history(
             &Service::new(&second_runner).with_source(&names),
@@ -528,7 +541,7 @@ mod tests {
         )
         .expect("second run");
         assert_eq!(second.metadata.repositories.len(), 3);
-        assert_eq!(second.recorded, 5);
+        assert_eq!(second.recorded, 3);
         let run = history.resumable_run("acme").expect("find");
         assert!(run.is_none(), "the completed run is no longer resumable");
     }

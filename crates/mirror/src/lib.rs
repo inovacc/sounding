@@ -36,8 +36,9 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub use auth::{AuthError, CredentialError, Resolved, Resolver, Token, TokenSource};
 pub use clock::{Clock, SystemClock};
 pub use commands::{
-    CommandError, GITHUB_HOST, MirrorReport, MirrorRequest, VerifyReport, VerifyRequest, authenticate,
-    authentication_line, mirror_organization, result_line, verify_folder, verify_line,
+    CommandError, GITHUB_HOST, MirrorReport, MirrorRequest, VerifyReport, VerifyRequest,
+    authenticate, authentication_line, mirror_organization, result_line, verify_folder,
+    verify_line,
 };
 pub use github::{
     CoreRateLimit, GithubError, GithubSource, HttpGet, HttpResponse, RateLimited, ReqwestGetter,

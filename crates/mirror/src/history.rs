@@ -40,15 +40,18 @@ pub enum HistoryError {
     Database {
         /// What was being done (`start sync run`, `record repository acme/api`, ...).
         action: String,
-        /// SQLite's own error.
+        /// SQLite's own error, boxed so every `Result` carrying a `HistoryError` stays small.
         #[source]
-        source: rusqlite::Error,
+        source: Box<rusqlite::Error>,
     },
 }
 
 fn database(action: impl Into<String>) -> impl FnOnce(rusqlite::Error) -> HistoryError {
     let action = action.into();
-    move |source| HistoryError::Database { action, source }
+    move |source| HistoryError::Database {
+        action,
+        source: Box::new(source),
+    }
 }
 
 /// The lifecycle state of a sync run.
@@ -523,7 +526,11 @@ mod tests {
         assert_eq!(resumed.id(), first_id);
 
         let completed = resumed.completed_repositories().expect("completed");
-        assert_eq!(completed.len(), 2, "cloned and conflicted only: {completed:?}");
+        assert_eq!(
+            completed.len(),
+            2,
+            "cloned and conflicted only: {completed:?}"
+        );
         assert!(
             !completed.contains_key("acme/three"),
             "an errored repository must be retried, not skipped"
@@ -577,10 +584,7 @@ mod tests {
         history.start_run("acme", at(1), false).expect("older");
         let newer = history.start_run("acme", at(2), false).expect("newer");
 
-        let resumed = history
-            .resumable_run("acme")
-            .expect("find")
-            .expect("a run");
+        let resumed = history.resumable_run("acme").expect("find").expect("a run");
         assert_eq!(resumed.id(), newer.id());
     }
 
@@ -626,8 +630,8 @@ mod tests {
 
     #[test]
     fn the_default_path_is_under_local_app_data() {
-        let path = history_path_in(Some(OsString::from("C:\\Users\\x\\AppData\\Local")))
-            .expect("a path");
+        let path =
+            history_path_in(Some(OsString::from("C:\\Users\\x\\AppData\\Local"))).expect("a path");
         assert!(path.ends_with(Path::new("Sounding").join("mirror.sqlite")));
         assert!(path.starts_with("C:\\Users\\x\\AppData\\Local"));
         assert!(history_path_in(None).is_none());

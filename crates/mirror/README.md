@@ -1,5 +1,5 @@
 # mirror
-<!-- rev:003 (RFC 3339) 2026-11-11T02:17:56Z -->
+<!-- rev:004 (RFC 3339) 2026-11-11T04:39:47Z -->
 
 Mirrors every repository of a GitHub organization into a local folder. A blocking Rust port of the
 core of `inovacc/org-mirror`, taken at commit `a694eb865af4a56014f3b8c2bd6c3d19056beb6f`
@@ -64,8 +64,7 @@ same tables, `sync_runs` and `repositories`. Its default place is `%LOCALAPPDATA
 - The run ends `completed`; `interrupted` when the cancel flag stopped it or `--limit` capped it (both
   resumable); `failed` on any other error (not resumable, the next run starts clean).
 - The closing "recorded N repositories in run R" is read from the database, not from the results held
-  in memory. A resumed run records its skipped repositories again as `skipped` rows (as Go does), so the
-  count includes them.
+  in memory. A repository skipped on resume is not recorded again, so each repository counts once.
 - A dry run never resumes, records no repository, and its row (`dry_run = 1`) is never resumable.
 
 **Ctrl+C.** No signal crate is used. In the command line the cancel flag is not wired: Ctrl+C kills the
@@ -79,6 +78,8 @@ and an optional error text and reads the count itself; a mirror that stops retur
 
 ## Deviations from the Go original
 
+- A resumed run does not record its skipped repositories again; Go writes a second `skipped` row for
+  each (`cmd/org-mirror/cmd_sync.go`, `OnResult`), so its "recorded N" counted them twice.
 - A branch git reports as `[ahead N, behind M]` is classified as diverged; Go only looked for the
   word "diverged", which git never prints, and reported it as ahead.
 - A fast-forward that moved nothing (`Already up to date.`) is `unchanged`; Go reported every
