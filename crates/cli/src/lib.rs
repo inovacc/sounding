@@ -4,11 +4,13 @@
 //! not from the repository, so its output is what the index actually holds.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use index::Index;
+use organize::{Project, Report, Verdict};
 
 #[derive(Parser)]
 #[command(
@@ -30,12 +32,19 @@ enum Cmd {
         path: PathBuf,
         #[arg(long, default_value_t = 50_000)]
         max_commits: usize,
-        /// How many folder levels to search for repositories.
+        /// How many folder levels to search for repositories; 0 means no limit.
         #[arg(long, default_value_t = 3)]
         depth: usize,
     },
     /// List indexed repositories.
     Repos,
+    /// Repositories that are the same project, which copy to keep and what each other copy still holds:
+    /// own commits, stashes, uncommitted files. Reads the index only; nothing is written anywhere.
+    Duplicates {
+        /// Print the report as JSON (the contract of docs/ORGANIZE.md section 5).
+        #[arg(long)]
+        json: bool,
+    },
     /// Commits of an indexed repository, newest first.
     Log {
         repo: PathBuf,
@@ -81,6 +90,148 @@ fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
 }
 
+/// The search depth `discover` gets for the `--depth` the person typed: 0 is no limit.
+fn scan_depth(depth: usize) -> usize {
+    if depth == 0 { usize::MAX } else { depth }
+}
+
+/// The text of `sounding duplicates`, or its JSON: a printer over [`organize::duplicates`], which decides
+/// everything shown here.
+fn duplicates_output(idx: &Index, json: bool) -> Result<String> {
+    let report = organize::duplicates(idx)?;
+    if json {
+        return Ok(serde_json::to_string_pretty(&report)?);
+    }
+    Ok(render_report(&report))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What a copy's working tree holds, for the canonical line: nothing is said about a clean one.
+fn state_of(dirty: Option<u32>, stashes: Option<u32>) -> String {
+    let mut parts = Vec::new();
+    match dirty {
+        Some(0) => {}
+        Some(n) => parts.push(plural(
+            n as usize,
+            "archivo sin confirmar",
+            "archivos sin confirmar",
+        )),
+        None => parts.push("árbol de trabajo sin leer".to_owned()),
+    }
+    match stashes {
+        Some(0) => {}
+        Some(n) => parts.push(plural(n as usize, "stash", "stashes")),
+        None => parts.push("stashes sin leer".to_owned()),
+    }
+    parts.join(", ")
+}
+
+fn verdict_word(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Redundant => "redundante",
+        Verdict::Adds => "aporta",
+        Verdict::Unknown => "desconocido",
+    }
+}
+
+fn render_project(out: &mut String, p: &Project) {
+    let name = match &p.org {
+        Some(org) => format!("{org}/{}", p.repo),
+        None => format!("{} (sin origin)", p.repo),
+    };
+    let _ = writeln!(
+        out,
+        "{name}  [{}]  {}",
+        p.key,
+        plural(p.copies.len() + 1, "copia", "copias")
+    );
+    let state = state_of(p.canonical_dirty, p.canonical_stashes);
+    let _ = writeln!(
+        out,
+        "  canónica  {}  {}{}",
+        p.canonical,
+        p.canonical_head.as_deref().map_or("(sin commits)", short),
+        if state.is_empty() {
+            String::new()
+        } else {
+            format!("  ({state})")
+        }
+    );
+    for c in &p.copies {
+        let _ = writeln!(
+            out,
+            "  copia     {}  {}  {}  ({})",
+            c.root,
+            c.head.as_deref().map_or("(sin commits)", short),
+            verdict_word(c.verdict),
+            c.reasons.join("; ")
+        );
+    }
+}
+
+fn render_report(report: &Report) -> String {
+    let mut out = String::new();
+    for p in &report.projects {
+        render_project(&mut out, p);
+        out.push('\n');
+    }
+    if !report.nested.is_empty() {
+        let _ = writeln!(
+            out,
+            "Anidados, dentro de otro repositorio y fuera de todo grupo ({}):",
+            report.nested.len()
+        );
+        for n in &report.nested {
+            let _ = writeln!(out, "  {}  ->  {}", n.root, n.parent);
+        }
+        out.push('\n');
+    }
+    if !report.possible_forks.is_empty() {
+        let _ = writeln!(
+            out,
+            "Posibles forks, mismo commit raíz y origin distinto ({}):",
+            report.possible_forks.len()
+        );
+        for f in &report.possible_forks {
+            let _ = writeln!(
+                out,
+                "  {}  {}",
+                short(&f.root_commit),
+                f.projects.join(", ")
+            );
+        }
+        out.push('\n');
+    }
+    if !report.unclassified.is_empty() {
+        let _ = writeln!(out, "Sin clasificar ({}):", report.unclassified.len());
+        for u in &report.unclassified {
+            let _ = writeln!(out, "  {}  {}", u.root, u.reason);
+        }
+        out.push('\n');
+    }
+    let copies: usize = report.projects.iter().map(|p| p.copies.len() + 1).sum();
+    let _ = writeln!(
+        out,
+        "{} con más de una copia ({copies} repositorios), {}, {}, {}",
+        plural(report.projects.len(), "proyecto", "proyectos"),
+        plural(report.nested.len(), "anidado", "anidados"),
+        plural(
+            report.possible_forks.len(),
+            "posible fork",
+            "posibles forks"
+        ),
+        plural(
+            report.unclassified.len(),
+            "sin clasificar",
+            "sin clasificar"
+        ),
+    );
+    out
+}
+
 /// Runs the command line on `args` (the program's name first); the process exit code.
 pub fn run<I, T>(args: I) -> i32
 where
@@ -113,7 +264,7 @@ fn execute(cli: Cli) -> Result<()> {
             max_commits,
             depth,
         } => {
-            let roots = git::discover(&path, depth)
+            let roots = git::discover(&path, scan_depth(depth))
                 .with_context(|| format!("searching {}", path.display()))?;
             if roots.is_empty() {
                 anyhow::bail!("no git repository at or under {}", path.display());
@@ -158,6 +309,12 @@ fn execute(cli: Cli) -> Result<()> {
                     if r.commits_truncated { "+" } else { "" },
                     r.files
                 );
+            }
+        }
+        Cmd::Duplicates { json } => {
+            print!("{}", duplicates_output(&idx, json)?);
+            if json {
+                println!();
             }
         }
         Cmd::Log {
@@ -236,4 +393,129 @@ fn execute(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use git2::{Repository, Signature, Time};
+
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sounding-cli-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create folder");
+        dir
+    }
+
+    /// A fixed-time signature, so the same commit made in two repositories has the same id.
+    fn sig(seconds: i64) -> Signature<'static> {
+        Signature::new("t", "t@example.invalid", &Time::new(seconds, 0)).expect("signature")
+    }
+
+    fn commit(repo: &Repository, dir: &Path, file: &str, text: &str, seconds: i64) {
+        fs::write(dir.join(file), text).expect("write");
+        let mut index = repo.index().expect("index");
+        index.add_path(Path::new(file)).expect("add");
+        index.write().expect("write index");
+        let tree = repo
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("find tree");
+        let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repo.commit(
+            Some("HEAD"),
+            &sig(seconds),
+            &sig(seconds),
+            "step",
+            &tree,
+            &parents,
+        )
+        .expect("commit");
+    }
+
+    /// Two working copies of one project: the first is ahead by two commits; the second has a commit of its
+    /// own, a stash and two uncommitted files.
+    #[test]
+    fn scanning_two_copies_then_duplicates_says_what_the_extra_copy_holds() {
+        let origin = "https://github.com/Inovacc/Omni.git";
+        let a = scratch("dup-a-longer-name");
+        let b = scratch("dup-b");
+        let repo_a = Repository::init(&a).expect("init");
+        let mut repo_b = Repository::init(&b).expect("init");
+        for (repo, dir) in [(&repo_a, &a), (&repo_b, &b)] {
+            repo.remote("origin", origin).expect("remote");
+            commit(repo, dir, "a.txt", "1\n", 1_000);
+            commit(repo, dir, "b.txt", "2\n", 2_000);
+        }
+        commit(&repo_a, &a, "c.txt", "3\n", 3_000);
+        commit(&repo_a, &a, "d.txt", "4\n", 4_000);
+        commit(&repo_b, &b, "own.txt", "mine\n", 3_500);
+        fs::write(b.join("a.txt"), "stashed\n").expect("write");
+        repo_b.stash_save(&sig(5_000), "wip", None).expect("stash");
+        fs::write(b.join("a.txt"), "dirty\n").expect("write");
+        fs::write(b.join("untracked.txt"), "u\n").expect("write");
+        let branch = repo_b
+            .head()
+            .expect("head")
+            .shorthand()
+            .expect("branch")
+            .to_owned();
+
+        let mut idx = Index::open_in_memory().expect("index");
+        for dir in [&a, &b] {
+            let snap = git::snapshot(dir, git::ScanLimits::default()).expect("snapshot");
+            idx.save_snapshot(&snap).expect("save");
+        }
+
+        let text = duplicates_output(&idx, false).expect("text");
+        assert!(
+            text.contains("inovacc/Omni  [github:inovacc/omni]  2 copias"),
+            "{text}"
+        );
+        let canonical_root = git::canonical_root(&a).expect("root");
+        let copy_root = git::canonical_root(&b).expect("root");
+        assert!(
+            text.contains(&format!("canónica  {}", canonical_root.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("copia     {}", copy_root.display())),
+            "{text}"
+        );
+        assert!(text.contains("aporta"), "{text}");
+        assert!(
+            text.contains(&format!("1 commit propio en {branch}")),
+            "{text}"
+        );
+        assert!(text.contains("1 stash"), "{text}");
+        assert!(text.contains("2 archivos sin confirmar"), "{text}");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&duplicates_output(&idx, true).expect("json")).expect("parse");
+        let copy = &json["projects"][0]["copies"][0];
+        assert_eq!(json["projects"][0]["key"], "github:inovacc/omni");
+        assert_eq!(copy["verdict"], "aporta");
+        assert_eq!(copy["stashes"], 1);
+        assert_eq!(copy["dirty"], 2);
+        assert_eq!(copy["branches"][0]["own_commits"], 1);
+        for dir in [a, b] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn nothing_to_group_says_so_in_the_summary() {
+        let idx = Index::open_in_memory().expect("index");
+        let text = duplicates_output(&idx, false).expect("text");
+        assert!(text.contains("0 proyectos con más de una copia"), "{text}");
+    }
+
+    #[test]
+    fn depth_zero_is_no_limit() {
+        assert_eq!(scan_depth(0), usize::MAX);
+        assert_eq!(scan_depth(3), 3);
+    }
 }

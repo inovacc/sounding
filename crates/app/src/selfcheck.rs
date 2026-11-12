@@ -1634,6 +1634,7 @@ mod tests {
             files: 1,
             commits_truncated: false,
             scanned_at: 0,
+            ..index::RepositoryRow::default()
         };
         let rows = [
             row(1, r"E:\Github\Golang"),

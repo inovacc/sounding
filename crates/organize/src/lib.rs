@@ -1,0 +1,92 @@
+//! Organizar, slice 1: which indexed repositories are the same project, and what each extra copy still holds
+//! (`docs/ORGANIZE.md` R-1 to R-9). Everything is decided here from the index's data; nothing reads or writes a
+//! repository. The command line, the window and the agents all call [`duplicates`] and print or serialize the
+//! [`Report`] it returns.
+
+mod group;
+mod report;
+mod slug;
+
+pub use domain::origin::{OriginKey, normalize_origin};
+pub use group::{History, Node, group};
+pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
+pub use slug::slug;
+
+use index::{Index, IndexError};
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum OrganizeError {
+    #[error("the index could not be read")]
+    Index(#[from] IndexError),
+}
+
+/// The duplicates report for everything the index holds.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
+    let rows = index.repositories()?;
+    let report = group(&rows, now_rfc3339(), |row| {
+        Ok::<_, IndexError>(History {
+            nodes: index
+                .commit_graph(row.id)?
+                .into_iter()
+                .map(|c| Node {
+                    oid: c.oid,
+                    parents: c.parents,
+                    committer_time: c.committer_time,
+                })
+                .collect(),
+            refs: index.refs(row.id)?,
+        })
+    })?;
+    Ok(report)
+}
+
+fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    rfc3339_utc(secs)
+}
+
+/// `secs` since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`.
+fn rfc3339_utc(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let in_day = secs.rem_euclid(86_400);
+    // Civil date from a day count (Howard Hinnant's days_from_civil, inverted), days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        in_day / 3_600,
+        in_day % 3_600 / 60,
+        in_day % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_formats_known_instants() {
+        assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339_utc(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(rfc3339_utc(-1), "1969-12-31T23:59:59Z");
+    }
+}

@@ -2,6 +2,7 @@
 //! No I/O lives here.
 
 pub mod insight;
+pub mod origin;
 
 use std::path::PathBuf;
 
@@ -69,6 +70,16 @@ pub struct FileEntry {
     pub blob_id: String,
 }
 
+/// One entry of a repository's stash (`refs/stash`), newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StashInfo {
+    /// Position in the stash list: `stash@{index}`.
+    pub index: usize,
+    /// The stash commit.
+    pub oid: String,
+    pub message: String,
+}
+
 /// Everything one scan reads from a repository.
 #[derive(Debug, Clone)]
 pub struct RepoSnapshot {
@@ -84,6 +95,23 @@ pub struct RepoSnapshot {
     pub commits: Vec<CommitInfo>,
     /// True when the commit walk stopped at the limit before reaching the root.
     pub commits_truncated: bool,
+    /// URL of the `origin` remote exactly as configured; `None` when there is no `origin`.
+    /// It is raw: it may carry credentials, so it is never printed as is (see [`origin::normalize_origin`]).
+    pub origin: Option<String>,
+    /// The oldest commit with no parent reachable from HEAD; `None` when the walk was cut short
+    /// (limit or shallow clone) or there is no commit, because the root cannot be told then.
+    pub root_commit: Option<String>,
+    /// Files `sounding status` would list: modified, staged or untracked, ignored left out.
+    /// `None` when git could not read the working tree.
+    pub dirty_count: Option<u32>,
+    /// The stash, newest first.
+    pub stashes: Vec<StashInfo>,
+}
+
+impl RepoSnapshot {
+    pub fn stash_count(&self) -> u32 {
+        u32::try_from(self.stashes.len()).unwrap_or(u32::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

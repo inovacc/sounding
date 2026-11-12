@@ -7,7 +7,7 @@ use std::path::Path;
 use domain::{
     CommitDiff, DiffHunk, DiffLine, DiffLineKind, FileChangeKind, FileDiff, WorktreeDiff,
 };
-use git2::{Delta, Diff, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch};
+use git2::{Delta, Diff, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch, Repository, Tree};
 
 use crate::{GitError, open};
 
@@ -109,13 +109,7 @@ pub fn worktree_diff(path: &Path, limits: DiffLimits) -> Result<WorktreeDiff, Gi
     };
     let head_tree = head.as_ref().map(|c| c.tree()).transpose()?;
 
-    let mut opts = DiffOptions::new();
-    opts.context_lines(3)
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .show_untracked_content(true);
-    let mut diff = repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
-    diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+    let diff = worktree_changes(&repo, head_tree.as_ref())?;
     let (files, files_truncated) = read_files(&diff, limits)?;
 
     Ok(WorktreeDiff {
@@ -123,6 +117,37 @@ pub fn worktree_diff(path: &Path, limits: DiffLimits) -> Result<WorktreeDiff, Gi
         files,
         files_truncated,
     })
+}
+
+/// The working tree against `head_tree`, staged or not, untracked files included and ignored ones left out,
+/// renames paired: the one definition of "uncommitted" shared by [`worktree_diff`] and [`dirty_count`].
+fn worktree_changes<'r>(
+    repo: &'r Repository,
+    head_tree: Option<&Tree<'r>>,
+) -> Result<Diff<'r>, GitError> {
+    let mut opts = DiffOptions::new();
+    opts.context_lines(3)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true);
+    let mut diff = repo.diff_tree_to_workdir_with_index(head_tree, Some(&mut opts))?;
+    diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+    Ok(diff)
+}
+
+/// How many files `worktree_diff` lists for `repo`, without building their hunks and without the file limit.
+/// A repository with no working tree has none.
+pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
+    if repo.is_bare() {
+        return Ok(0);
+    }
+    let head_tree = match repo.head() {
+        Ok(h) => Some(h.peel_to_commit()?.tree()?),
+        Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let diff = worktree_changes(repo, head_tree.as_ref())?;
+    Ok(u32::try_from(diff.deltas().len()).unwrap_or(u32::MAX))
 }
 
 /// Every file of `diff`, up to the limit, with its counts and hunks; the flag

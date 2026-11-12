@@ -1,7 +1,9 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:001 (RFC 3339) 2026-11-01T04:20:02Z -->
+<!-- rev:002 (RFC 3339) 2026-11-12T03:45:32Z -->
 
-Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada, no construida** (2026-11-01). El plan
+Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`) se construye desde
+2026-11-12 y el resto no está construido. Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
+carpeta con guion bajo en el destino (R-1, R-2, R-11) y un solo archivo SQLite para todos los metadatos (R-12, R-19, R-20). El plan
 por slices está en [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md); la decisión que permite escribir en el
 árbol destino es [`adr/0002-organize-writes-only-its-own-destination-tree.md`](adr/0002-organize-writes-only-its-own-destination-tree.md).
 
@@ -19,8 +21,8 @@ Sounding:
 3. **Propone** un árbol `<destino>/<org>/<repo>` y, por grupo, cuál copia es la canónica y qué ramas aportará cada otra
    copia.
 4. **Aplica** el plan si la persona lo pide: crea el árbol, trae a cada repositorio consolidado las ramas de todas sus
-   copias (`copia/<ruta>/<rama>`), convierte en commit los cambios sin confirmar de cada copia, y escribe un informe
-   con lo que ya es seguro borrar. **Nunca borra, nunca hace push, nunca escribe en las copias.**
+   copias (`copia/<ruta>/<rama>`), convierte en commit los cambios sin confirmar de cada copia, y registra en el índice de
+   Sounding el informe con lo que ya es seguro borrar (R-19). **Nunca borra, nunca hace push, nunca escribe en las copias.**
 5. La persona fusiona las ramas `copia/*` con sus herramientas y borra las copias a mano.
 
 Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B:\.scripts\00-A_scan_git_repos.go` y
@@ -44,21 +46,31 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 ### 3.1 Identidad de proyecto
 
-- R-1 `origin` normalizado: minúsculas en host y owner, sin `.git` final, sin barra final, `ssh://git@host/`, `git@host:`
-  y `https://host/` se consideran iguales. Solo se normaliza el host `github.com` con owner y nombre
-  (`crates/git/src/lib.rs:174`, `github_repository`, ya parsea las dos formas); otro host conserva su URL normalizada
-  completa como clave y la org `_otros/<host>`.
-- R-2 Sin `origin`: la clave es el commit raíz (el commit sin padres alcanzable desde HEAD). Si la historia está
-  truncada por el límite de scan (`commits_truncated`, `crates/index/src/lib.rs:33`), el repositorio no se agrupa y se
-  informa como *sin clasificar*.
+- R-1 `origin` normalizado: minúsculas en host y owner, sin `.git` final, sin barra final, sin credenciales; `ssh://git@host/`,
+  `git@host:` y `https://host/` se consideran iguales (`crates/domain/src/origin.rs`, `normalize_origin`). Todo host se
+  trata como GitHub: la org es el owner (primer segmento de la ruta) y el repo el último, sea `github.com` u otro host
+  (`codeberg.org`, un Gitea local `127.0.0.1:3000`, …). La clave del proyecto conserva el host (`github:inovacc/omni`,
+  `codeberg.org:owner/repo`), así que dos hosts nunca se fusionan. La clave va en minúsculas, también el nombre del repo
+  (el destino es Windows y no distingue mayúsculas); la carpeta del repo conserva la grafía de la canónica. Un `origin`
+  sin host y owner (una ruta local) no da clave y se trata como sin `origin`. No existe carpeta `_otros`.
+- R-2 Sin `origin`: la clave es el commit raíz (el commit sin padres alcanzable desde HEAD; con varios, el más antiguo).
+  Un repositorio sin `origin` cuyo commit raíz es el de un proyecto CON `origin` entra a ese proyecto como una copia más
+  (no es un caso de fork, R-4). Si su commit raíz coincide con el de proyectos de `origin` distinto, no se elige uno y se
+  informa como *sin clasificar*. Los que no coinciden con ningún proyecto con `origin` se agrupan entre sí por commit
+  raíz (clave `root:<commit>`). Si la historia está truncada por el límite de scan (`commits_truncated`,
+  `crates/index/src/lib.rs:33`) o es un clon superficial, el repositorio no se agrupa y se informa como *sin clasificar*.
 - R-3 Un repositorio anidado nunca entra en un grupo ni en el plan. Se lista aparte como anidado, con su padre.
-- R-4 Dos repositorios con `origin` distinto pero el mismo commit raíz se informan como *posible fork* y no se agrupan.
+- R-4 Dos repositorios con `origin` distinto pero el mismo commit raíz se informan como *posible fork* y no se agrupan. Solo cuenta para dos `origin` distintos: un
+  repositorio sin `origin` con ese commit raíz no es un fork, se une al proyecto (R-2).
 
 ### 3.2 Aporte de cada copia
 
 - R-5 Por cada rama local de la copia: los commits alcanzables desde ella que no son alcanzables desde ninguna rama de
   la canónica. Se calcula con los commits indexados (`commits.oid`, `commits.parents`); si alguna de las dos historias
-  está truncada, el aporte se marca *desconocido* y la copia no se considera redundante.
+  está truncada, el aporte se marca *desconocido* y la copia no se considera redundante. Con la historia
+  truncada, el conteo es un mínimo («al menos N commits propios») y, sin ninguno probado, desconocido. El índice guarda los
+  commits alcanzables desde HEAD: un commit que solo una rama no-HEAD de la canónica alcanza no se reconoce, así que el
+  conteo puede sobrar pero nunca faltar, y *redundante* solo se dice cuando cada rama de la copia está dentro de la canónica.
 - R-6 Cambios sin confirmar: lo que hoy devuelve `sounding status` (`crates/cli/src/lib.rs:216`), incluidos los
   archivos no rastreados y excluido lo ignorado. Cuenta y lista de rutas.
 - R-7 Stashes: cada entrada de `refs/stash` con su mensaje.
@@ -73,10 +85,13 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 ### 3.4 Árbol destino
 
-- R-11 `<destino>/<org>/<repo>`, con `org` el owner de `origin` y `repo` su nombre. Sin `origin`: `<destino>/_sin-origin/<nombre-de-carpeta>`;
-  colisión de nombre: sufijo `-2`, `-3`.
-- R-12 El destino se rechaza si está dentro de un repositorio indexado, o si contiene un repositorio sin el marcador
-  `.sounding-organize.json` de Sounding (ADR-0002 regla 3).
+- R-11 `<destino>/<org>/<repo>`, con `org` el owner de `origin` y `repo` su nombre (R-1: también para otro host). Sin
+  `origin` (tras agrupar por commit raíz, R-2): `<destino>/<propietario>/<nombre-de-carpeta>`, con `<propietario>` la cuenta
+  de la persona, que entra por una opción del plan: el operador eligió su cuenta `dyammarcano` para estos (2026-11-12) y el
+  código no la fija. El índice los registra como sin remoto (`origin` nulo). El destino no tiene carpetas con guion bajo.
+  Colisión de nombre: sufijo `-2`, `-3`.
+- R-12 El destino se rechaza si está dentro de un repositorio indexado, o si contiene un repositorio y no está registrado
+  como destino propio de Sounding en el índice (R-20, ADR-0002 regla 3).
 - R-13 El repositorio consolidado nace como clone local de la canónica con **todas** sus ramas locales (no solo HEAD),
   sus tags, y `origin` igual al `origin` de la canónica. No se configura ningún upstream de push.
 
@@ -98,13 +113,15 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 ### 3.6 Informe de aplicación
 
-- R-19 `<destino>/ORGANIZE-REPORT.md` (registro puntual, sin rev tag) con: fecha, raíces de scan, por proyecto la
-  canónica y cada copia con sus ramas importadas y su aporte, la lista **"ya representadas en el destino, seguras de
-  borrar"** (las copias redundantes y las que aportaron todo sin aporte *desconocido*), la lista de anidados dejados en
-  su sitio, los posibles forks, los sin clasificar y los errores.
-- R-20 `<destino>/.sounding-organize.json`: marcador con versión del formato, fecha, raíces y, por repositorio
-  consolidado, la canónica y el hash del árbol de trabajo de cada copia cuyo wip se construyó (para R-18 y para
-  rehacer el wip solo si cambió).
+- R-19 El informe de aplicación es una tabla del índice de Sounding (`%LOCALAPPDATA%\Sounding\index.sqlite`), no un
+  archivo del destino: el diario de cada corrida con fecha, raíces de scan, por proyecto la canónica y cada copia con sus
+  ramas importadas y su aporte, la lista **"ya representadas en el destino, seguras de borrar"** (las copias redundantes
+  y las que aportaron todo sin aporte *desconocido*), los anidados dejados en su sitio, los posibles forks, los sin
+  clasificar y los errores. Su código es del slice 3.
+- R-20 El destino queda registrado en el índice como propio de Sounding (tabla del índice: versión del formato, fecha,
+  raíces y, por repositorio consolidado, la canónica y el hash del árbol de trabajo de cada copia cuyo wip se construyó,
+  para R-18 y para rehacer el wip solo si cambió). No se escribe en el destino ningún archivo marcador ni informe: un
+  solo archivo SQLite guarda todos los metadatos (operador, 2026-11-12). Su código es del slice 3.
 
 ### 3.7 Lo que nunca hace
 
@@ -116,7 +133,8 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 | Superficie | Forma | Slice |
 |---|---|---|
-| Índice | columnas `origin`, `origin_key`, `root_commit`, `dirty_count`, `stash_count`, `nested_in` en `repositories` (migración nueva en `MIGRATIONS`, `crates/index/src/lib.rs:26`) | 1 |
+| Índice | columnas `origin`, `origin_key`, `root_commit`, `dirty_count`, `stash_count`, `nested_in` en `repositories` y tabla `stashes` (migración nueva en `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` y `stash_count` son nulos hasta que un scan de esta versión los lee: nulo es desconocido, nunca cero | 1 |
+| Índice | tablas del diario de aplicación y del destino registrado como propio (R-19, R-20) | 3 |
 | CLI | `sounding duplicates [--json]`: grupos con copias, aporte y veredicto | 1 |
 | CLI | `sounding organize --dest <carpeta> [--root <raíz>...] [--canonical <proyecto>=<ruta>] [--json]`: imprime el plan, no escribe | 2 |
 | CLI | `sounding organize --dest <carpeta> --apply`: ejecuta el plan y escribe el informe | 3 |
@@ -157,7 +175,9 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 }
 ```
 
-`verdict` ∈ `redundante` | `aporta` | `desconocido`. En `organize --apply`, cada copia añade `imported: [refs]`,
+`verdict` ∈ `redundante` | `aporta` | `desconocido`. En el slice 1 `duplicates` no tiene `roots`, `destination` ni
+`target_ref`, y añade `canonical_head`, `canonical_dirty` y `canonical_stashes` al proyecto; `org` es `null` sin `origin`;
+`stashes`, `dirty` y `own_commits` son `null` cuando no se pudieron leer o contar. En `organize --apply`, cada copia añade `imported: [refs]`,
 `skipped: [refs]`, `conflicts: [refs]`.
 
 ## 6. Datos reales para probar (en esta máquina, 2026-11-01)
@@ -169,7 +189,7 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 | dyammarcano/weaver | `projects\projects\weaver` (rama `chore/next-steps-2026-07-01-b`, 5 ramas locales) y `My Drive_2\acer\projects\weaver` (main 308 ahead, 1289 sucios) | aporte real en ambas; nadie redundante |
 | inovacc/tse-data | `B:\golang\tse-data` y `B:\golang\tse-data-parquet`, mismo HEAD, ramas distintas | mismo proyecto, dos ramas, ninguna redundante por sucios |
 | inovacc/crates | 13 copias, 12 anidadas | solo `B:\rust\inovacc-crates` y `B:\inovacc\crates` entran al grupo; el resto en `nested` |
-| sin origin | 149 | van a `_sin-origin/`, agrupados solo por commit raíz |
+| sin origin | 149 | se agrupan por commit raíz (los que lo comparten con un proyecto con `origin` se unen a él, R-2); van a `<destino>/<propietario>/<carpeta>` (R-11) |
 
 ## 7. Fuera de alcance
 

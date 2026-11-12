@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot};
+use domain::origin::normalize_origin;
+use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Debug, thiserror::Error)]
@@ -122,6 +123,25 @@ CREATE TABLE security_events (
     event TEXT NOT NULL
 );
 ",
+    // Organizar, slice 1: what identifies a repository as one copy of a project. dirty_count and stash_count are
+    // NULL until a scan with this version reads them (NULL means unknown, never zero); nested_in is the indexed
+    // repository whose working tree holds this one.
+    r"
+ALTER TABLE repositories ADD COLUMN origin TEXT;
+ALTER TABLE repositories ADD COLUMN origin_key TEXT;
+ALTER TABLE repositories ADD COLUMN root_commit TEXT;
+ALTER TABLE repositories ADD COLUMN dirty_count INTEGER;
+ALTER TABLE repositories ADD COLUMN stash_count INTEGER;
+ALTER TABLE repositories ADD COLUMN nested_in INTEGER REFERENCES repositories(id) ON DELETE SET NULL;
+CREATE TABLE stashes (
+    repo_id INTEGER NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    idx     INTEGER NOT NULL,
+    oid     TEXT NOT NULL,
+    message TEXT NOT NULL,
+    PRIMARY KEY (repo_id, idx)
+);
+CREATE INDEX repositories_by_origin_key ON repositories(origin_key);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -161,7 +181,7 @@ pub fn default_path() -> std::path::PathBuf {
 }
 
 /// Summary row for one indexed repository.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RepositoryRow {
     pub id: i64,
     pub root: String,
@@ -171,6 +191,26 @@ pub struct RepositoryRow {
     pub files: i64,
     pub commits_truncated: bool,
     pub scanned_at: i64,
+    /// The `origin` URL as configured, which can carry credentials: not for display.
+    pub origin: Option<String>,
+    /// The project identity of `origin` ([`domain::origin::normalize_origin`]); `None` without a usable origin.
+    pub origin_key: Option<String>,
+    /// The oldest parentless commit reachable from HEAD; `None` when it could not be told.
+    pub root_commit: Option<String>,
+    /// Uncommitted files; `None` when never read (a row scanned by an older version, or an unreadable tree).
+    pub dirty_count: Option<u32>,
+    /// Stash entries; `None` when never read.
+    pub stash_count: Option<u32>,
+    /// The indexed repository whose working tree contains this one (submodule, vendored copy, linked worktree).
+    pub nested_in: Option<i64>,
+}
+
+/// A commit's place in the history graph: what Organizar needs to compare two copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitNode {
+    pub oid: String,
+    pub parents: Vec<String>,
+    pub committer_time: i64,
 }
 
 /// A knowledge-base document Lumi wrote about a repository, as kept in the index.
@@ -252,6 +292,44 @@ fn like_literal(q: &str) -> String {
     q.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// A path compared the way Windows does: separators as `/`, no trailing one, lowercase.
+fn path_key(path: &str) -> String {
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// `child` is inside the folder `parent`: a whole folder name, not a shared text prefix.
+fn is_under(child: &str, parent: &str) -> bool {
+    child.len() > parent.len()
+        && child.starts_with(parent)
+        && child.as_bytes().get(parent.len()) == Some(&b'/')
+}
+
+/// Sets `nested_in` for the repository just saved at `root` and for every indexed repository inside its
+/// working tree: the repository whose root is the longest folder above it (a submodule, a vendored copy, a
+/// linked worktree). Only those can change when `root` is saved, so a scan of a whole disk stays linear.
+fn relink_nested(tx: &rusqlite::Transaction<'_>, id: i64, root: &str) -> Result<(), IndexError> {
+    let all: Vec<(i64, String)> = tx
+        .prepare("SELECT id, root FROM repositories")?
+        .query_map([], |r| Ok((r.get(0)?, path_key(&r.get::<_, String>(1)?))))?
+        .collect::<Result<_, _>>()?;
+    let saved = path_key(root);
+    for (repo, key) in all
+        .iter()
+        .filter(|(repo, key)| *repo == id || is_under(key, &saved))
+    {
+        let parent = all
+            .iter()
+            .filter(|(other, other_key)| other != repo && is_under(key, other_key))
+            .max_by_key(|(_, other_key)| other_key.len())
+            .map(|(other, _)| *other);
+        tx.execute(
+            "UPDATE repositories SET nested_in = ?1 WHERE id = ?2",
+            params![parent, repo],
+        )?;
+    }
+    Ok(())
 }
 
 pub struct Index {
@@ -400,17 +478,37 @@ impl Index {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let root = snap.root.to_string_lossy();
+        let origin_key = snap
+            .origin
+            .as_deref()
+            .and_then(normalize_origin)
+            .map(|k| k.key);
         let tx = self.conn.transaction()?;
         let id: i64 = tx.query_row(
-            "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at,
+                 origin, origin_key, root_commit, dirty_count, stash_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(root) DO UPDATE SET head = excluded.head, head_ref = excluded.head_ref,
-                 commits_truncated = excluded.commits_truncated, scanned_at = excluded.scanned_at
+                 commits_truncated = excluded.commits_truncated, scanned_at = excluded.scanned_at,
+                 origin = excluded.origin, origin_key = excluded.origin_key,
+                 root_commit = excluded.root_commit, dirty_count = excluded.dirty_count,
+                 stash_count = excluded.stash_count
              RETURNING id",
-            params![root, snap.head, snap.head_ref, snap.commits_truncated, now],
+            params![
+                root,
+                snap.head,
+                snap.head_ref,
+                snap.commits_truncated,
+                now,
+                snap.origin,
+                origin_key,
+                snap.root_commit,
+                snap.dirty_count,
+                snap.stash_count()
+            ],
             |r| r.get(0),
         )?;
-        for table in ["commits", "refs", "files"] {
+        for table in ["commits", "refs", "files", "stashes"] {
             tx.execute(&format!("DELETE FROM {table} WHERE repo_id = ?1"), [id])?;
         }
         {
@@ -443,7 +541,14 @@ impl Index {
             for f in &snap.files {
                 stmt.execute(params![id, f.path, f.size as i64, f.blob_id])?;
             }
+            let mut stmt = tx.prepare(
+                "INSERT INTO stashes (repo_id, idx, oid, message) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for st in &snap.stashes {
+                stmt.execute(params![id, st.index as i64, st.oid, st.message])?;
+            }
         }
+        relink_nested(&tx, id, &root)?;
         tx.commit()?;
         Ok(id)
     }
@@ -456,7 +561,8 @@ impl Index {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.root, r.head, r.head_ref, r.commits_truncated, r.scanned_at,
                     (SELECT COUNT(*) FROM commits c WHERE c.repo_id = r.id),
-                    (SELECT COUNT(*) FROM files f WHERE f.repo_id = r.id)
+                    (SELECT COUNT(*) FROM files f WHERE f.repo_id = r.id),
+                    r.origin, r.origin_key, r.root_commit, r.dirty_count, r.stash_count, r.nested_in
              FROM repositories r ORDER BY r.root",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -469,6 +575,49 @@ impl Index {
                 scanned_at: r.get(5)?,
                 commits: r.get(6)?,
                 files: r.get(7)?,
+                origin: r.get(8)?,
+                origin_key: r.get(9)?,
+                root_commit: r.get(10)?,
+                dirty_count: r.get(11)?,
+                stash_count: r.get(12)?,
+                nested_in: r.get(13)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The stash entries recorded for a repository, newest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn stashes(&self, repo_id: i64) -> Result<Vec<StashInfo>, IndexError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT idx, oid, message FROM stashes WHERE repo_id = ?1 ORDER BY idx")?;
+        let rows = stmt.query_map([repo_id], |r| {
+            Ok(StashInfo {
+                index: r.get::<_, i64>(0)? as usize,
+                oid: r.get(1)?,
+                message: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every indexed commit of a repository as a graph node, without the author and summary text.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn commit_graph(&self, repo_id: i64) -> Result<Vec<CommitNode>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT oid, parents, committer_time FROM commits WHERE repo_id = ?1 ORDER BY ord",
+        )?;
+        let rows = stmt.query_map([repo_id], |r| {
+            let parents: String = r.get(1)?;
+            Ok(CommitNode {
+                oid: r.get(0)?,
+                parents: parents.split_whitespace().map(str::to_owned).collect(),
+                committer_time: r.get(2)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -868,6 +1017,10 @@ mod tests {
                 })
                 .collect(),
             commits_truncated: false,
+            origin: None,
+            root_commit: None,
+            dirty_count: None,
+            stashes: Vec::new(),
         }
     }
 
@@ -901,6 +1054,164 @@ mod tests {
         assert_eq!(idx.repositories()?.len(), 1);
         drop(idx);
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    fn identified(root: &str, origin: Option<&str>) -> RepoSnapshot {
+        let mut s = snap("c0", 3);
+        s.root = PathBuf::from(root);
+        s.origin = origin.map(str::to_owned);
+        s.root_commit = Some("c2".to_owned());
+        s.dirty_count = Some(4);
+        s.stashes = vec![
+            StashInfo {
+                index: 0,
+                oid: "s0".to_owned(),
+                message: "WIP on main".to_owned(),
+            },
+            StashInfo {
+                index: 1,
+                oid: "s1".to_owned(),
+                message: "On dev: try".to_owned(),
+            },
+        ];
+        s
+    }
+
+    #[test]
+    fn identity_is_stored_and_read_back() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let id = idx.save_snapshot(&identified(
+            "C:/w/omni",
+            Some("git@github.com:Inovacc/Omni.git"),
+        ))?;
+        let rows = idx.repositories()?;
+        let row = &rows[0];
+        assert_eq!(
+            row.origin.as_deref(),
+            Some("git@github.com:Inovacc/Omni.git")
+        );
+        assert_eq!(row.origin_key.as_deref(), Some("github:inovacc/omni"));
+        assert_eq!(row.root_commit.as_deref(), Some("c2"));
+        assert_eq!(row.dirty_count, Some(4));
+        assert_eq!(row.stash_count, Some(2));
+        assert_eq!(row.nested_in, None);
+        let stashes = idx.stashes(id)?;
+        assert_eq!(stashes.len(), 2);
+        assert_eq!(stashes[1].message, "On dev: try");
+        let graph = idx.commit_graph(id)?;
+        assert_eq!(graph.len(), 3);
+        assert_eq!(graph[0].oid, "c0");
+        assert_eq!(graph[0].parents, ["c1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_rescan_replaces_the_stashes_and_a_missing_origin_stays_none() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let id = idx.save_snapshot(&identified("C:/w/omni", Some("https://github.com/a/b")))?;
+        let mut again = identified("C:/w/omni", None);
+        again.stashes.truncate(1);
+        again.dirty_count = None;
+        assert_eq!(idx.save_snapshot(&again)?, id);
+        let row = idx.repositories()?.remove(0);
+        assert_eq!((row.origin, row.origin_key), (None, None));
+        assert_eq!(row.stash_count, Some(1));
+        assert_eq!(row.dirty_count, None, "unknown stays unknown, not zero");
+        assert_eq!(idx.stashes(id)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_from_the_previous_schema_keeps_rows_and_adds_the_columns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir =
+            std::env::temp_dir().join(format!("sounding-index-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("old.sqlite");
+        let previous = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path)?;
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql)?;
+            }
+            conn.pragma_update(None, "user_version", previous as i64)?;
+            conn.execute(
+                "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at)
+                 VALUES ('C:/old/repo', 'abc', 'refs/heads/main', 0, 5)",
+                [],
+            )?;
+        }
+        let idx = Index::open(&path)?;
+        let rows = idx.repositories()?;
+        assert_eq!(rows.len(), 1, "the old row survives");
+        assert_eq!(rows[0].root, "C:/old/repo");
+        assert_eq!(rows[0].head.as_deref(), Some("abc"));
+        assert_eq!(rows[0].origin, None);
+        assert_eq!(
+            rows[0].dirty_count, None,
+            "never read is unknown, not clean"
+        );
+        assert_eq!(rows[0].stash_count, None);
+        assert_eq!(rows[0].nested_in, None);
+        assert!(idx.stashes(rows[0].id)?.is_empty());
+        drop(idx);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    fn nested_of(idx: &Index, root: &str) -> Result<Option<String>, IndexError> {
+        let rows = idx.repositories()?;
+        let Some(row) = rows.iter().find(|r| r.root == root) else {
+            return Ok(Some("(row missing)".to_owned()));
+        };
+        Ok(row
+            .nested_in
+            .and_then(|id| rows.iter().find(|r| r.id == id).map(|r| r.root.clone())))
+    }
+
+    #[test]
+    fn nesting_is_found_whichever_repository_is_indexed_first() -> Result<(), IndexError> {
+        let roots = [
+            "C:/w/warden",
+            "C:/w/warden/crates",
+            "C:/w/warden/crates/core",
+            "C:/w/warden2",
+        ];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 2, 0]] {
+            let mut idx = Index::open_in_memory()?;
+            for i in order {
+                idx.save_snapshot(&identified(roots[i], None))?;
+            }
+            assert_eq!(nested_of(&idx, roots[0])?, None, "{order:?}");
+            assert_eq!(
+                nested_of(&idx, roots[1])?.as_deref(),
+                Some(roots[0]),
+                "{order:?}"
+            );
+            assert_eq!(
+                nested_of(&idx, roots[2])?.as_deref(),
+                Some(roots[1]),
+                "the nearest indexed parent wins: {order:?}"
+            );
+            assert_eq!(
+                nested_of(&idx, roots[3])?,
+                None,
+                "warden2 only shares a text prefix with warden: {order:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forgetting_the_parent_unnests_the_child() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let parent = idx.save_snapshot(&identified("C:/w/warden", None))?;
+        idx.save_snapshot(&identified("C:/w/warden/crates", None))?;
+        assert!(nested_of(&idx, "C:/w/warden/crates")?.is_some());
+        assert!(idx.remove_repository(parent)?);
+        assert_eq!(nested_of(&idx, "C:/w/warden/crates")?, None);
         Ok(())
     }
 

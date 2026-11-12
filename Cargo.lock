@@ -743,7 +743,10 @@ dependencies = [
  "clap",
  "domain",
  "git",
+ "git2",
  "index",
+ "organize",
+ "serde_json",
 ]
 
 [[package]]
@@ -3484,6 +3487,17 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "organize"
+version = "0.1.0"
+dependencies = [
+ "domain",
+ "index",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

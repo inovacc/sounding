@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
-use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot};
+use domain::origin::without_credentials;
+use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
 pub use search::{
     Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
@@ -118,9 +119,18 @@ pub fn canonical_root(path: &Path) -> Result<PathBuf, GitError> {
     })
 }
 
+/// Folders `discover` never enters, wherever they are, compared without regard to case: the Windows recycle
+/// bin and system folder, and the dependency and build folders that hold copies of other people's repositories.
+const SKIPPED_DIRS: [&str; 4] = [
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "node_modules",
+    "target",
+];
+
 /// Finds Git working trees at or under `root`, descending at most `max_depth`
-/// directory levels. Symlinked directories are not followed, and a repository's
-/// own subtree is not searched for nested repositories.
+/// directory levels (`usize::MAX` for no limit). Symlinked directories are not followed, the folders in
+/// [`SKIPPED_DIRS`] are not entered, and a repository's own subtree is not searched for nested repositories.
 ///
 /// # Errors
 /// Fails only when `root` itself cannot be resolved; unreadable subdirectories are skipped.
@@ -141,13 +151,19 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
         };
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() && !ft.is_symlink() {
+            if ft.is_dir() && !ft.is_symlink() && !is_skipped(&entry.file_name()) {
                 stack.push((entry.path(), depth + 1));
             }
         }
     }
     found.sort();
     Ok(found)
+}
+
+fn is_skipped(name: &std::ffi::OsStr) -> bool {
+    SKIPPED_DIRS
+        .iter()
+        .any(|skipped| name.eq_ignore_ascii_case(skipped))
 }
 
 fn open(path: &Path) -> Result<Repository, GitError> {
@@ -447,7 +463,7 @@ fn is_searchable_text(path: &str) -> bool {
 /// # Errors
 /// Fails when `path` is not a repository or its object database cannot be read.
 pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitError> {
-    let repo = open(path)?;
+    let mut repo = open(path)?;
     let root = repo
         .workdir()
         .map(Path::to_path_buf)
@@ -481,9 +497,59 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         head_ref,
         refs,
         files,
+        root_commit: root_commit(&commits, commits_truncated, repo.is_shallow()),
+        origin: read_origin(&repo)?,
+        // Git could not read the working tree (a path too long, a denied folder): unknown, and the index
+        // keeps it unknown instead of calling the copy clean.
+        dirty_count: diff::dirty_count(&repo).ok(),
+        stashes: read_stashes(&mut repo)?,
         commits,
         commits_truncated,
     })
+}
+
+/// The URL of the `origin` remote as configured, without the user and password of an `http(s)` URL (they can be
+/// a token, and the index is not a place for one); `None` when there is no `origin` or it has no URL.
+fn read_origin(repo: &Repository) -> Result<Option<String>, GitError> {
+    match repo.find_remote("origin") {
+        Ok(remote) => Ok(remote.url().map(without_credentials)),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The stash, newest first.
+fn read_stashes(repo: &mut Repository) -> Result<Vec<StashInfo>, GitError> {
+    let mut stashes = Vec::new();
+    // `stash_foreach` takes `&mut Repository` because libgit2's `git_stash_foreach` does; it only reads
+    // `refs/stash` and its reflog. Nothing is written, which the `.git` bytes test in this file checks.
+    repo.stash_foreach(|index, message, oid| {
+        stashes.push(StashInfo {
+            index,
+            oid: oid.to_string(),
+            message: message.to_owned(),
+        });
+        true
+    })?;
+    Ok(stashes)
+}
+
+/// The oldest commit with no parent among `commits`; with several, the earliest by committer time. `None`
+/// when the walk was cut or the clone is shallow (the commit found would only be the cut's edge), or there is
+/// no commit.
+fn root_commit(commits: &[CommitInfo], truncated: bool, shallow: bool) -> Option<String> {
+    if truncated || shallow {
+        return None;
+    }
+    commits
+        .iter()
+        .filter(|c| c.parents.is_empty())
+        .min_by(|a, b| {
+            a.committer_time
+                .cmp(&b.committer_time)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|c| c.id.clone())
 }
 
 fn read_refs(repo: &Repository) -> Result<Vec<RefInfo>, GitError> {
@@ -563,4 +629,231 @@ fn read_files(repo: &Repository, commit: Oid) -> Result<Vec<FileEntry>, GitError
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sounding-git-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create folder");
+        dir
+    }
+
+    fn sig() -> git2::Signature<'static> {
+        git2::Signature::now("test", "test@example.invalid").expect("signature")
+    }
+
+    /// Stages everything in the working tree and commits it on HEAD; the commit id.
+    fn commit_all(repo: &Repository, message: &str) -> String {
+        let mut index = repo.index().expect("index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("add");
+        index.write().expect("write index");
+        let tree = repo
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("find tree");
+        let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        let id = repo
+            .commit(Some("HEAD"), &sig(), &sig(), message, &tree, &parents)
+            .expect("commit");
+        id.to_string()
+    }
+
+    /// Every file under `.git` with its bytes.
+    fn dot_git_bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for entry in fs::read_dir(dir).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push((path.clone(), fs::read(&path).expect("read")));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&dir.join(".git"), &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_snapshot_reads_origin_root_commit_uncommitted_files_and_the_stash() {
+        let dir = scratch("identity");
+        let mut repo = Repository::init(&dir).expect("init");
+        fs::write(dir.join(".gitignore"), "ignored.log\n").expect("write");
+        fs::write(dir.join("a.txt"), "one\n").expect("write");
+        let root_commit = commit_all(&repo, "root");
+        fs::write(dir.join("b.txt"), "b\n").expect("write");
+        let head = commit_all(&repo, "second");
+        repo.remote("origin", "https://github.com/Inovacc/Omni.git")
+            .expect("remote");
+        repo.remote("backup", "https://example.invalid/other.git")
+            .expect("remote");
+        fs::write(dir.join("a.txt"), "stashed change\n").expect("write");
+        repo.stash_save(&sig(), "wip one", None).expect("stash");
+        // Left in the working tree: a modified tracked file, an untracked one, one inside a new folder,
+        // and an ignored one that must not count.
+        fs::write(dir.join("a.txt"), "three\n").expect("write");
+        fs::write(dir.join("untracked.txt"), "u\n").expect("write");
+        fs::create_dir_all(dir.join("sub")).expect("mkdir");
+        fs::write(dir.join("sub").join("deep.txt"), "d\n").expect("write");
+        fs::write(dir.join("ignored.log"), "i\n").expect("write");
+
+        let before = dot_git_bytes(&dir);
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+
+        assert_eq!(snap.head.as_deref(), Some(head.as_str()));
+        assert_eq!(
+            snap.origin.as_deref(),
+            Some("https://github.com/Inovacc/Omni.git"),
+            "origin, not another remote"
+        );
+        assert_eq!(snap.root_commit.as_deref(), Some(root_commit.as_str()));
+        assert_eq!(
+            snap.dirty_count,
+            Some(3),
+            "a.txt, untracked.txt and sub/deep.txt; not ignored.log"
+        );
+        let status = worktree_diff(&dir, DiffLimits::default()).expect("status");
+        assert_eq!(
+            snap.dirty_count,
+            Some(status.files.len() as u32),
+            "the count is what `sounding status` lists"
+        );
+        assert_eq!(snap.stash_count(), 1);
+        assert_eq!(snap.stashes[0].index, 0);
+        assert!(
+            snap.stashes[0].message.contains("wip one"),
+            "{:?}",
+            snap.stashes[0]
+        );
+        assert_eq!(snap.stashes[0].oid.len(), 40);
+        assert_eq!(
+            dot_git_bytes(&dir),
+            before,
+            "reading must not write under .git"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_origin_kept_has_no_credentials() {
+        let dir = scratch("creds");
+        let repo = Repository::init(&dir).expect("init");
+        let password = "pass-word-123";
+        repo.remote(
+            "origin",
+            &format!("https://dyamm:{password}@github.com/inovacc/omni.git"),
+        )
+        .expect("remote");
+        fs::write(
+            dir.join("a.txt"),
+            "one
+",
+        )
+        .expect("write");
+        commit_all(&repo, "root");
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(
+            snap.origin.as_deref(),
+            Some("https://github.com/inovacc/omni.git")
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_clean_repository_without_origin_has_none_of_it() {
+        let dir = scratch("clean");
+        let repo = Repository::init(&dir).expect("init");
+        fs::write(dir.join("a.txt"), "one\n").expect("write");
+        commit_all(&repo, "root");
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.origin, None);
+        assert_eq!(snap.dirty_count, Some(0));
+        assert_eq!(snap.stash_count(), 0);
+        assert!(snap.root_commit.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cut_walk_has_no_root_commit() {
+        let dir = scratch("cut");
+        let repo = Repository::init(&dir).expect("init");
+        for n in 0..3 {
+            fs::write(dir.join("a.txt"), format!("{n}\n")).expect("write");
+            commit_all(&repo, "step");
+        }
+        let cut = snapshot(&dir, ScanLimits { max_commits: 2 }).expect("snapshot");
+        assert!(cut.commits_truncated);
+        assert_eq!(
+            cut.root_commit, None,
+            "the root cannot be told from a cut walk"
+        );
+        let whole = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert!(whole.root_commit.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn with_several_parentless_commits_the_oldest_is_the_root() {
+        let commit = |id: &str, parents: &[&str], time: i64| CommitInfo {
+            id: id.to_owned(),
+            parents: parents.iter().map(|p| (*p).to_owned()).collect(),
+            author_name: String::new(),
+            author_email: String::new(),
+            author_time: time,
+            committer_time: time,
+            summary: String::new(),
+        };
+        let commits = [
+            commit("m", &["a", "b"], 30),
+            commit("a", &[], 20),
+            commit("b", &[], 10),
+        ];
+        assert_eq!(root_commit(&commits, false, false).as_deref(), Some("b"));
+        assert_eq!(root_commit(&commits, true, false), None, "cut walk");
+        assert_eq!(root_commit(&commits, false, true), None, "shallow clone");
+        assert_eq!(root_commit(&[], false, false), None, "no commits");
+    }
+
+    #[test]
+    fn discover_skips_junk_folders_and_goes_as_deep_as_asked() {
+        let dir = scratch("discover");
+        for rel in [
+            "top/.git",
+            "a/b/c/d/deep/.git",
+            "node_modules/pkg/.git",
+            "x/target/inner/.git",
+            "$RECYCLE.BIN/s/.git",
+            "System Volume Information/r/.git",
+        ] {
+            fs::create_dir_all(dir.join(rel)).expect("mkdir");
+        }
+        let root = canonical_root(&dir).expect("root");
+        let shown = |max_depth| -> Vec<String> {
+            discover(&dir, max_depth)
+                .expect("discover")
+                .iter()
+                .map(|p| {
+                    p.strip_prefix(&root)
+                        .expect("inside")
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                })
+                .collect()
+        };
+        assert_eq!(
+            shown(usize::MAX),
+            ["a/b/c/d/deep", "top"],
+            "no limit; junk folders skipped"
+        );
+        assert_eq!(shown(1), ["top"], "depth still limits when it is asked to");
+        let _ = fs::remove_dir_all(dir);
+    }
 }
