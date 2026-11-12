@@ -1,0 +1,9 @@
+[submodule "shared/codegraph"]
+	path = shared/codegraph
+	url = https://github.com/inovacc-shared/codegraph.git
+[submodule "shared/complexity"]
+	path = shared/complexity
+	url = https://github.com/inovacc-shared/complexity.git
+[submodule "shared/gate"]
+	path = shared/gate
+	url = https://github.com/inovacc-shared/gate.git

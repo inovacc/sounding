@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["shared"]
 resolver = "3"
 members = ["crates/domain", "crates/git", "crates/index", "crates/cli", "crates/app"]
 
@@ -13,7 +14,7 @@ domain = { path = "crates/domain" }
 git = { path = "crates/git" }
 index = { path = "crates/index" }
 cli = { path = "crates/cli" }
-complexity = { path = "../../crates/complexity/complexity" }
+complexity = { path = "shared/complexity/complexity" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
@@ -37,9 +38,9 @@ sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # CodeGraph's extraction kernel, ported to Rust: github.com/inovacc-shared/codegraph, mounted as a submodule at
 # crates/inovacc/codegraph (pinned commit; update it deliberately).
-codegraph = { path = "../../crates/inovacc/codegraph" }
+codegraph = { path = "shared/codegraph" }
 # Lumi's gate credential core (spec/19): github.com/inovacc-shared/gate, submodule at crates/inovacc/gate.
-gate = { path = "../../crates/inovacc/gate", features = ["os-keyring"] }
+gate = { path = "shared/gate", features = ["os-keyring"] }
 
 # Argon2id at the gate's cost (64 MiB, t = 3) takes seconds per hash unoptimized; a dev build hashes as a release one.
 [profile.dev.package.argon2]
