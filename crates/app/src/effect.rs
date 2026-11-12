@@ -49,6 +49,11 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("add_folder", Effect::ReadOnly),
     ("duplicates_report", Effect::ReadOnly),
     ("repository_states", Effect::ReadOnly),
+    // Organizar slice 2: the plan reads the index and the destination and writes nothing.
+    ("organize_plan", Effect::ReadOnly),
+    // Organizar slice 3: creates repositories and refs under the destination, outside Sounding's own index. It never
+    // writes a source. The destructive-class act the person approves: gate ACTIVE plus a grant.
+    ("organize_apply", Effect::Gated),
     // Uploads paths and symbol signatures to api.inovacc.dev: it writes outside Sounding's own index.
     ("knowledge_index", Effect::Gated),
 ];
@@ -250,7 +255,12 @@ mod tests {
 
     #[test]
     fn the_organizar_tools_are_read_only_so_a_session_needs_no_pin_for_them() {
-        for tool in ["add_folder", "duplicates_report", "repository_states"] {
+        for tool in [
+            "add_folder",
+            "duplicates_report",
+            "repository_states",
+            "organize_plan",
+        ] {
             assert_eq!(effect_of(tool), Effect::ReadOnly, "{tool}");
             assert_eq!(
                 verdict(tool, &session(), State::Uninitialized, false),
@@ -258,8 +268,38 @@ mod tests {
                 "{tool}"
             );
         }
-        // The destination plan and the apply step are not tools yet; a name for one would be gated.
+    }
+
+    #[test]
+    fn organize_apply_writes_outside_the_index_so_it_needs_the_gate_and_a_grant() {
         assert_eq!(effect_of("organize_apply"), Effect::Gated);
+        let ran = Cell::new(false);
+        for state in [State::Uninitialized, State::PinEnrollment, State::Active] {
+            let out = guarded_with("organize_apply", &session(), state, false, || {
+                ran.set(true);
+                json!({})
+            });
+            assert!(!ran.get(), "{state:?}");
+            assert!(
+                out["error"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("necesita el permiso")),
+                "{out}"
+            );
+        }
+        assert_eq!(
+            verdict("organize_apply", &session(), State::Uninitialized, true),
+            Verdict::NeedsGate
+        );
+        assert_eq!(
+            verdict("organize_apply", &session(), State::Active, true),
+            Verdict::Run
+        );
+        guarded_with("organize_apply", &session(), State::Active, true, || {
+            ran.set(true);
+            json!({})
+        });
+        assert!(ran.get());
     }
 
     #[test]

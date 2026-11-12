@@ -49,6 +49,21 @@ pub struct History {
 pub fn group<E>(
     rows: &[RepositoryRow],
     generated_at: String,
+    load: impl FnMut(&RepositoryRow) -> Result<History, E>,
+) -> Result<Report, E> {
+    group_min(rows, generated_at, 2, load)
+}
+
+/// [`group`] keeping projects of at least `min_copies` repositories: the destination plan passes 1, because a
+/// project with one copy still has a place in the destination. History is loaded only for projects of two or more
+/// copies; a lone repository is its own canonical copy and has nothing to compare.
+///
+/// # Errors
+/// Whatever `load` fails with.
+pub fn group_min<E>(
+    rows: &[RepositoryRow],
+    generated_at: String,
+    min_copies: usize,
     mut load: impl FnMut(&RepositoryRow) -> Result<History, E>,
 ) -> Result<Report, E> {
     let roots_by_id: HashMap<i64, &str> = rows.iter().map(|r| (r.id, r.root.as_str())).collect();
@@ -127,14 +142,18 @@ pub fn group<E>(
 
     let mut projects = Vec::new();
     for (key, mut entries) in by_key {
-        if entries.len() < 2 {
+        if entries.len() < min_copies.max(1) {
             continue;
         }
         entries.sort_by(|a, b| a.row.root.cmp(&b.row.root));
-        let histories = entries
-            .iter()
-            .map(|e| load(e.row))
-            .collect::<Result<Vec<_>, E>>()?;
+        let histories = if entries.len() == 1 {
+            vec![History::default()]
+        } else {
+            entries
+                .iter()
+                .map(|e| load(e.row))
+                .collect::<Result<Vec<_>, E>>()?
+        };
         projects.push(project(key, &entries, &histories));
     }
 

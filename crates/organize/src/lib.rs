@@ -1,15 +1,23 @@
-//! Organizar, slice 1: which indexed repositories are the same project, and what each extra copy still holds
-//! (`docs/ORGANIZE.md` R-1 to R-9). Everything is decided here from the index's data; nothing reads or writes a
-//! repository. The command line, the window and the agents all call [`duplicates`] and print or serialize the
-//! [`Report`] it returns.
+//! Organizar: which indexed repositories are the same project, and what each extra copy still holds
+//! (`docs/ORGANIZE.md` R-1 to R-9; [`duplicates`], slice 1), where each project goes in the destination tree and what
+//! the destination already holds ([`plan()`], slice 2), and the step that writes it ([`apply()`], slice 3, the one
+//! place in Sounding that writes a repository: only under the destination, never a source; ADR-0002). The command
+//! line, the window and the agents all call these and print or serialize what they return.
 
+mod apply;
 mod group;
+mod plan;
 mod report;
 mod slug;
 mod states;
 
+pub use apply::{ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply};
 pub use domain::origin::{OriginKey, normalize_origin};
-pub use group::{History, Node, group};
+pub use group::{History, Node, group, group_min};
+pub use plan::{
+    Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
+    plan, plan_with,
+};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
 pub use states::{Entry, LIST_CAP, States, states};
@@ -21,6 +29,14 @@ use index::{Index, IndexError};
 pub enum OrganizeError {
     #[error("the index could not be read")]
     Index(#[from] IndexError),
+    #[error("a repository could not be opened")]
+    Open(#[from] git::GitError),
+    #[error("git failed")]
+    Git(#[from] git2::Error),
+    #[error("the file system failed")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// The duplicates report for everything the index holds.
@@ -29,25 +45,28 @@ pub enum OrganizeError {
 /// Fails when the index cannot be read.
 pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
     let rows = index.repositories()?;
-    let report = group(&rows, now_rfc3339(), |row| {
-        Ok::<_, IndexError>(History {
-            nodes: index
-                .commit_graph(row.id)?
-                .into_iter()
-                .map(|c| Node {
-                    oid: c.oid,
-                    parents: c.parents,
-                    committer_time: c.committer_time,
-                })
-                .collect(),
-            refs: index.refs(row.id)?,
-            stash_oids: index.stashes(row.id)?.into_iter().map(|s| s.oid).collect(),
-        })
-    })?;
+    let report = group(&rows, now_rfc3339(), |row| history_of(index, row))?;
     Ok(report)
 }
 
-fn now_rfc3339() -> String {
+/// What the index holds of one repository's history, for the comparison.
+fn history_of(index: &Index, row: &index::RepositoryRow) -> Result<History, IndexError> {
+    Ok(History {
+        nodes: index
+            .commit_graph(row.id)?
+            .into_iter()
+            .map(|c| Node {
+                oid: c.oid,
+                parents: c.parents,
+                committer_time: c.committer_time,
+            })
+            .collect(),
+        refs: index.refs(row.id)?,
+        stash_oids: index.stashes(row.id)?.into_iter().map(|s| s.oid).collect(),
+    })
+}
+
+pub(crate) fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);

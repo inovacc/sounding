@@ -157,6 +157,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("lumi:add_folder", "Lumi: herramienta propia"),
     ("lumi:duplicates_report", "Lumi: herramienta propia"),
     ("lumi:repository_states", "Lumi: herramienta propia"),
+    ("lumi:organize_plan", "Lumi: herramienta propia"),
+    ("lumi:organize_apply", "Lumi: herramienta propia"),
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
     ("lumi:knowledge_index", "Lumi: herramienta propia"),
     ("lumi:knowledge_search", "Lumi: herramienta propia"),
@@ -169,6 +171,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:diff", "Línea de órdenes"),
     ("cli:duplicates", "Línea de órdenes"),
     ("cli:states", "Línea de órdenes"),
+    ("cli:plan", "Línea de órdenes"),
+    ("cli:apply", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -184,6 +188,9 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "ventana:remove_repository"
         | "cli:scan"
         | "lumi:add_folder" => "escribe en el índice",
+        "cli:apply" | "lumi:organize_apply" => {
+            "crea repositorios bajo el destino, fuera del índice: solo con el permiso de la persona"
+        }
         "ventana:knowledge_generate" => {
             "envía material del repositorio a la plataforma de IA y escribe en el índice"
         }
@@ -1235,6 +1242,26 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
+                "cli:plan" => {
+                    let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
+                    let dest = dest.to_string_lossy().into_owned();
+                    match blocking(move || own(&["plan", "--dest", &dest, "--json"], None)).await {
+                        Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
+                            Ok(j) if j["items"].is_array() && j["refused"].is_null() => pass(format!("{} proyectos en el plan", j["items"].as_array().map_or(0, Vec::len))),
+                            Ok(j) => fail(format!("plan inesperado: rechazado={}", j["refused"])),
+                            Err(_) => fail("la salida no es JSON".to_owned()),
+                        },
+                        Ok(Err(e)) | Err(e) => fail(e),
+                    }
+                }
+                "lumi:organize_plan" => {
+                    let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
+                    match lumi_tool(app, &rows, r.id, "organize_plan", json!({ "dest": dest.to_string_lossy() })).await {
+                        Ok((v, ..)) if v["by_action"].is_object() => pass(format!("{} proyectos en el plan", v["items_total"])),
+                        Ok((v, ..)) => fail(format!("respuesta inesperada: {v}")),
+                        Err(e) => fail(e),
+                    }
+                }
                 "cli:states" => match blocking(|| own(&["states", "--json"], None)).await {
                     Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
                         Ok(j) if j["indexed"].as_u64() == Some(rows.len() as u64) => pass(format!("{} indexados, {} sin poder leer", j["indexed"], j["unreadable"])),

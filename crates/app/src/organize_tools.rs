@@ -1,8 +1,9 @@
-//! Lumi's tools for Organizar slice 1: `add_folder`, `duplicates_report` and `repository_states`. The decisions are
-//! `organize`'s and the scan is `cli::scan_into`'s pieces, the same ones `sounding scan`, `sounding duplicates` and
-//! `sounding states` run. They write only Sounding's own index and read repositories without modifying them, so
-//! `crate::effect::TOOLS` marks them read-only. The destination plan and the apply step (slices 2 and 3) do not
-//! exist yet; nothing here moves, copies or deletes a repository.
+//! Lumi's tools for Organizar: `add_folder`, `duplicates_report` and `repository_states` (slice 1), `organize_plan`
+//! (slice 2) and `organize_apply` (slice 3). The decisions are `organize`'s and the scan is `cli::scan_into`'s pieces,
+//! the same ones `sounding scan`, `sounding duplicates`, `sounding states`, `sounding plan` and `sounding apply` run.
+//! The first four write only Sounding's own index and read repositories without modifying them, so
+//! `crate::effect::TOOLS` marks them read-only. `organize_apply` writes repositories under the destination, outside
+//! the index, so it is `Gated`: it runs only with the gate active and the person's grant. It never writes a source.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -15,6 +16,8 @@ const MAX_PROJECTS: usize = 25;
 const MAX_COPIES: usize = 12;
 /// Per-repository errors `add_folder` returns.
 const MAX_ERRORS: usize = 20;
+/// Plan items (and conflicts, recoverable folders) listed by `organize_plan` before the answer says it was cut.
+const MAX_PLAN_ITEMS: usize = 40;
 
 fn locked<T>(
     index: &Mutex<Index>,
@@ -111,7 +114,7 @@ pub(crate) fn duplicates_report(index: &Mutex<Index>) -> Value {
         "possible_forks": report.possible_forks.len(),
         "unclassified": report.unclassified.iter().take(MAX_COPIES).collect::<Vec<_>>(),
         "unclassified_total": report.unclassified.len(),
-        "not_built": "El plan de destino (D:\\repos\\<org>\\<repo>) y su aplicación (Organizar, cortes 2 y 3) aún no existen.",
+        "next": "organize_plan(dest) propone dónde quedaría cada proyecto bajo el destino (D:\\repos\\<org>\\<repo>).",
     })
 }
 
@@ -126,6 +129,125 @@ pub(crate) fn repository_states(index: &Mutex<Index>, path: Option<&str>) -> Val
         }
         Err(error) => json!({ "error": error }),
     }
+}
+
+/// Runs `f` on the index: on a connection of its own when `own_path` is given, so a plan or an apply that takes
+/// minutes does not hold the window's connection; else under the shared lock (tests, in-memory indexes).
+fn with_index<T>(
+    index: &Mutex<Index>,
+    own_path: Option<&str>,
+    f: impl FnOnce(&Index) -> Result<T, String>,
+) -> Result<T, String> {
+    match own_path {
+        Some(path) => {
+            let own = Index::open(Path::new(path)).map_err(|e| crate::report(&e))?;
+            f(&own)
+        }
+        None => locked(index, |idx| f(idx)),
+    }
+}
+
+fn item_json(item: &organize::Item) -> Value {
+    json!({
+        "action": item.action,
+        "class": item.class,
+        "target": item.target,
+        "source": item.source,
+        "reason": item.reason,
+        "refs_to_add": item.branches.len(),
+        "copies": item.copies.len(),
+    })
+}
+
+/// The destination plan, compact: counts per action and class, and the lists that need a decision, cut at
+/// [`MAX_PLAN_ITEMS`]. Read-only: nothing is written anywhere.
+pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: &str) -> Value {
+    let dest = dest.trim();
+    if dest.is_empty() {
+        return json!({ "error": "Indica la carpeta destino, por ejemplo D:\\repos." });
+    }
+    let plan = match with_index(index, own_path, |idx| {
+        organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))
+    }) {
+        Ok(plan) => plan,
+        Err(error) => return json!({ "error": error }),
+    };
+    if let Some(why) = &plan.refused {
+        return json!({ "error": format!("Destino rechazado: {why}") });
+    }
+    let pick = |wanted: &[organize::Action]| -> Vec<Value> {
+        plan.items
+            .iter()
+            .filter(|i| wanted.contains(&i.action))
+            .take(MAX_PLAN_ITEMS)
+            .map(item_json)
+            .collect()
+    };
+    let count = |wanted: &[organize::Action]| {
+        plan.items
+            .iter()
+            .filter(|i| wanted.contains(&i.action))
+            .count()
+    };
+    let actionable = [organize::Action::Create, organize::Action::AddBranches];
+    json!({
+        "dest": plan.dest,
+        "generated_at": plan.generated_at,
+        "items_total": plan.items.len(),
+        "by_action": plan.by_action,
+        "by_class": plan.by_class,
+        "to_write": pick(&actionable),
+        "to_write_truncated": count(&actionable) > MAX_PLAN_ITEMS,
+        "conflicts": pick(&[organize::Action::Conflict]),
+        "recoverable": pick(&[organize::Action::Recoverable]),
+        "recoverable_total": count(&[organize::Action::Recoverable]),
+        "nested_outside_plan": plan.nested.len(),
+        "next": "organize_apply(dest) escribe el plan solo bajo el destino; necesita el permiso de la persona. Nunca escribe en las copias de origen.",
+    })
+}
+
+/// Applies the plan under `dest` (optionally one project, `org/repo`). Writes repositories outside the index, so
+/// the caller runs it only through the gate (`crate::effect`). Sources are never written.
+pub(crate) fn organize_apply(
+    index: &Mutex<Index>,
+    own_path: Option<&str>,
+    dest: &str,
+    only: Option<&str>,
+) -> Value {
+    let dest = dest.trim();
+    if dest.is_empty() {
+        return json!({ "error": "Indica la carpeta destino, por ejemplo D:\\repos." });
+    }
+    let only = only.map(str::trim).filter(|o| !o.is_empty());
+    let outcome = with_index(index, own_path, |idx| {
+        let plan = organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))?;
+        organize::apply(idx, &plan, only, &mut |_| {
+            organize::ControlFlow::Continue(())
+        })
+        .map_err(|e| crate::report(&e))
+    });
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => return json!({ "error": error }),
+    };
+    let status =
+        |s: organize::ProjectStatus| outcome.projects.iter().filter(|p| p.status == s).count();
+    let problems: Vec<Value> = outcome
+        .projects
+        .iter()
+        .filter(|p| p.error.is_some() || !p.conflicts.is_empty())
+        .take(MAX_PLAN_ITEMS)
+        .map(|p| json!({ "project": p.key, "error": p.error, "conflicts": p.conflicts }))
+        .collect();
+    json!({
+        "dest": outcome.dest,
+        "done": status(organize::ProjectStatus::Done),
+        "skipped": status(organize::ProjectStatus::Skipped),
+        "failed": status(organize::ProjectStatus::Failed),
+        "refs_written": outcome.projects.iter().map(|p| p.refs_written).sum::<usize>(),
+        "refs_verified": outcome.projects.iter().map(|p| p.refs_verified).sum::<usize>(),
+        "problems": problems,
+    })
 }
 
 #[cfg(test)]
@@ -229,11 +351,7 @@ mod tests {
         // `b` is the longest history? Neither: `b` holds a commit of its own, so it is the canonical one.
         assert_eq!(project["copies"].as_array().map(Vec::len), Some(1), "{out}");
         assert!(project["copies"][0]["verdict"].is_string());
-        assert!(
-            out["not_built"]
-                .as_str()
-                .is_some_and(|s| s.contains("cortes 2 y 3"))
-        );
+        assert!(out["not_built"].is_null(), "{out}");
         assert_eq!(out["truncated"], false);
         let _ = fs::remove_dir_all(dir);
     }
@@ -258,5 +376,33 @@ mod tests {
         assert_eq!(out["projects"].as_array().map(Vec::len), Some(MAX_PROJECTS));
         assert_eq!(out["truncated"], true);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn organize_plan_counts_by_action_and_refuses_an_empty_destination() {
+        let dir = fixture("plan");
+        let dest = scratch("plan-dest");
+        let index = Mutex::new(Index::open_in_memory().expect("index"));
+        add_folder(&index, &dir.to_string_lossy(), None);
+        let out = organize_plan(&index, None, &dest.to_string_lossy());
+        assert_eq!(out["by_action"]["crear"], 1, "{out}");
+        assert_eq!(out["by_action"]["omitir"], 2, "{out}");
+        assert_eq!(out["to_write"].as_array().map(Vec::len), Some(1), "{out}");
+        assert!(organize_plan(&index, None, "  ")["error"].is_string());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dest);
+    }
+
+    #[test]
+    fn organize_apply_writes_only_under_the_destination() {
+        let dir = fixture("apply");
+        let dest = scratch("apply-dest");
+        let index = Mutex::new(Index::open_in_memory().expect("index"));
+        add_folder(&index, &dir.to_string_lossy(), None);
+        let out = organize_apply(&index, None, &dest.to_string_lossy(), None);
+        assert_eq!(out["failed"], 0, "{out}");
+        assert!(out["done"].as_u64().unwrap_or(0) >= 1, "{out}");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dest);
     }
 }

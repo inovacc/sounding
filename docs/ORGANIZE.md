@@ -1,8 +1,8 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:004 (RFC 3339) 2026-11-12T06:38:58Z -->
+<!-- rev:005 (RFC 3339) 2026-11-12T07:06:00Z -->
 
-Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`) se construye desde
-2026-11-12 y el resto no está construido. Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
+Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
+`organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
 carpeta con guion bajo en el destino (R-1, R-2, R-11) y un solo archivo SQLite para todos los metadatos (R-12, R-19, R-20). El plan
 por slices está en [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md); la decisión que permite escribir en el
 árbol destino es [`adr/0002-organize-writes-only-its-own-destination-tree.md`](adr/0002-organize-writes-only-its-own-destination-tree.md).
@@ -97,18 +97,21 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
   de la persona, que entra por una opción del plan: el operador eligió su cuenta `dyammarcano` para estos (2026-11-12) y el
   código no la fija. El índice los registra como sin remoto (`origin` nulo). El destino no tiene carpetas con guion bajo.
   Colisión de nombre: sufijo `-2`, `-3`.
-- R-12 El destino se rechaza si está dentro de un repositorio indexado, o si contiene un repositorio y no está registrado
-  como destino propio de Sounding en el índice (R-20, ADR-0002 regla 3).
+- R-12 El destino se rechaza si está dentro de un repositorio indexado o si una fuente está dentro de él. **Enmienda
+  (2026-11-12):** un destino que ya contiene repositorios (p. ej. `D:\repos`, importado antes por scripts) se acepta aunque no
+  esté registrado: R-23 impide sobrescribir nada y cada carpeta existente se compara con la fuente (§3.8). El destino se
+  registra en el índice al aplicar (R-20).
 - R-13 El repositorio consolidado nace como clone local de la canónica con **todas** sus ramas locales (no solo HEAD),
   sus tags, y `origin` igual al `origin` de la canónica. No se configura ningún upstream de push.
 
 ### 3.5 Ramas de las copias
 
 - R-14 Cada rama local `<rama>` de una copia no canónica entra como `copia/<slug>/<rama>`, donde `<slug>` es la ruta
-  de la copia relativa a la raíz de scan, en minúsculas, separadores y espacios a `-`, sin caracteres fuera de
+  de la copia relativa a la raíz del disco, en minúsculas, separadores y espacios a `-`, sin caracteres fuera de
   `[a-z0-9._-]`, máximo 60 caracteres (p. ej. `B:\projects\acer\projects\omni` → `projects-acer-projects-omni`).
-  **Decisión abierta para el operador:** la alternativa dicha en voz alta el 2026-11-01 fue `1`, `2`, `3`; el slug
-  conserva de dónde salió cada rama, el número no. El plan usa el slug mientras no se decida lo contrario.
+  **Decidido (2026-11-12, el operador no eligió `1`, `2`, `3`): el slug.** Conserva de dónde salió cada rama y acaba en
+  el nombre de la carpeta de la copia. En un destino ya existente, una rama de la canónica que falta entra con su
+  propio nombre; si el nombre lo ocupa otra historia, como `copia/<slug-de-la-canónica>/<rama>`.
 - R-15 Cada stash entra como `copia/<slug>/stash-<n>` apuntando al commit del stash.
 - R-16 Si la copia tiene cambios sin confirmar, se construye un commit `wip: cambios sin confirmar en <ruta>` cuyo
   árbol es el árbol de trabajo de la copia (archivos rastreados modificados y no rastreados no ignorados), con padre el
@@ -130,6 +133,30 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
   para R-18 y para rehacer el wip solo si cambió). No se escribe en el destino ningún archivo marcador ni informe: un
   solo archivo SQLite guarda todos los metadatos (operador, 2026-11-12). Su código es del slice 3.
 
+### 3.8 Clases de origen y acciones del plan (2026-11-12)
+
+`organize::plan` da a cada proyecto una acción (`crear`, `añadir ramas`, `ya está`, `recuperable`, `omitir`, `conflicto`), una
+clase y un motivo. Medidas en `F:` el 2026-11-12:
+
+| Clase | Qué es | Acción |
+|---|---|---|
+| `normal` | historia, con o sin `origin` | `crear` si el destino no existe: espejo de la canónica (todas sus ramas y etiquetas, HEAD, `origin` sin credenciales) más, de cada copia que aporta (no redundante), sus ramas con commits propios, sus stashes como `copia/<slug>/stash-<n>` y sus cambios sin confirmar como `copia/<slug>/wip` (R-14 a R-16). Los cambios sin confirmar de la canónica no se traen: la canónica nunca figura como segura de borrar |
+| `sin_historia` | un `.git` sin objetos o vacío, o un repositorio sin commits, con archivos en el árbol | `crear` bajo `<propietario>/<carpeta>` (o `<org>/<repo>` si hay `origin`): un solo commit inicial en `main` con el árbol de trabajo menos `.git` y la tabla `SKIPPED_DIRS` |
+| `recuperable` | hay objetos pero faltan refs, HEAD o config (`partial_recoverable`, `broken_refs`) | `recuperable`: se lista con su motivo; la recuperación no está implementada |
+| `nada` | sin historia y sin archivos | `omitir` |
+| `gitfile_roto`, `worktree_enlazado`, `desconocido` | gitfile hacia un gitdir ausente (worktrees de agentes), worktree enlazado, estado no clasificado | `omitir`, con el motivo |
+
+Destino existente (R-23): si la carpeta de destino existe, nunca se sobrescribe. Se abre y se compara: de cada rama de las
+fuentes, si su commit ya es alcanzable desde una rama local del destino no se hace nada; si no, se añade como rama. Sin
+ramas que añadir, `ya está`; con ramas, `añadir ramas`; si no se puede leer, `conflicto`. Sin `origin`, una carpeta
+existente del mismo nombre solo es el mismo proyecto si contiene su commit raíz; si no, el destino lleva `-2`, `-3`. Un
+repositorio sin commit raíz conocido (historia truncada) no se agrupa y es su propio proyecto (`ruta:<raíz>`).
+
+El apply escribe cada proyecto en pasos (`init`, `mirror`, `head`, `origin`, `refs:<fuente>`, `wip:<fuente>`, o `snapshot` y
+`checkout`); cada paso se anota en la tabla `organize_journal` del índice antes (`started`) y después (`done` o `failed`),
+verifica las refs que escribió contra las de la fuente, y una nueva corrida salta los pasos hechos cuyo resultado sigue en
+el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro destino no se toca y se informa como conflicto.
+
 ### 3.7 Lo que nunca hace
 
 - R-21 No escribe, no hace fetch dentro, no hace checkout, commit, stash ni borrado en ningún repositorio indexado.
@@ -147,7 +174,9 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 | CLI | `sounding organize --dest <carpeta> --apply`: ejecuta el plan y escribe el informe | 3 |
 | Ventana | pestaña **Organizar**: el plan como tabla por proyecto, selector de destino y de canónica, botón **Aplicar** con confirmación que repite lo que se va a escribir y lo que nunca se borra; progreso por repositorio | 4 |
 | MCP | `list_duplicates` (solo lectura) y `organize_plan` (solo lectura) para agentes y Lumi; `organize_apply` **no** se expone a agentes | 4 |
-| Lumi | herramientas de solo lectura `add_folder(path, depth?)` (descubre e indexa con el código de `sounding scan`), `duplicates_report()` y `repository_states(path?)`; `crates/app/src/organize_tools.rs`. No existe ninguna herramienta del plan ni de la aplicación (cortes 2 y 3) | 1 |
+| CLI | `sounding plan --dest <carpeta> [--json]` (solo lectura) y `sounding apply --dest <carpeta> [--only <org>/<repo>]` (escribe solo bajo el destino) | 2, 3 |
+| Lumi | `organize_plan(dest)` (solo lectura) y `organize_apply(dest, only?)` (`Gated`: PIN activo y permiso de la persona), `crates/app/src/organize_tools.rs` | 2, 3 |
+| Lumi | herramientas de solo lectura `add_folder(path, depth?)` (descubre e indexa con el código de `sounding scan`), `duplicates_report()` y `repository_states(path?)`; `crates/app/src/organize_tools.rs`. | 1 |
 | Índice | columna `linked_worktree` y tabla `unreadable_repositories` (migración nueva): una carpeta con `.git` que no se pudo abrir se registra con su estado (`empty`, `partial_recoverable`: historia recuperable si hay objetos, `broken_refs`, `broken_gitfile`, `broken_lock`) en vez de descartarse; clasifica `git::diagnose` | 1 |
 | CLI | `sounding states [ruta] [--json]`: repositorios del índice por estado (con origin, sin origin con commits, sin commits, worktree enlazado) y carpetas ilegibles por estado | 1 |
 | Scan | `sounding scan <disco> --depth 0` significa sin límite de profundidad (hoy el tope es 3, `crates/cli/src/lib.rs:34`), saltando `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions`, `Trash` (tabla `SKIPPED_DIRS`, la única; un gitfile hacia un gitdir ausente no se salta: se registra como `broken_gitfile` y no se importa), y sin entrar en el árbol de un repositorio ya encontrado (`discover`, `crates/git/src/lib.rs:126`, ya lo hace) | 1 |

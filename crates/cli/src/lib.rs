@@ -45,6 +45,26 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Where each indexed project would go under `--dest` (`<dest>\<org>\<repo>`), as `crear`, `añadir ramas`,
+    /// `ya está`, `recuperable`, `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
+    /// target paths, the destination; nothing is written anywhere.
+    Plan {
+        #[arg(long)]
+        dest: PathBuf,
+        /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Writes the plan under `--dest`, the one place Sounding writes: repositories are created from the canonical
+    /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
+    /// lacks. Resumable; sources are never written.
+    Apply {
+        #[arg(long)]
+        dest: PathBuf,
+        /// Only this project, as `<org>/<repo>`.
+        #[arg(long)]
+        only: Option<String>,
+    },
     /// How many indexed repositories have an origin, have commits but no origin, are unborn or are linked
     /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
     States {
@@ -218,6 +238,44 @@ fn duplicates_output(idx: &Index, json: bool) -> Result<String> {
         return Ok(serde_json::to_string_pretty(&report)?);
     }
     Ok(render_report(&report))
+}
+
+fn render_plan(plan: &organize::Plan) -> String {
+    let mut out = String::new();
+    if let Some(why) = &plan.refused {
+        let _ = writeln!(out, "Destino rechazado: {why}");
+        return out;
+    }
+    for item in &plan.items {
+        let _ = writeln!(
+            out,
+            "{:<13} {}  <-  {}  ({})",
+            item.action.as_str(),
+            item.target.as_deref().unwrap_or("-"),
+            item.source,
+            item.reason
+        );
+        for b in &item.branches {
+            let _ = writeln!(out, "    + {}  de {}", b.name, b.source);
+        }
+        for n in &item.notes {
+            let _ = writeln!(out, "    ! {n}");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "
+Por acción:"
+    );
+    for (action, n) in &plan.by_action {
+        let _ = writeln!(out, "  {action:<14} {n}");
+    }
+    let _ = writeln!(out, "Por clase:");
+    for (class, n) in &plan.by_class {
+        let _ = writeln!(out, "  {class:<18} {n}");
+    }
+    let _ = writeln!(out, "{} anidados fuera del plan", plan.nested.len());
+    out
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -426,6 +484,52 @@ fn execute(cli: Cli) -> Result<()> {
             print!("{}", duplicates_output(&idx, json)?);
             if json {
                 println!();
+            }
+        }
+        Cmd::Plan { dest, json } => {
+            let plan = organize::plan(&idx, &dest)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                print!("{}", render_plan(&plan));
+            }
+            if plan.refused.is_some() {
+                anyhow::bail!("el destino no es aceptable");
+            }
+        }
+        Cmd::Apply { dest, only } => {
+            let plan = organize::plan(&idx, &dest)?;
+            let outcome = organize::apply(&idx, &plan, only.as_deref(), &mut |event| {
+                match event {
+                    organize::Event::Project { key } => println!("proyecto {key}"),
+                    organize::Event::Step { step, skipped, .. } => {
+                        println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
+                    }
+                }
+                organize::ControlFlow::Continue(())
+            })?;
+            let mut failed = 0;
+            for p in &outcome.projects {
+                println!(
+                    "{:?} {}  pasos {}+{} refs {} creadas, {} ya estaban, {} verificadas",
+                    p.status,
+                    p.key,
+                    p.steps_done,
+                    p.steps_skipped,
+                    p.refs_written,
+                    p.refs_present,
+                    p.refs_verified
+                );
+                for c in &p.conflicts {
+                    println!("  conflicto: {c}");
+                }
+                if let Some(e) = &p.error {
+                    failed += 1;
+                    println!("  ERROR: {e}");
+                }
+            }
+            if failed > 0 {
+                anyhow::bail!("{failed} proyectos fallaron");
             }
         }
         Cmd::States { path, json } => {

@@ -160,6 +160,26 @@ CREATE TABLE unreadable_repositories (
     seen_at INTEGER NOT NULL
 );
 ",
+    // Organizar slice 3 (R-19, R-20): the destinations Sounding owns and the journal of the apply step, one row per
+    // (destination, project, step) so an interrupted apply resumes and a finished one is told apart from a started one.
+    r"
+CREATE TABLE organize_destinations (
+    dest       TEXT PRIMARY KEY,
+    format     INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE organize_journal (
+    dest        TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    step        TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    detail      TEXT NOT NULL DEFAULT '',
+    error       TEXT,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    PRIMARY KEY (dest, project, step)
+);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -235,6 +255,20 @@ pub struct UnreadableRow {
     pub state: domain::UnreadableState,
     pub detail: String,
     pub objects: u64,
+}
+
+/// One step of Organizar's apply, as the journal records it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct JournalRow {
+    pub dest: String,
+    pub project: String,
+    pub step: String,
+    /// `started`, `done` or `failed`.
+    pub status: String,
+    pub detail: String,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
 }
 
 /// A commit's place in the history graph: what Organizar needs to compare two copies.
@@ -1042,6 +1076,129 @@ impl Index {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Registers `dest` as a destination tree Sounding writes (R-20); the date of the first registration stays.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn register_destination(&self, dest: &str, now: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "INSERT INTO organize_destinations (dest, format, created_at) VALUES (?1, 1, ?2)
+             ON CONFLICT(dest) DO NOTHING",
+            params![dest, now],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `dest` was registered as a destination.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn destination_registered(&self, dest: &str) -> Result<bool, IndexError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM organize_destinations WHERE dest = ?1",
+                [dest],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Records that a step is about to run (or runs again): status `started`, before anything is written.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error; the step must then not run.
+    pub fn journal_start(
+        &self,
+        dest: &str,
+        project: &str,
+        step: &str,
+        now: &str,
+    ) -> Result<(), IndexError> {
+        self.conn.execute(
+            "INSERT INTO organize_journal (dest, project, step, status, started_at)
+             VALUES (?1, ?2, ?3, 'started', ?4)
+             ON CONFLICT(dest, project, step) DO UPDATE SET status = 'started', detail = '', error = NULL,
+                 started_at = excluded.started_at, finished_at = NULL",
+            params![dest, project, step, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records how a step ended: `done` with a detail, or `failed` with the error.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn journal_finish(
+        &self,
+        dest: &str,
+        project: &str,
+        step: &str,
+        outcome: Result<&str, &str>,
+        now: &str,
+    ) -> Result<(), IndexError> {
+        let (status, detail, error) = match outcome {
+            Ok(detail) => ("done", detail, None),
+            Err(error) => ("failed", "", Some(error)),
+        };
+        self.conn.execute(
+            "UPDATE organize_journal SET status = ?4, detail = ?5, error = ?6, finished_at = ?7
+             WHERE dest = ?1 AND project = ?2 AND step = ?3",
+            params![dest, project, step, status, detail, error, now],
+        )?;
+        Ok(())
+    }
+
+    /// The journal rows of a destination, optionally of one project, in the order the steps started.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn journal(
+        &self,
+        dest: &str,
+        project: Option<&str>,
+    ) -> Result<Vec<JournalRow>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT dest, project, step, status, detail, error, started_at, finished_at
+             FROM organize_journal WHERE dest = ?1 AND (?2 IS NULL OR project = ?2)
+             ORDER BY started_at, rowid",
+        )?;
+        let rows = stmt.query_map(params![dest, project], |r| {
+            Ok(JournalRow {
+                dest: r.get(0)?,
+                project: r.get(1)?,
+                step: r.get(2)?,
+                status: r.get(3)?,
+                detail: r.get(4)?,
+                error: r.get(5)?,
+                started_at: r.get(6)?,
+                finished_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The journal status of one step, `None` when it never started.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn journal_status(
+        &self,
+        dest: &str,
+        project: &str,
+        step: &str,
+    ) -> Result<Option<String>, IndexError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM organize_journal WHERE dest = ?1 AND project = ?2 AND step = ?3",
+                params![dest, project, step],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// References recorded for a repository, ordered by name.

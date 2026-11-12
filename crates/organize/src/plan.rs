@@ -1,0 +1,896 @@
+//! Organizar slice 2: where each project goes in the destination tree and what has to be written there
+//! (`docs/ORGANIZE.md` R-10 to R-18). The decisions about which repositories are one project come from
+//! [`crate::group_min`] over the index; this module adds the destination: a path per project, an action, the
+//! branches to add and a reason, and it reads (never writes) two things off the disk: whether a source `.git` that
+//! holds nothing still has files beside it, and the repository that already sits at a target path, so an apply
+//! completes it instead of overwriting it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use domain::origin::{normalize_origin, without_credentials};
+use domain::{RefKind, UnreadableState};
+use git2::{ObjectType, Oid, Repository};
+use index::{Index, RepositoryRow};
+use serde::Serialize;
+
+use crate::report::{Copy, Nested, PossibleFork, Verdict};
+use crate::{OrganizeError, group_min, history_of, now_rfc3339, slug};
+
+/// The account that owns the repositories with no `origin` (operator, 2026-11-12). An option of the plan, not a
+/// constant of the logic: [`PlanOptions::owner`].
+pub const OWNER_WITHOUT_ORIGIN: &str = "dyammarcano";
+
+/// What the plan decides for one project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Action {
+    /// The target does not exist: make it from the canonical copy.
+    #[serde(rename = "crear")]
+    Create,
+    /// The target exists: add the refs it lacks as branches, touch nothing else.
+    #[serde(rename = "añadir ramas")]
+    AddBranches,
+    /// The target exists and holds everything.
+    #[serde(rename = "ya está")]
+    Present,
+    /// Objects exist but HEAD, refs or config are gone: a later change recovers it; apply does not.
+    #[serde(rename = "recuperable")]
+    Recoverable,
+    /// Nothing to bring: no history and no files, a gitfile into a missing gitdir, a linked worktree.
+    #[serde(rename = "omitir")]
+    Skip,
+    /// The target cannot be read or its name is not safe: nothing is written for this project.
+    #[serde(rename = "conflicto")]
+    Conflict,
+}
+
+impl Action {
+    /// The word the plan prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Create => "crear",
+            Action::AddBranches => "añadir ramas",
+            Action::Present => "ya está",
+            Action::Recoverable => "recuperable",
+            Action::Skip => "omitir",
+            Action::Conflict => "conflicto",
+        }
+    }
+}
+
+/// What kind of source a project comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// A repository with history, with or without an origin.
+    Normal,
+    /// Files and no history: a `.git` with no objects (or none), or an unborn repository with files.
+    NoHistory,
+    /// Objects but no HEAD, refs or config.
+    Recoverable,
+    /// No history and no files.
+    Nothing,
+    LinkedWorktree,
+    BrokenGitfile,
+    Unknown,
+}
+
+impl Class {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Class::Normal => "normal",
+            Class::NoHistory => "sin_historia",
+            Class::Recoverable => "recuperable",
+            Class::Nothing => "nada",
+            Class::LinkedWorktree => "worktree_enlazado",
+            Class::BrokenGitfile => "gitfile_roto",
+            Class::Unknown => "desconocido",
+        }
+    }
+}
+
+/// What a ref to add comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddKind {
+    /// A local branch of a source repository.
+    Branch,
+    /// A stash entry, kept as a ref to its commit.
+    Stash,
+    /// The uncommitted work of a copy, committed over its HEAD on the destination side.
+    Wip,
+}
+
+/// A ref the target must get.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BranchAdd {
+    /// The branch name in the target, without `refs/heads/`: `copia/<slug>/<branch>` (R-14), or the branch's own
+    /// name for a branch of the canonical copy the target lacks.
+    pub name: String,
+    pub kind: AddKind,
+    /// The source repository it comes from.
+    pub source: String,
+    /// The source ref (`refs/heads/x`); `None` for a stash or the uncommitted work.
+    pub source_ref: Option<String>,
+    /// The commit as the index knew it; apply reads the source again.
+    pub oid: Option<String>,
+}
+
+/// A copy of the project other than the canonical one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CopyRef {
+    pub root: String,
+    pub slug: String,
+    pub verdict: Verdict,
+}
+
+/// One project's place in the destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Item {
+    /// The project key (`github:org/repo`, `root:<commit>`), `ruta:<root>` for a repository that could not be
+    /// grouped, or the path of what was left out.
+    pub key: String,
+    pub org: Option<String>,
+    pub repo: Option<String>,
+    /// Where it goes; `None` when nothing is written for it.
+    pub target: Option<String>,
+    pub action: Action,
+    pub class: Class,
+    /// The canonical copy, or the folder the files come from.
+    pub source: String,
+    /// The canonical copy's origin without credentials.
+    pub origin: Option<String>,
+    /// The ref HEAD points at in the canonical copy.
+    pub head_ref: Option<String>,
+    /// Local branches of the canonical copy a `crear` brings (all of them, with their tags).
+    pub mirrored_branches: usize,
+    pub branches: Vec<BranchAdd>,
+    pub copies: Vec<CopyRef>,
+    /// Things apply leaves alone and says so: a ref that exists with another target, a redundant copy.
+    pub notes: Vec<String>,
+    pub reason: String,
+}
+
+/// The destination plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub generated_at: String,
+    pub dest: String,
+    /// Why no plan was made: the destination is not acceptable (R-12).
+    pub refused: Option<String>,
+    pub items: Vec<Item>,
+    /// Count per action word.
+    pub by_action: BTreeMap<String, usize>,
+    /// Count per class.
+    pub by_class: BTreeMap<String, usize>,
+    pub nested: Vec<Nested>,
+    pub possible_forks: Vec<PossibleFork>,
+}
+
+/// Options the person chooses.
+#[derive(Debug, Clone)]
+pub struct PlanOptions {
+    /// The folder under the destination for repositories with no usable origin.
+    pub owner: String,
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        Self {
+            owner: OWNER_WITHOUT_ORIGIN.to_owned(),
+        }
+    }
+}
+
+/// The plan for everything the index holds, with the default options.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
+    plan_with(index, dest, &PlanOptions::default())
+}
+
+/// [`plan`] with options. Decides from the index; reads the disk only for the two things in the module doc.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan, OrganizeError> {
+    let rows = index.repositories()?;
+    let mut plan = Plan {
+        generated_at: now_rfc3339(),
+        dest: dest.to_string_lossy().into_owned(),
+        refused: None,
+        items: Vec::new(),
+        by_action: BTreeMap::new(),
+        by_class: BTreeMap::new(),
+        nested: Vec::new(),
+        possible_forks: Vec::new(),
+    };
+    // R-12: never plan a destination inside a repository Sounding reads.
+    if let Some(row) = rows.iter().find(|r| is_inside(dest, &r.root)) {
+        plan.refused = Some(format!(
+            "el destino está dentro del repositorio indexado {}",
+            row.root
+        ));
+        return Ok(plan);
+    }
+
+    let mut items = Vec::new();
+    let mut eligible = Vec::new();
+    let mut unborn = Vec::new();
+    for row in rows {
+        if row.linked_worktree == Some(true) {
+            items.push(left_out(
+                &row.root,
+                Class::LinkedWorktree,
+                "worktree enlazado: sus ramas viven en el repositorio principal",
+            ));
+        } else if row.head.is_none() && row.commits == 0 {
+            unborn.push(row);
+        } else {
+            eligible.push(row);
+        }
+    }
+
+    let mut namer = Namer::default();
+    let report = group_min(&eligible, plan.generated_at.clone(), 1, |row| {
+        history_of(index, row)
+    })?;
+    let by_root: HashMap<&str, &RepositoryRow> =
+        eligible.iter().map(|r| (r.root.as_str(), r)).collect();
+
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
+    for p in &report.projects {
+        if let Some(canonical) = by_root.get(p.canonical.as_str()) {
+            candidates.push(Candidate {
+                key: p.key.clone(),
+                org: p.org.clone(),
+                repo: p.repo.clone(),
+                canonical,
+                copies: p.copies.clone(),
+                note: None,
+            });
+        }
+    }
+    for u in &report.unclassified {
+        if let Some(row) = by_root.get(u.root.as_str()) {
+            candidates.push(Candidate {
+                key: format!("ruta:{}", row.root),
+                org: row
+                    .origin
+                    .as_deref()
+                    .and_then(normalize_origin)
+                    .map(|o| o.org),
+                repo: folder_name(&row.root).to_owned(),
+                canonical: row,
+                copies: Vec::new(),
+                note: Some(format!("sin agrupar: {}", u.reason)),
+            });
+        }
+    }
+    candidates.sort_by(|a, b| a.key.cmp(&b.key));
+    for c in &candidates {
+        items.push(project_item(index, c, dest, opts, &mut namer));
+    }
+
+    let mut unborn_sorted = unborn;
+    unborn_sorted.sort_by(|a, b| a.root.cmp(&b.root));
+    for row in &unborn_sorted {
+        let org = row
+            .origin
+            .as_deref()
+            .and_then(normalize_origin)
+            .map(|o| o.org);
+        let origin = row.origin.as_deref().map(without_credentials);
+        items.push(no_history_item(
+            index, &row.root, org, origin, dest, opts, &mut namer,
+        ));
+    }
+
+    for u in index.unreadable()? {
+        items.push(match u.state {
+            UnreadableState::Empty | UnreadableState::BrokenLock => {
+                if has_files(Path::new(&u.root)) {
+                    no_history_item(index, &u.root, None, None, dest, opts, &mut namer)
+                } else {
+                    left_out(
+                        &u.root,
+                        Class::Nothing,
+                        "ni historia ni archivos fuera de las carpetas omitidas",
+                    )
+                }
+            }
+            UnreadableState::PartialRecoverable | UnreadableState::BrokenRefs => {
+                let mut item = left_out(
+                    &u.root,
+                    Class::Recoverable,
+                    &format!(
+                        "recuperable, no se recupera en este cambio ({} objetos): {}",
+                        u.objects, u.detail
+                    ),
+                );
+                item.action = Action::Recoverable;
+                item
+            }
+            UnreadableState::BrokenGitfile => left_out(&u.root, Class::BrokenGitfile, &u.detail),
+            _ => left_out(
+                &u.root,
+                Class::Unknown,
+                &format!("estado desconocido: {}", u.detail),
+            ),
+        });
+    }
+
+    items.sort_by(|a, b| {
+        let ka = a.target.as_deref().unwrap_or(&a.source).to_lowercase();
+        let kb = b.target.as_deref().unwrap_or(&b.source).to_lowercase();
+        ka.cmp(&kb).then_with(|| a.source.cmp(&b.source))
+    });
+    for item in &items {
+        *plan
+            .by_action
+            .entry(item.action.as_str().to_owned())
+            .or_default() += 1;
+        *plan
+            .by_class
+            .entry(item.class.as_str().to_owned())
+            .or_default() += 1;
+    }
+    plan.items = items;
+    plan.nested = report.nested;
+    plan.possible_forks = report.possible_forks;
+    Ok(plan)
+}
+
+struct Candidate<'a> {
+    key: String,
+    org: Option<String>,
+    repo: String,
+    canonical: &'a RepositoryRow,
+    copies: Vec<Copy>,
+    note: Option<String>,
+}
+
+/// Target paths already given to a project of this plan, compared without regard to case (Windows).
+#[derive(Default)]
+struct Namer {
+    claimed: HashSet<String>,
+}
+
+impl Namer {
+    /// The first of `base`, `base-2`, `base-3`… that no other project of this plan took and, when `same_project`
+    /// is given, that is free on disk or holds the same project (R-11).
+    fn pick(&mut self, base: &Path, same_project: impl Fn(&Path) -> bool) -> PathBuf {
+        let name = base
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let parent = base.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut n = 1;
+        loop {
+            let candidate = if n == 1 {
+                base.to_path_buf()
+            } else {
+                parent.join(format!("{name}-{n}"))
+            };
+            let lowered = candidate.to_string_lossy().to_lowercase();
+            if !self.claimed.contains(&lowered) && (!candidate.exists() || same_project(&candidate))
+            {
+                self.claimed.insert(lowered);
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+}
+
+fn left_out(root: &str, class: Class, reason: &str) -> Item {
+    Item {
+        key: root.to_owned(),
+        org: None,
+        repo: None,
+        target: None,
+        action: Action::Skip,
+        class,
+        source: root.to_owned(),
+        origin: None,
+        head_ref: None,
+        mirrored_branches: 0,
+        branches: Vec::new(),
+        copies: Vec::new(),
+        notes: Vec::new(),
+        reason: reason.to_owned(),
+    }
+}
+
+fn conflict(mut item: Item, reason: String) -> Item {
+    item.action = Action::Conflict;
+    item.target = None;
+    item.reason = reason;
+    item
+}
+
+/// A name that is one folder name and cannot climb out of the destination.
+fn safe_component(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !s.ends_with(['.', ' '])
+}
+
+fn folder_name(root: &str) -> &str {
+    root.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(root)
+}
+
+fn norm(p: &str) -> String {
+    p.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+/// `path` is `root` or below it.
+pub(crate) fn is_inside(path: &Path, root: &str) -> bool {
+    let path = norm(&path.to_string_lossy());
+    let root = norm(root);
+    path == root
+        || path
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Files below `root` that an import would take: not inside `.git` or the skipped folders.
+fn has_files(root: &Path) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let name = entry.file_name();
+            if ft.is_file() {
+                return true;
+            }
+            if ft.is_dir() && !ft.is_symlink() && name != ".git" && !git::is_skipped(&name) {
+                stack.push(entry.path());
+            }
+        }
+    }
+    false
+}
+
+/// A create of this project began in an earlier apply and did not reach its last step: the target that is there is
+/// ours and half made, so the plan resumes it as a `crear` (apply skips the steps that are done) instead of calling it
+/// an existing destination.
+fn unfinished_create(index: &Index, dest: &Path, key: &str) -> bool {
+    let rows = index
+        .journal(&dest.to_string_lossy(), Some(key))
+        .unwrap_or_default();
+    rows.iter().any(|r| r.step == "init")
+        && !rows
+            .iter()
+            .any(|r| r.step == "complete" && r.status == "done")
+}
+
+fn is_empty_dir(path: &Path) -> bool {
+    path.is_dir() && fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// A repository that already sits at a target: its refs, for comparing with what a source holds.
+struct DestRepo {
+    repo: Repository,
+    /// Local branch tips.
+    tips: Vec<Oid>,
+    /// `refs/heads/<name>` → tip, by the name after `refs/heads/`.
+    heads: HashMap<String, Oid>,
+    /// Every ref name.
+    refs: HashSet<String>,
+}
+
+impl DestRepo {
+    fn open(path: &Path) -> Result<Self, String> {
+        let repo = git::open_repository(path).map_err(|e| format!("{e:#}"))?;
+        let mut tips = Vec::new();
+        let mut heads = HashMap::new();
+        let mut refs = HashSet::new();
+        {
+            let all = repo
+                .references()
+                .map_err(|e| format!("no se pueden leer sus refs: {e}"))?;
+            for r in all.flatten() {
+                let Some(name) = r.name().map(str::to_owned) else {
+                    continue;
+                };
+                refs.insert(name.clone());
+                if let Some(short) = name.strip_prefix("refs/heads/")
+                    && let Ok(commit) = r.peel(ObjectType::Commit)
+                {
+                    tips.push(commit.id());
+                    heads.insert(short.to_owned(), commit.id());
+                }
+            }
+        }
+        Ok(Self {
+            repo,
+            tips,
+            heads,
+            refs,
+        })
+    }
+
+    fn has_commit(&self, oid: Oid) -> bool {
+        self.repo.find_commit(oid).is_ok()
+    }
+
+    /// The commit is in the history of a local branch.
+    fn represented(&self, oid: Oid) -> bool {
+        self.has_commit(oid)
+            && self
+                .tips
+                .iter()
+                .any(|&tip| tip == oid || self.repo.graph_descendant_of(tip, oid).unwrap_or(false))
+    }
+}
+
+fn parse_oid(oid: &str) -> Option<Oid> {
+    Oid::from_str(oid).ok()
+}
+
+fn branch_tip(index: &Index, row: &RepositoryRow, name: &str) -> Option<String> {
+    let full = format!("refs/heads/{name}");
+    index
+        .refs(row.id)
+        .ok()?
+        .into_iter()
+        .find(|r| r.name == full)
+        .and_then(|r| r.target)
+        .or_else(|| {
+            (name == "HEAD" || row.head_ref.as_deref() == Some(full.as_str()))
+                .then(|| row.head.clone())
+                .flatten()
+        })
+}
+
+/// The refs a copy would add to an existing target: its branches with commits of their own, its stashes and its
+/// uncommitted work, minus what the target already has.
+fn copy_adds(
+    index: &Index,
+    copy: &Copy,
+    row: &RepositoryRow,
+    dest: Option<&DestRepo>,
+    notes: &mut Vec<String>,
+) -> Vec<BranchAdd> {
+    let mut adds = Vec::new();
+    let ref_exists =
+        |name: &str| dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
+    for branch in &copy.branches {
+        let Some(oid) = branch_tip(index, row, &branch.name) else {
+            notes.push(format!(
+                "{}: la rama {} no tiene commit indexado: no se trae",
+                copy.root, branch.name
+            ));
+            continue;
+        };
+        let name = format!("copia/{}/{}", copy.slug, branch.name);
+        if let Some(d) = dest
+            && (parse_oid(&oid).is_some_and(|o| d.represented(o)) || ref_exists(&name))
+        {
+            if ref_exists(&name) && d.heads.get(&name).map(ToString::to_string) != Some(oid) {
+                notes.push(format!("{name} ya existe con otro destino: no se toca"));
+            }
+            continue;
+        }
+        adds.push(BranchAdd {
+            name,
+            kind: AddKind::Branch,
+            source: copy.root.clone(),
+            source_ref: Some(format!("refs/heads/{}", branch.name)),
+            oid: Some(oid),
+        });
+    }
+    if row.stash_count.is_some_and(|n| n > 0) {
+        for stash in index.stashes(row.id).unwrap_or_default() {
+            let name = format!("copia/{}/stash-{}", copy.slug, stash.index);
+            let known = dest.is_some_and(|d| {
+                parse_oid(&stash.oid).is_some_and(|o| d.has_commit(o)) || ref_exists(&name)
+            });
+            if !known {
+                adds.push(BranchAdd {
+                    name,
+                    kind: AddKind::Stash,
+                    source: copy.root.clone(),
+                    source_ref: None,
+                    oid: Some(stash.oid),
+                });
+            }
+        }
+    }
+    if row.dirty_count.is_some_and(|n| n > 0) {
+        let name = format!("copia/{}/wip", copy.slug);
+        if !ref_exists(&name) {
+            adds.push(BranchAdd {
+                name,
+                kind: AddKind::Wip,
+                source: copy.root.clone(),
+                source_ref: None,
+                oid: None,
+            });
+        }
+    }
+    adds
+}
+
+/// Branches of the canonical copy an existing target lacks: under their own name when the name is free, under
+/// `copia/<slug>/` when the name is taken by another history.
+fn canonical_adds(
+    index: &Index,
+    row: &RepositoryRow,
+    dest: &DestRepo,
+    notes: &mut Vec<String>,
+) -> Vec<BranchAdd> {
+    let slug = slug(&row.root, None);
+    let mut adds = Vec::new();
+    for r in index.refs(row.id).unwrap_or_default() {
+        if r.kind != RefKind::LocalBranch {
+            continue;
+        }
+        let Some(short) = r.name.strip_prefix("refs/heads/") else {
+            continue;
+        };
+        let Some(oid) = r.target.clone() else {
+            continue;
+        };
+        if parse_oid(&oid).is_some_and(|o| dest.represented(o)) {
+            continue;
+        }
+        let name = if dest.heads.contains_key(short) {
+            format!("copia/{slug}/{short}")
+        } else {
+            short.to_owned()
+        };
+        if dest.refs.contains(&format!("refs/heads/{name}")) {
+            notes.push(format!("{name} ya existe con otro destino: no se toca"));
+            continue;
+        }
+        adds.push(BranchAdd {
+            name,
+            kind: AddKind::Branch,
+            source: row.root.clone(),
+            source_ref: Some(r.name.clone()),
+            oid: Some(oid),
+        });
+    }
+    adds
+}
+
+fn project_item(
+    index: &Index,
+    c: &Candidate<'_>,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    let row = c.canonical;
+    let org = c.org.clone().unwrap_or_else(|| opts.owner.clone());
+    let mut item = Item {
+        key: c.key.clone(),
+        org: Some(org.clone()),
+        repo: Some(c.repo.clone()),
+        target: None,
+        action: Action::Create,
+        class: Class::Normal,
+        source: row.root.clone(),
+        origin: row.origin.as_deref().map(without_credentials),
+        head_ref: row.head_ref.clone(),
+        mirrored_branches: index
+            .refs(row.id)
+            .map(|refs| {
+                refs.iter()
+                    .filter(|r| r.kind == RefKind::LocalBranch)
+                    .count()
+            })
+            .unwrap_or(0),
+        branches: Vec::new(),
+        copies: c
+            .copies
+            .iter()
+            .map(|k| CopyRef {
+                root: k.root.clone(),
+                slug: k.slug.clone(),
+                verdict: k.verdict,
+            })
+            .collect(),
+        notes: c.note.iter().cloned().collect(),
+        reason: String::new(),
+    };
+    if !safe_component(&org) || !safe_component(&c.repo) {
+        return conflict(
+            item,
+            format!("el nombre {org}/{} no es una carpeta segura", c.repo),
+        );
+    }
+    // Without an origin two repositories of one folder name are not one project unless they share history.
+    let root_commit = c.key.strip_prefix("root:").map(str::to_owned);
+    let target = namer.pick(&dest.join(&org).join(&c.repo), |existing| {
+        match (
+            &root_commit,
+            c.key.starts_with("github:") || !c.key.contains(':'),
+        ) {
+            (Some(commit), _) => parse_oid(commit).is_some_and(|o| {
+                git::open_repository(existing).is_ok_and(|r| r.find_commit(o).is_ok())
+            }),
+            _ => true,
+        }
+    });
+    item.target = Some(target.to_string_lossy().into_owned());
+
+    let existing =
+        if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &c.key) {
+            match DestRepo::open(&target) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    return conflict(
+                        item,
+                        format!(
+                            "el destino {} existe y no se puede leer: {e}",
+                            target.display()
+                        ),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+
+    let mut notes = Vec::new();
+    let mut adds = Vec::new();
+    if let Some(d) = &existing {
+        adds.extend(canonical_adds(index, row, d, &mut notes));
+    }
+    for k in &c.copies {
+        if k.verdict == Verdict::Redundant {
+            notes.push(format!("copia redundante {}: no aporta nada", k.root));
+            continue;
+        }
+        let Some(copy_row) = index
+            .repositories()
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|r| r.root == k.root))
+        else {
+            continue;
+        };
+        adds.extend(copy_adds(
+            index,
+            k,
+            &copy_row,
+            existing.as_ref(),
+            &mut notes,
+        ));
+    }
+    item.notes.extend(notes);
+    item.reason = match (&existing, adds.len()) {
+        (None, 0) => format!(
+            "repositorio nuevo desde {} con sus {} ramas",
+            row.root, item.mirrored_branches
+        ),
+        (None, n) => format!(
+            "repositorio nuevo desde {} con sus {} ramas y {n} refs de otras copias",
+            row.root, item.mirrored_branches
+        ),
+        (Some(_), 0) => "el destino ya tiene todo lo que aportan las fuentes".to_owned(),
+        (Some(_), n) => {
+            format!("el destino existe: se añaden {n} refs que le faltan, sin tocar lo demás")
+        }
+    };
+    item.action = match (&existing, adds.is_empty()) {
+        (None, _) => Action::Create,
+        (Some(_), true) => Action::Present,
+        (Some(_), false) => Action::AddBranches,
+    };
+    item.branches = adds;
+    item
+}
+
+fn no_history_item(
+    index: &Index,
+    root: &str,
+    org: Option<String>,
+    origin: Option<String>,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    if !has_files(Path::new(root)) {
+        return left_out(
+            root,
+            Class::Nothing,
+            "ni historia ni archivos fuera de las carpetas omitidas",
+        );
+    }
+    let org = org.unwrap_or_else(|| opts.owner.clone());
+    let repo = folder_name(root).to_owned();
+    let mut item = Item {
+        key: format!("ruta:{root}"),
+        org: Some(org.clone()),
+        repo: Some(repo.clone()),
+        target: None,
+        action: Action::Create,
+        class: Class::NoHistory,
+        source: root.to_owned(),
+        origin,
+        head_ref: None,
+        mirrored_branches: 0,
+        branches: Vec::new(),
+        copies: Vec::new(),
+        notes: Vec::new(),
+        reason: String::new(),
+    };
+    if !safe_component(&org) || !safe_component(&repo) {
+        return conflict(
+            item,
+            format!("el nombre {org}/{repo} no es una carpeta segura"),
+        );
+    }
+    let target = namer.pick(&dest.join(&org).join(&repo), |_| true);
+    item.target = Some(target.to_string_lossy().into_owned());
+    if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &item.key) {
+        match DestRepo::open(&target) {
+            Ok(_) => {
+                item.action = Action::Present;
+                item.reason = "el destino ya existe: no se sobrescribe".to_owned();
+            }
+            Err(e) => {
+                return conflict(
+                    item,
+                    format!(
+                        "el destino {} existe y no se puede leer: {e}",
+                        target.display()
+                    ),
+                );
+            }
+        }
+    } else {
+        item.reason =
+            "código sin historia: un repositorio nuevo con un commit inicial del árbol de trabajo"
+                .to_owned();
+    }
+    item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_climbs_or_is_not_one_folder_is_not_safe() {
+        for bad in ["", ".", "..", "a/b", "a\\b", "c:", "x.", "x "] {
+            assert!(!safe_component(bad), "{bad:?}");
+        }
+        for good in ["omni", "my repo", "a-b_c.d"] {
+            assert!(safe_component(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn inside_means_the_folder_itself_or_below_it_by_whole_names() {
+        assert!(is_inside(Path::new(r"F:\a\b"), r"f:/A/"));
+        assert!(is_inside(Path::new(r"F:\a\b\c"), r"F:\a\b"));
+        assert!(!is_inside(Path::new(r"F:\a\bc"), r"F:\a\b"));
+    }
+
+    #[test]
+    fn the_namer_gives_each_project_its_own_folder_and_counts_up_on_a_collision() {
+        let mut namer = Namer::default();
+        let base = Path::new(r"Z:\no\such\dest\org\repo");
+        assert_eq!(namer.pick(base, |_| true), base);
+        assert_eq!(
+            namer.pick(Path::new(r"Z:\no\such\dest\ORG\Repo"), |_| true),
+            Path::new(r"Z:\no\such\dest\ORG\Repo-2")
+        );
+    }
+}

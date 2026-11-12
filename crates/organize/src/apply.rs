@@ -1,0 +1,821 @@
+//! Organizar slice 3: writes the plan into the destination tree (`docs/ORGANIZE.md` R-13 to R-23, ADR-0002).
+//!
+//! The one place Sounding writes a repository, and only ever under the destination: a source is opened to read its
+//! refs, its objects and its working tree, and is never written, fetched into or checked out. Objects travel from a
+//! source to the target as a pack built from the commits the target lacks; refs are created, never moved.
+//!
+//! Every project is a list of steps. A step is recorded in the index's journal as `started` before it writes
+//! anything and as `done` or `failed` after, and verifies the refs it wrote against the source's. A re-run skips a
+//! step the journal calls done whose result still holds in the destination, and redoes one that was interrupted.
+//! A failure stops that project only.
+
+use std::fs;
+use std::io::Write as _;
+use std::ops::ControlFlow as Flow;
+use std::path::{Path, PathBuf};
+
+use domain::origin::without_credentials;
+use git2::{
+    ErrorCode, IndexEntry, IndexTime, ObjectType, Oid, Repository, Signature, Status,
+    StatusOptions, build::CheckoutBuilder,
+};
+use index::Index;
+use serde::Serialize;
+
+use crate::plan::{Action, AddKind, BranchAdd, Class, Item, is_inside};
+use crate::{OrganizeError, Plan, now_rfc3339};
+
+pub use std::ops::ControlFlow;
+
+/// How one project ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectStatus {
+    /// Every step is done and verified.
+    Done,
+    /// Nothing to write for it (`ya está`, `omitir`, `recuperable`, `conflicto`).
+    Skipped,
+    /// A step failed; the rest of the project was not attempted.
+    Failed,
+    /// The caller stopped before the project finished; a re-run continues it.
+    Cancelled,
+}
+
+/// What apply did for one project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectResult {
+    pub key: String,
+    pub target: Option<String>,
+    pub action: Action,
+    pub status: ProjectStatus,
+    pub steps_done: usize,
+    pub steps_skipped: usize,
+    /// Refs created.
+    pub refs_written: usize,
+    /// Refs that already existed with the wanted target.
+    pub refs_present: usize,
+    /// Refs read back from the target and compared with the source's.
+    pub refs_verified: usize,
+    /// Refs that exist with another target: left as they are.
+    pub conflicts: Vec<String>,
+    pub error: Option<String>,
+    /// For a project that was not written: why.
+    pub reason: Option<String>,
+}
+
+/// What apply did, per project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Outcome {
+    pub dest: String,
+    pub projects: Vec<ProjectResult>,
+    /// The caller stopped it; running it again continues.
+    pub cancelled: bool,
+}
+
+/// Progress, reported before each project and each step. The callback's answer is a stop request: `Break` ends
+/// the run at that point (the journal keeps what is done).
+pub enum Event<'a> {
+    Project {
+        key: &'a str,
+    },
+    Step {
+        project: &'a str,
+        step: &'a str,
+        /// The journal says it is done and the destination still shows it.
+        skipped: bool,
+    },
+}
+
+enum Stop {
+    Cancelled,
+    Failed(String),
+}
+
+impl<E: std::fmt::Display> From<E> for Stop {
+    fn from(e: E) -> Self {
+        Stop::Failed(e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct Stats {
+    written: usize,
+    present: usize,
+    verified: usize,
+    conflicts: Vec<String>,
+    detail: String,
+}
+
+/// Whether `item` is the project `only` names: `org/repo`, its key or its target path, without regard to case.
+fn selected(item: &Item, only: &str) -> bool {
+    let only = only.trim().to_lowercase();
+    let org_repo = match (&item.org, &item.repo) {
+        (Some(o), Some(r)) => format!("{o}/{r}").to_lowercase(),
+        _ => String::new(),
+    };
+    org_repo == only
+        || item.key.to_lowercase() == only
+        || item
+            .target
+            .as_deref()
+            .is_some_and(|t| t.replace('\\', "/").to_lowercase() == only.replace('\\', "/"))
+}
+
+/// Writes `plan` under its destination. `only` limits it to one project. `on_event` sees every project and step.
+///
+/// # Errors
+/// Fails before writing when the plan was refused, the destination cannot be made, or the index cannot be written;
+/// a failure inside one project is that project's result, not an error here.
+pub fn apply(
+    index: &Index,
+    plan: &Plan,
+    only: Option<&str>,
+    on_event: &mut dyn FnMut(&Event<'_>) -> Flow<()>,
+) -> Result<Outcome, OrganizeError> {
+    if let Some(why) = &plan.refused {
+        return Err(OrganizeError::Refused(why.clone()));
+    }
+    let dest = PathBuf::from(&plan.dest);
+    if let Some(item) = plan.items.iter().find(|i| is_inside(&dest, &i.source)) {
+        return Err(OrganizeError::Refused(format!(
+            "el destino está dentro de la fuente {}",
+            item.source
+        )));
+    }
+    fs::create_dir_all(&dest)?;
+    index.register_destination(&plan.dest, &now_rfc3339())?;
+    let mut out = Outcome {
+        dest: plan.dest.clone(),
+        projects: Vec::new(),
+        cancelled: false,
+    };
+    for item in &plan.items {
+        if only.is_some_and(|o| !selected(item, o)) {
+            continue;
+        }
+        let mut r = ProjectResult {
+            key: item.key.clone(),
+            target: item.target.clone(),
+            action: item.action,
+            status: ProjectStatus::Skipped,
+            steps_done: 0,
+            steps_skipped: 0,
+            refs_written: 0,
+            refs_present: 0,
+            refs_verified: 0,
+            conflicts: Vec::new(),
+            error: None,
+            reason: None,
+        };
+        if !matches!(item.action, Action::Create | Action::AddBranches) {
+            r.reason = Some(item.reason.clone());
+            out.projects.push(r);
+            continue;
+        }
+        if on_event(&Event::Project { key: &item.key }).is_break() {
+            r.status = ProjectStatus::Cancelled;
+            out.cancelled = true;
+            out.projects.push(r);
+            break;
+        }
+        let mut run = Run {
+            index,
+            dest_key: &plan.dest,
+            dest: &dest,
+            item,
+            on_event: &mut *on_event,
+            r: &mut r,
+        };
+        match run.item().and_then(|()| run.complete()) {
+            Ok(()) => r.status = ProjectStatus::Done,
+            Err(Stop::Cancelled) => {
+                r.status = ProjectStatus::Cancelled;
+                out.cancelled = true;
+            }
+            Err(Stop::Failed(e)) => {
+                r.status = ProjectStatus::Failed;
+                r.error = Some(e);
+            }
+        }
+        let stop = r.status == ProjectStatus::Cancelled;
+        out.projects.push(r);
+        if stop {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+struct Run<'a, 'e> {
+    index: &'a Index,
+    dest_key: &'a str,
+    dest: &'a Path,
+    item: &'a Item,
+    on_event: &'e mut dyn FnMut(&Event<'_>) -> Flow<()>,
+    r: &'a mut ProjectResult,
+}
+
+impl Run<'_, '_> {
+    /// One step: skipped when the journal says done and `verify` still holds, else journaled, run and recorded.
+    fn step(
+        &mut self,
+        name: &str,
+        verify: impl FnOnce() -> bool,
+        run: impl FnOnce() -> Result<Stats, Stop>,
+    ) -> Result<(), Stop> {
+        let project = self.item.key.as_str();
+        let done = self
+            .index
+            .journal_status(self.dest_key, project, name)?
+            .as_deref()
+            == Some("done");
+        let skip = done && verify();
+        let event = Event::Step {
+            project,
+            step: name,
+            skipped: skip,
+        };
+        if (self.on_event)(&event).is_break() {
+            return Err(Stop::Cancelled);
+        }
+        if skip {
+            self.r.steps_skipped += 1;
+            return Ok(());
+        }
+        self.index
+            .journal_start(self.dest_key, project, name, &now_rfc3339())?;
+        match run() {
+            Ok(stats) => {
+                self.index.journal_finish(
+                    self.dest_key,
+                    project,
+                    name,
+                    Ok(&stats.detail),
+                    &now_rfc3339(),
+                )?;
+                self.r.steps_done += 1;
+                self.r.refs_written += stats.written;
+                self.r.refs_present += stats.present;
+                self.r.refs_verified += stats.verified;
+                self.r.conflicts.extend(stats.conflicts);
+                Ok(())
+            }
+            Err(Stop::Failed(e)) => {
+                self.index
+                    .journal_finish(self.dest_key, project, name, Err(&e), &now_rfc3339())?;
+                Err(Stop::Failed(e))
+            }
+            Err(Stop::Cancelled) => Err(Stop::Cancelled),
+        }
+    }
+
+    fn item(&mut self) -> Result<(), Stop> {
+        let item = self.item;
+        let target = PathBuf::from(item.target.as_deref().ok_or("el plan no da destino")?);
+        let rel = target.strip_prefix(self.dest).map_err(|_| {
+            Stop::Failed(format!("{} no está dentro del destino", target.display()))
+        })?;
+        if rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(Stop::Failed(format!(
+                "{} no es una ruta segura",
+                target.display()
+            )));
+        }
+        if item.action == Action::Create {
+            self.create(&target)?;
+        }
+        let mut groups: Vec<(&str, Vec<&BranchAdd>)> = Vec::new();
+        for add in &item.branches {
+            match groups.iter_mut().find(|(s, _)| *s == add.source) {
+                Some((_, v)) => v.push(add),
+                None => groups.push((add.source.as_str(), vec![add])),
+            }
+        }
+        for (source, adds) in groups {
+            let refs: Vec<&BranchAdd> = adds
+                .iter()
+                .copied()
+                .filter(|a| a.kind != AddKind::Wip)
+                .collect();
+            if !refs.is_empty() {
+                let names: Vec<String> = refs.iter().map(|a| a.name.clone()).collect();
+                self.step(
+                    &format!("refs:{source}"),
+                    || refs_exist(&target, &names),
+                    || import_refs(source, &refs, &target),
+                )?;
+            }
+            for wip in adds.iter().filter(|a| a.kind == AddKind::Wip) {
+                self.step(
+                    &format!("wip:{source}"),
+                    || refs_exist(&target, std::slice::from_ref(&wip.name)),
+                    || import_wip(source, wip, &target),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The last journal row of a project: every step of it is done, so a later plan sees the target as finished.
+    fn complete(&mut self) -> Result<(), Stop> {
+        let (dest, project) = (self.dest_key, self.item.key.as_str());
+        self.index
+            .journal_start(dest, project, "complete", &now_rfc3339())?;
+        self.index
+            .journal_finish(dest, project, "complete", Ok(""), &now_rfc3339())?;
+        Ok(())
+    }
+
+    /// The target is made: a repository from the canonical copy, or from a folder of code.
+    fn create(&mut self, target: &Path) -> Result<(), Stop> {
+        let item = self.item;
+        let started = self
+            .index
+            .journal_status(self.dest_key, &item.key, "init")?
+            .is_some();
+        if !started && target.exists() && fs::read_dir(target)?.next().is_some() {
+            return Err(Stop::Failed(format!(
+                "{} apareció después del plan y no está vacío: no se sobrescribe",
+                target.display()
+            )));
+        }
+        self.step(
+            "init",
+            || git::open_repository(target).is_ok(),
+            || {
+                fs::create_dir_all(target)?;
+                Repository::init(target)?;
+                Ok(Stats {
+                    detail: "repositorio creado".to_owned(),
+                    ..Stats::default()
+                })
+            },
+        )?;
+        let source = item.source.as_str();
+        if item.class == Class::NoHistory {
+            self.step(
+                "snapshot",
+                || has_head(target),
+                || snapshot(Path::new(source), target),
+            )?;
+            return self.step(
+                "checkout",
+                || has_head(target),
+                || copy_files(Path::new(source), target),
+            );
+        }
+        self.step(
+            "mirror",
+            || mirror_present(source, target),
+            || mirror(source, target),
+        )?;
+        let head_ref = item.head_ref.as_deref();
+        self.step(
+            "head",
+            || has_head(target),
+            || set_head(source, head_ref, target),
+        )?;
+        if let Some(url) = &item.origin {
+            let url = without_credentials(url);
+            self.step(
+                "origin",
+                || git::open_repository(target).is_ok_and(|r| r.find_remote("origin").is_ok()),
+                || {
+                    let dst = git::open_repository(target)?;
+                    if dst.find_remote("origin").is_err() {
+                        dst.remote("origin", &url)?;
+                    }
+                    Ok(Stats {
+                        detail: "origin igual al de la canónica, sin credenciales".to_owned(),
+                        ..Stats::default()
+                    })
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn has_head(target: &Path) -> bool {
+    git::open_repository(target).is_ok_and(|r| r.head().is_ok())
+}
+
+fn refs_exist(target: &Path, short_names: &[String]) -> bool {
+    git::open_repository(target).is_ok_and(|r| {
+        short_names
+            .iter()
+            .all(|n| r.find_reference(&format!("refs/heads/{n}")).is_ok())
+    })
+}
+
+/// Local branches and tags of `src` as `(ref name, direct target, commit it peels to)`.
+fn mirror_refs(src: &Repository) -> Result<Vec<(String, Oid, Option<Oid>)>, Stop> {
+    let mut out = Vec::new();
+    for r in src.references()?.flatten() {
+        let Some(name) = r.name().map(str::to_owned) else {
+            continue;
+        };
+        if !(name.starts_with("refs/heads/") || name.starts_with("refs/tags/")) {
+            continue;
+        }
+        let Some(direct) = r.target() else { continue };
+        let commit = r.peel(ObjectType::Commit).ok().map(|o| o.id());
+        out.push((name, direct, commit));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn mirror_present(source: &str, target: &Path) -> bool {
+    let (Ok(src), Ok(dst)) = (
+        git::open_repository(Path::new(source)),
+        git::open_repository(target),
+    ) else {
+        return false;
+    };
+    mirror_refs(&src).is_ok_and(|refs| {
+        refs.iter().all(|(name, oid, _)| {
+            dst.find_reference(name)
+                .is_ok_and(|r| r.target() == Some(*oid))
+        })
+    })
+}
+
+/// Writes the pack of what `dst` lacks of the history under `commits` (and `objects` with what they reference).
+/// Commits `dst` already has are not walked: its objects came from complete packs.
+fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) -> Result<(), Stop> {
+    let mut walk = src.revwalk()?;
+    let mut pushed = 0;
+    for c in commits {
+        if dst.find_commit(*c).is_err() {
+            walk.push(*c)?;
+            pushed += 1;
+        }
+    }
+    let mut builder = src.packbuilder()?;
+    if pushed > 0 {
+        for r in dst.references()?.flatten() {
+            if r.name().is_some_and(|n| n.starts_with("refs/heads/"))
+                && let Ok(tip) = r.peel(ObjectType::Commit)
+                && src.find_commit(tip.id()).is_ok()
+            {
+                walk.hide(tip.id())?;
+            }
+        }
+        builder.insert_walk(&mut walk)?;
+    }
+    for o in objects {
+        if dst.find_object(*o, None).is_err() {
+            builder.insert_recursive(*o, None)?;
+        }
+    }
+    if builder.object_count() == 0 {
+        return Ok(());
+    }
+    let odb = dst.odb()?;
+    let mut writer = odb.packwriter()?;
+    let mut io_error = None;
+    builder.foreach(|chunk| match writer.write_all(chunk) {
+        Ok(()) => true,
+        Err(e) => {
+            io_error = Some(e);
+            false
+        }
+    })?;
+    if let Some(e) = io_error {
+        return Err(e.into());
+    }
+    writer.commit()?;
+    Ok(())
+}
+
+/// Creates `name` at `oid` unless it exists: the same target counts as present, another as a conflict that is
+/// left alone.
+fn set_ref(dst: &Repository, name: &str, oid: Oid, stats: &mut Stats) -> Result<bool, Stop> {
+    match dst.find_reference(name) {
+        Ok(r) if r.target() == Some(oid) => {
+            stats.present += 1;
+            Ok(true)
+        }
+        Ok(_) => {
+            stats
+                .conflicts
+                .push(format!("{name}: ya existe con otro destino, no se toca"));
+            Ok(false)
+        }
+        Err(e) if e.code() == ErrorCode::NotFound => {
+            dst.reference(name, oid, false, "organizar")?;
+            stats.written += 1;
+            Ok(true)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Reads `wanted` back from `dst`: each ref must point where the source says.
+fn verify_refs(dst: &Repository, wanted: &[(String, Oid)], stats: &mut Stats) -> Result<(), Stop> {
+    for (name, oid) in wanted {
+        let got = dst.find_reference(name)?.target();
+        if got != Some(*oid) {
+            return Err(Stop::Failed(format!(
+                "verificación: {name} apunta a {got:?} y la fuente a {oid}"
+            )));
+        }
+        stats.verified += 1;
+    }
+    Ok(())
+}
+
+fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
+    let src = git::open_repository(Path::new(source))?;
+    let dst = git::open_repository(target)?;
+    let refs = mirror_refs(&src)?;
+    let commits: Vec<Oid> = refs.iter().filter_map(|(_, _, c)| *c).collect();
+    let objects: Vec<Oid> = refs
+        .iter()
+        .filter(|(_, direct, c)| *c != Some(*direct))
+        .map(|(_, direct, _)| *direct)
+        .collect();
+    pack(&src, &dst, &commits, &objects)?;
+    let mut stats = Stats::default();
+    let mut wanted = Vec::new();
+    for (name, oid, _) in &refs {
+        if set_ref(&dst, name, *oid, &mut stats)? {
+            wanted.push((name.clone(), *oid));
+        }
+    }
+    verify_refs(&dst, &wanted, &mut stats)?;
+    stats.detail = format!("{} ramas y etiquetas", refs.len());
+    Ok(stats)
+}
+
+fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats, Stop> {
+    let dst = git::open_repository(target)?;
+    match head_ref.filter(|r| dst.find_reference(r).is_ok()) {
+        Some(name) => dst.set_head(name)?,
+        None => {
+            let src = git::open_repository(Path::new(source))?;
+            let oid = src.head()?.peel_to_commit()?.id();
+            dst.set_head_detached(oid)?;
+        }
+    }
+    checkout(target)
+}
+
+fn checkout(target: &Path) -> Result<Stats, Stop> {
+    let dst = git::open_repository(target)?;
+    dst.checkout_head(Some(CheckoutBuilder::new().force()))?;
+    Ok(Stats {
+        detail: "árbol de trabajo de HEAD".to_owned(),
+        ..Stats::default()
+    })
+}
+
+/// Copies the files under `from` that `tree_of` put in the commit (no `.git`, none of the skipped folders, no
+/// symlinks) into `to`, creating folders.
+fn copy_dir(from: &Path, to: &Path, files: &mut usize) -> Result<(), Stop> {
+    for entry in fs::read_dir(from)?.flatten() {
+        let ft = entry.file_type()?;
+        let name = entry.file_name();
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            if name == ".git" || git::is_skipped(&name) {
+                continue;
+            }
+            copy_dir(&entry.path(), &to.join(&name), files)?;
+        } else if ft.is_file() {
+            fs::create_dir_all(to)?;
+            let file = to.join(&name);
+            // The target is ours: a read-only file left by an earlier attempt must not stop the copy.
+            if let Ok(meta) = fs::metadata(&file) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    fs::set_permissions(&file, perms)?;
+                }
+            }
+            fs::copy(entry.path(), &file)
+                .map_err(|e| Stop::Failed(format!("{}: {e}", entry.path().display())))?;
+            *files += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The working tree of code without history: the files are copied from the folder and the target's index is the
+/// commit's tree, so the target is clean. (libgit2's checkout of a large mixed folder stopped on an internal assertion
+/// on a real one, `F:_Downloadscroldr`, 2026-11-12.)
+fn copy_files(source: &Path, target: &Path) -> Result<Stats, Stop> {
+    let dst = git::open_repository(target)?;
+    let mut files = 0;
+    copy_dir(source, target, &mut files)?;
+    let tree = dst.head()?.peel_to_commit()?.tree()?;
+    let mut index = dst.index()?;
+    index.read_tree(&tree)?;
+    index.write()?;
+    Ok(Stats {
+        detail: format!("{files} archivos copiados al árbol de trabajo"),
+        ..Stats::default()
+    })
+}
+
+/// Branches and stashes of one source as refs of the target.
+fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
+    let src = git::open_repository(Path::new(source))?;
+    let dst = git::open_repository(target)?;
+    let mut wanted = Vec::new();
+    for add in adds {
+        let oid = match (&add.kind, &add.source_ref, &add.oid) {
+            (AddKind::Branch, Some(r), _) => src.find_reference(r)?.peel(ObjectType::Commit)?.id(),
+            (AddKind::Stash, _, Some(oid)) => {
+                let oid = Oid::from_str(oid)?;
+                src.find_commit(oid)?;
+                oid
+            }
+            _ => {
+                return Err(Stop::Failed(format!(
+                    "{}: el plan no dice de dónde sale",
+                    add.name
+                )));
+            }
+        };
+        wanted.push((format!("refs/heads/{}", add.name), oid));
+    }
+    let commits: Vec<Oid> = wanted.iter().map(|(_, o)| *o).collect();
+    pack(&src, &dst, &commits, &[])?;
+    let mut stats = Stats::default();
+    let mut ok = Vec::new();
+    for (name, oid) in &wanted {
+        if set_ref(&dst, name, *oid, &mut stats)? {
+            ok.push((name.clone(), *oid));
+        }
+    }
+    verify_refs(&dst, &ok, &mut stats)?;
+    stats.detail = format!("{} refs de {source}", wanted.len());
+    Ok(stats)
+}
+
+fn sounding_signature() -> Result<Signature<'static>, Stop> {
+    Ok(Signature::now(
+        "Sounding Organizar",
+        "organizar@sounding.local",
+    )?)
+}
+
+/// The uncommitted work of a copy as a commit over its HEAD, written only into the target's object database. The
+/// copy's working tree is read, never touched.
+fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
+    let src = git::open_repository(Path::new(source))?;
+    let dst = git::open_repository(target)?;
+    let head = src.head()?.peel_to_commit()?;
+    pack(&src, &dst, &[head.id()], &[])?;
+    let workdir = src.workdir().ok_or("la fuente no tiene árbol de trabajo")?;
+    let mut tree_index = git2::Index::new()?;
+    tree_index.read_tree(&head.tree()?)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let mut files = 0usize;
+    for entry in src.statuses(Some(&mut opts))?.iter() {
+        let Some(rel) = entry.path() else { continue };
+        let full = workdir.join(rel);
+        let meta = fs::symlink_metadata(&full);
+        let gone = entry.status().contains(Status::WT_DELETED)
+            || meta
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            let _ = tree_index.remove_path(Path::new(rel));
+            continue;
+        }
+        let Ok(meta) = meta else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let id = dst.blob_path(&full)?;
+        let mode = tree_index
+            .get_path(Path::new(rel), 0)
+            .map_or(0o100_644, |e| e.mode);
+        tree_index.add(&IndexEntry {
+            ctime: IndexTime::new(0, 0),
+            mtime: IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: u32::try_from(meta.len()).unwrap_or(u32::MAX),
+            id,
+            flags: u16::try_from(rel.len().min(0x0FFF)).unwrap_or(0x0FFF),
+            flags_extended: 0,
+            path: rel.as_bytes().to_vec(),
+        })?;
+        files += 1;
+    }
+    let tree_id = tree_index.write_tree_to(&dst)?;
+    let mut stats = Stats::default();
+    if tree_id == head.tree_id() {
+        stats.detail = "sin cambios reales sobre HEAD: no hay commit".to_owned();
+        return Ok(stats);
+    }
+    let sig = sounding_signature()?;
+    let parent = dst.find_commit(head.id())?;
+    let commit = dst.commit(
+        None,
+        &sig,
+        &sig,
+        &format!("wip: cambios sin confirmar en {source}"),
+        &dst.find_tree(tree_id)?,
+        &[&parent],
+    )?;
+    let name = format!("refs/heads/{}", add.name);
+    let wanted = if set_ref(&dst, &name, commit, &mut stats)? {
+        vec![(name, commit)]
+    } else {
+        Vec::new()
+    };
+    verify_refs(&dst, &wanted, &mut stats)?;
+    stats.detail = format!("{files} archivos sobre {}", head.id());
+    Ok(stats)
+}
+
+/// A tree of the files under `dir` written into `dst`: no `.git`, none of the skipped folders, no empty folders.
+fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid>, Stop> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let mut builder = dst.treebuilder(None)?;
+    let mut n = 0;
+    for entry in entries {
+        let ft = entry.file_type()?;
+        let name = entry.file_name();
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            if name == ".git" || git::is_skipped(&name) {
+                continue;
+            }
+            if let Some(sub) = tree_of(dst, &entry.path(), files)? {
+                builder.insert(&name, sub, 0o040_000)?;
+                n += 1;
+            }
+        } else if ft.is_file() {
+            let blob = dst.blob_path(&entry.path())?;
+            builder.insert(&name, blob, 0o100_644)?;
+            *files += 1;
+            n += 1;
+        }
+    }
+    Ok((n > 0).then(|| builder.write()).transpose()?)
+}
+
+/// Code without history: one initial commit of the folder's files on `main`.
+fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
+    let dst = git::open_repository(target)?;
+    let mut stats = Stats::default();
+    if dst.find_reference("refs/heads/main").is_ok() {
+        stats.present += 1;
+        stats.detail = "main ya existe".to_owned();
+        dst.set_head("refs/heads/main")?;
+        return Ok(stats);
+    }
+    let mut files = 0;
+    let tree_id = tree_of(&dst, source, &mut files)?.ok_or("la carpeta no tiene archivos")?;
+    let mut blobs = 0usize;
+    dst.find_tree(tree_id)?
+        .walk(git2::TreeWalkMode::PreOrder, |_, e| {
+            if e.kind() == Some(ObjectType::Blob) {
+                blobs += 1;
+            }
+            0
+        })?;
+    if blobs != files {
+        return Err(Stop::Failed(format!(
+            "verificación: el árbol tiene {blobs} archivos y la carpeta {files}"
+        )));
+    }
+    let sig = sounding_signature()?;
+    dst.set_head("refs/heads/main")?;
+    dst.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        &format!(
+            "Commit inicial del código sin historia de {}",
+            source.display()
+        ),
+        &dst.find_tree(tree_id)?,
+        &[],
+    )?;
+    stats.written = 1;
+    stats.verified = blobs;
+    stats.detail = format!("{files} archivos");
+    Ok(stats)
+}

@@ -273,10 +273,21 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     Ok(found)
 }
 
-fn is_skipped(name: &std::ffi::OsStr) -> bool {
+/// Whether a folder of this name is one of [`SKIPPED_DIRS`]: not entered by [`discover`], and not imported by Organizar
+/// when it builds a repository from a folder of code that has no history.
+pub fn is_skipped(name: &std::ffi::OsStr) -> bool {
     SKIPPED_DIRS
         .iter()
         .any(|skipped| name.eq_ignore_ascii_case(skipped))
+}
+
+/// Opens the repository at `path` (no search upward) with the same owner-validation rule as every other open here.
+/// Organizar's apply step reads its sources with it and opens and writes its own destination repositories with it.
+///
+/// # Errors
+/// Fails when `path` is not a repository or cannot be opened.
+pub fn open_repository(path: &Path) -> Result<Repository, GitError> {
+    open(path)
 }
 
 fn open(path: &Path) -> Result<Repository, GitError> {

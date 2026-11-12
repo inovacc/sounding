@@ -3496,6 +3496,8 @@ name = "organize"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "git",
+ "git2",
  "index",
  "serde",
  "serde_json",

@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 domain.workspace = true
 index.workspace = true
+git.workspace = true
+git2.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
