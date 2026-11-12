@@ -142,6 +142,11 @@ CREATE TABLE stashes (
 );
 CREATE INDEX repositories_by_origin_key ON repositories(origin_key);
 ",
+    // Organizar: a fingerprint of each copy's uncommitted changes (R-6, R-8), so identical changes on two copies are
+    // told apart from different ones. NULL when clean, unreadable or never read.
+    r"
+ALTER TABLE repositories ADD COLUMN dirty_hash TEXT;
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -199,6 +204,9 @@ pub struct RepositoryRow {
     pub root_commit: Option<String>,
     /// Uncommitted files; `None` when never read (a row scanned by an older version, or an unreadable tree).
     pub dirty_count: Option<u32>,
+    /// Fingerprint of the uncommitted changes ([`domain::RepoSnapshot::dirty_hash`]); `None` when clean, unreadable or
+    /// never read.
+    pub dirty_hash: Option<String>,
     /// Stash entries; `None` when never read.
     pub stash_count: Option<u32>,
     /// The indexed repository whose working tree contains this one (submodule, vendored copy, linked worktree).
@@ -486,13 +494,13 @@ impl Index {
         let tx = self.conn.transaction()?;
         let id: i64 = tx.query_row(
             "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at,
-                 origin, origin_key, root_commit, dirty_count, stash_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 origin, origin_key, root_commit, dirty_count, stash_count, dirty_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(root) DO UPDATE SET head = excluded.head, head_ref = excluded.head_ref,
                  commits_truncated = excluded.commits_truncated, scanned_at = excluded.scanned_at,
                  origin = excluded.origin, origin_key = excluded.origin_key,
                  root_commit = excluded.root_commit, dirty_count = excluded.dirty_count,
-                 stash_count = excluded.stash_count
+                 stash_count = excluded.stash_count, dirty_hash = excluded.dirty_hash
              RETURNING id",
             params![
                 root,
@@ -504,7 +512,8 @@ impl Index {
                 origin_key,
                 snap.root_commit,
                 snap.dirty_count,
-                snap.stash_count()
+                snap.stash_count(),
+                snap.dirty_hash
             ],
             |r| r.get(0),
         )?;
@@ -562,7 +571,7 @@ impl Index {
             "SELECT r.id, r.root, r.head, r.head_ref, r.commits_truncated, r.scanned_at,
                     (SELECT COUNT(*) FROM commits c WHERE c.repo_id = r.id),
                     (SELECT COUNT(*) FROM files f WHERE f.repo_id = r.id),
-                    r.origin, r.origin_key, r.root_commit, r.dirty_count, r.stash_count, r.nested_in
+                    r.origin, r.origin_key, r.root_commit, r.dirty_count, r.stash_count, r.nested_in, r.dirty_hash
              FROM repositories r ORDER BY r.root",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -581,6 +590,7 @@ impl Index {
                 dirty_count: r.get(11)?,
                 stash_count: r.get(12)?,
                 nested_in: r.get(13)?,
+                dirty_hash: r.get(14)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1020,6 +1030,7 @@ mod tests {
             origin: None,
             root_commit: None,
             dirty_count: None,
+            dirty_hash: None,
             stashes: Vec::new(),
         }
     }
@@ -1123,6 +1134,25 @@ mod tests {
     }
 
     #[test]
+    fn the_dirty_hash_is_stored_and_a_rescan_replaces_it() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let mut s = identified("C:/a/repo", None);
+        s.dirty_count = Some(2);
+        s.dirty_hash = Some("abc123".to_owned());
+        idx.save_snapshot(&s)?;
+        assert_eq!(idx.repositories()?[0].dirty_hash.as_deref(), Some("abc123"));
+        s.dirty_count = Some(0);
+        s.dirty_hash = None;
+        idx.save_snapshot(&s)?;
+        assert_eq!(
+            idx.repositories()?[0].dirty_hash,
+            None,
+            "clean again: no hash"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn migration_from_the_previous_schema_keeps_rows_and_adds_the_columns()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir =
@@ -1130,7 +1160,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("old.sqlite");
-        let previous = MIGRATIONS.len() - 1;
+        let previous = MIGRATIONS.len() - 2;
         {
             let conn = Connection::open(&path)?;
             for sql in &MIGRATIONS[..previous] {
@@ -1155,6 +1185,7 @@ mod tests {
         );
         assert_eq!(rows[0].stash_count, None);
         assert_eq!(rows[0].nested_in, None);
+        assert_eq!(rows[0].dirty_hash, None);
         assert!(idx.stashes(rows[0].id)?.is_empty());
         drop(idx);
         std::fs::remove_dir_all(&dir)?;

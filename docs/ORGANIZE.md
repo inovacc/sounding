@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:002 (RFC 3339) 2026-11-12T03:45:32Z -->
+<!-- rev:003 (RFC 3339) 2026-11-12T05:13:45Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`) se construye desde
 2026-11-12 y el resto no está construido. Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -72,10 +72,17 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
   commits alcanzables desde HEAD: un commit que solo una rama no-HEAD de la canónica alcanza no se reconoce, así que el
   conteo puede sobrar pero nunca faltar, y *redundante* solo se dice cuando cada rama de la copia está dentro de la canónica.
 - R-6 Cambios sin confirmar: lo que hoy devuelve `sounding status` (`crates/cli/src/lib.rs:216`), incluidos los
-  archivos no rastreados y excluido lo ignorado. Cuenta y lista de rutas.
-- R-7 Stashes: cada entrada de `refs/stash` con su mensaje.
-- R-8 Una copia es **redundante** cuando su aporte es cero en todo: ninguna rama con commits propios, sin stash, sin
-  cambios sin confirmar, y su HEAD es alcanzable desde alguna rama de la canónica.
+  archivos no rastreados y excluido lo ignorado. Cuenta y lista de rutas, más una **huella** (`dirty_hash`, R-20): el
+  hash de las rutas relativas ordenadas con la clase de cambio y el hash de contenido de cada archivo, igual en dos
+  copias exactamente cuando tienen los mismos cambios, en cualquier máquina y bajo cualquier raíz; nula si el árbol
+  está limpio o no se pudo leer.
+- R-7 Stashes: cada entrada de `refs/stash` con su mensaje y el id de su commit; dos stashes son el mismo cuando el id
+  coincide.
+- R-8 Una copia es **redundante** cuando su aporte es cero en todo: ninguna rama con commits propios, y su HEAD es
+  alcanzable desde alguna rama de la canónica. Los cambios sin confirmar y los stashes cuentan como aporte solo si la
+  canónica (o una copia ya contada) no los tiene idénticos: cambios sin confirmar son idénticos cuando tienen el mismo
+  HEAD y la misma huella (R-6); un stash, cuando tiene el mismo id. Una copia con cambios sin confirmar y sin huella,
+  frente a una canónica que también los tiene, es *desconocida*, nunca *redundante*.
 
 ### 3.3 Elección de la canónica
 
@@ -133,7 +140,7 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 | Superficie | Forma | Slice |
 |---|---|---|
-| Índice | columnas `origin`, `origin_key`, `root_commit`, `dirty_count`, `stash_count`, `nested_in` en `repositories` y tabla `stashes` (migración nueva en `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` y `stash_count` son nulos hasta que un scan de esta versión los lee: nulo es desconocido, nunca cero | 1 |
+| Índice | columnas `origin`, `origin_key`, `root_commit`, `dirty_count`, `dirty_hash`, `stash_count`, `nested_in` en `repositories` y tabla `stashes` (migración nueva en `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` y `stash_count` son nulos hasta que un scan de esta versión los lee: nulo es desconocido, nunca cero | 1 |
 | Índice | tablas del diario de aplicación y del destino registrado como propio (R-19, R-20) | 3 |
 | CLI | `sounding duplicates [--json]`: grupos con copias, aporte y veredicto | 1 |
 | CLI | `sounding organize --dest <carpeta> [--root <raíz>...] [--canonical <proyecto>=<ruta>] [--json]`: imprime el plan, no escribe | 2 |

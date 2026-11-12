@@ -104,6 +104,10 @@ pub struct RepoSnapshot {
     /// Files `sounding status` would list: modified, staged or untracked, ignored left out.
     /// `None` when git could not read the working tree.
     pub dirty_count: Option<u32>,
+    /// A fingerprint of those uncommitted changes (sorted relative paths, change kinds and content hashes), equal on
+    /// two copies exactly when they hold the same changes; independent of the path they live at. `None` when the tree
+    /// is clean or could not be read.
+    pub dirty_hash: Option<String>,
     /// The stash, newest first.
     pub stashes: Vec<StashInfo>,
 }
