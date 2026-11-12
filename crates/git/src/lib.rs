@@ -502,6 +502,7 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         // Git could not read the working tree (a path too long, a denied folder): unknown, and the index
         // keeps it unknown instead of calling the copy clean.
         dirty_count: diff::dirty_count(&repo).ok(),
+        dirty_hash: diff::dirty_hash(&repo).ok().flatten(),
         stashes: read_stashes(&mut repo)?,
         commits,
         commits_truncated,
@@ -854,6 +855,160 @@ mod tests {
             "no limit; junk folders skipped"
         );
         assert_eq!(shown(1), ["top"], "depth still limits when it is asked to");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A repository with `a.txt` committed, then `extra` written into the working tree.
+    fn dirty_copy(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = scratch(name);
+        let repo = Repository::init(&dir).expect("init");
+        fs::write(
+            dir.join("a.txt"),
+            "one
+",
+        )
+        .expect("write");
+        // Same commit id on every copy: fixed signature time.
+        let sig = git2::Signature::new("t", "t@example.invalid", &git2::Time::new(1_000_000, 0))
+            .expect("sig");
+        let mut index = repo.index().expect("index");
+        index
+            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+            .expect("add");
+        index.write().expect("write");
+        let tree = repo
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("find");
+        repo.commit(Some("HEAD"), &sig, &sig, "root", &tree, &[])
+            .expect("commit");
+        for (path, body) in files {
+            if let Some(parent) = Path::new(path).parent() {
+                fs::create_dir_all(dir.join(parent)).expect("mkdir");
+            }
+            fs::write(dir.join(path), body).expect("write");
+        }
+        dir
+    }
+
+    #[test]
+    fn the_same_uncommitted_changes_have_the_same_hash_at_any_path() {
+        let files = [
+            (
+                "a.txt", "edited
+",
+            ),
+            (
+                "sub/new.txt",
+                "n
+",
+            ),
+        ];
+        let one = dirty_copy("hash-same-1", &files);
+        let two = dirty_copy("hash-same-2", &files);
+        let a = snapshot(&one, ScanLimits::default()).expect("snapshot");
+        let b = snapshot(&two, ScanLimits::default()).expect("snapshot");
+        assert_eq!(a.head, b.head, "the fixture commits are identical");
+        assert_eq!(a.dirty_count, Some(2));
+        assert!(a.dirty_hash.is_some(), "a dirty tree has a fingerprint");
+        assert_eq!(a.dirty_hash, b.dirty_hash);
+        let _ = fs::remove_dir_all(one);
+        let _ = fs::remove_dir_all(two);
+    }
+
+    #[test]
+    fn different_uncommitted_changes_have_different_hashes() {
+        let one = dirty_copy(
+            "hash-diff-1",
+            &[(
+                "a.txt", "edited
+",
+            )],
+        );
+        let content = dirty_copy(
+            "hash-diff-2",
+            &[(
+                "a.txt",
+                "edited differently
+",
+            )],
+        );
+        let path = dirty_copy(
+            "hash-diff-3",
+            &[(
+                "b.txt", "edited
+",
+            )],
+        );
+        let h = |d: &Path| {
+            snapshot(d, ScanLimits::default())
+                .expect("snapshot")
+                .dirty_hash
+        };
+        assert!(h(&one).is_some());
+        assert_ne!(h(&one), h(&content), "same path, other content");
+        assert_ne!(h(&one), h(&path), "same content, other path");
+        for d in [one, content, path] {
+            let _ = fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_clean_tree_has_no_hash_and_an_ignored_file_does_not_make_one() {
+        let clean = dirty_copy("hash-clean", &[]);
+        let ignored = dirty_copy("hash-ignored", &[]);
+        fs::write(
+            ignored.join(".gitignore"),
+            "*.log
+",
+        )
+        .expect("write");
+        let before = snapshot(&ignored, ScanLimits::default()).expect("snapshot");
+        fs::write(
+            ignored.join("x.log"),
+            "i
+",
+        )
+        .expect("write");
+        let after = snapshot(&ignored, ScanLimits::default()).expect("snapshot");
+        assert_eq!(
+            snapshot(&clean, ScanLimits::default())
+                .expect("snapshot")
+                .dirty_hash,
+            None
+        );
+        assert_eq!(
+            before.dirty_hash, after.dirty_hash,
+            "ignored files stay out"
+        );
+        let _ = fs::remove_dir_all(clean);
+        let _ = fs::remove_dir_all(ignored);
+    }
+
+    #[test]
+    fn an_untracked_nested_repository_still_gets_a_hash() {
+        let dir = dirty_copy(
+            "hash-nested",
+            &[(
+                "a.txt", "edited
+",
+            )],
+        );
+        let inner = dir.join("vendor").join("inner");
+        fs::create_dir_all(&inner).expect("mkdir");
+        let inner_repo = Repository::init(&inner).expect("init inner");
+        fs::write(
+            inner.join("x.txt"),
+            "x
+",
+        )
+        .expect("write");
+        commit_all(&inner_repo, "inner root");
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.dirty_count, Some(2), "a.txt and the nested repository");
+        assert!(
+            snap.dirty_hash.is_some(),
+            "a changed entry that is a folder is not an unreadable file"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

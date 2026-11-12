@@ -32,6 +32,8 @@ pub struct Node {
 pub struct History {
     pub nodes: Vec<Node>,
     pub refs: Vec<RefInfo>,
+    /// The commit ids of the stash entries (R-7); two stashes are the same exactly when their ids are.
+    pub stash_oids: Vec<String>,
 }
 
 /// Groups `rows` into projects with more than one copy. `load` is called only for the repositories of such
@@ -256,11 +258,19 @@ fn project(key: String, entries: &[&Entry], histories: &[History]) -> Project {
     let mut known: HashSet<&str> = canon.parents.keys().copied().collect();
     known.extend(canon.tips().into_iter().map(|(_, tip)| tip));
 
+    // What is already accounted for: the canonical copy's own uncommitted changes and stashes, then each copy's
+    // that counted, so identical ones are a contribution once (R-8).
+    let mut held = Held {
+        canonical_dirty: canon.entry.row.dirty_count.is_some_and(|n| n > 0),
+        ..Held::default()
+    };
+    held.record_dirty(canon.entry.row, "la canónica");
+    held.record_stashes(canon.history, "la canónica");
     let copies = views
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != canonical)
-        .map(|(_, view)| copy(view, &known, canon.incomplete))
+        .map(|(_, view)| copy(view, &known, canon.incomplete, &mut held))
         .collect();
 
     let spelling = canon
@@ -291,8 +301,65 @@ fn folder_name(root: &str) -> &str {
         .unwrap_or(root)
 }
 
-/// R-5 to R-8 for one copy against the canonical copy.
-fn copy(view: &View<'_>, known: &HashSet<&str>, canonical_incomplete: bool) -> Copy {
+/// The uncommitted changes and stashes already accounted for in a project, each with who holds them.
+#[derive(Default)]
+struct Held {
+    /// `(HEAD, dirty_hash)`: the same changes over another HEAD are not the same contribution.
+    dirty: HashMap<(Option<String>, String), &'static str>,
+    /// Stash commit ids.
+    stashes: HashMap<String, &'static str>,
+    /// The canonical copy has uncommitted changes (whether or not it has a fingerprint for them).
+    canonical_dirty: bool,
+}
+
+impl Held {
+    fn record_dirty(&mut self, row: &RepositoryRow, who: &'static str) {
+        if row.dirty_count.is_some_and(|n| n > 0)
+            && let Some(hash) = &row.dirty_hash
+        {
+            self.dirty
+                .entry((row.head.clone(), hash.clone()))
+                .or_insert(who);
+        }
+    }
+
+    fn record_stashes(&mut self, history: &History, who: &'static str) {
+        for oid in &history.stash_oids {
+            self.stashes.entry(oid.clone()).or_insert(who);
+        }
+    }
+
+    /// Who already holds exactly these uncommitted changes.
+    fn dirty_holder(&self, row: &RepositoryRow) -> Option<&'static str> {
+        let hash = row.dirty_hash.as_ref()?;
+        self.dirty.get(&(row.head.clone(), hash.clone())).copied()
+    }
+
+    /// Who already holds every one of a copy's `count` stashes; `None` when any is not held or the ids were not
+    /// indexed (a stash that cannot be identified is not assumed to be a duplicate).
+    fn stash_holder(&self, history: &History, count: u32) -> Option<&'static str> {
+        if usize::try_from(count).ok() != Some(history.stash_oids.len()) {
+            return None;
+        }
+        let mut holder = None;
+        for oid in &history.stash_oids {
+            let who = self.stashes.get(oid).copied()?;
+            if holder.is_some_and(|h| h != who) {
+                return Some("otra copia");
+            }
+            holder = Some(who);
+        }
+        holder
+    }
+}
+
+/// R-5 to R-8 for one copy against the canonical copy and what earlier copies already hold.
+fn copy(
+    view: &View<'_>,
+    known: &HashSet<&str>,
+    canonical_incomplete: bool,
+    held: &mut Held,
+) -> Copy {
     let row = view.entry.row;
     let mut branches = Vec::new();
     let mut reasons = Vec::new();
@@ -324,14 +391,22 @@ fn copy(view: &View<'_>, known: &HashSet<&str>, canonical_incomplete: bool) -> C
     }
     match row.stash_count {
         Some(0) => {}
-        Some(n) => {
-            adds = true;
-            reasons.push(if n == 1 {
-                "1 stash".to_owned()
+        Some(n) => match held.stash_holder(view.history, n) {
+            Some(who) => reasons.push(if n == 1 {
+                format!("mismo stash que {who}")
             } else {
-                format!("{n} stashes")
-            });
-        }
+                format!("mismos {n} stashes que {who}")
+            }),
+            None => {
+                adds = true;
+                held.record_stashes(view.history, "otra copia");
+                reasons.push(if n == 1 {
+                    "1 stash".to_owned()
+                } else {
+                    format!("{n} stashes")
+                });
+            }
+        },
         None => {
             unknown = true;
             reasons.push("stashes sin leer: vuelve a escanear".to_owned());
@@ -340,12 +415,27 @@ fn copy(view: &View<'_>, known: &HashSet<&str>, canonical_incomplete: bool) -> C
     match row.dirty_count {
         Some(0) => {}
         Some(n) => {
-            adds = true;
-            reasons.push(if n == 1 {
-                "1 archivo sin confirmar".to_owned()
+            if let Some(who) = held.dirty_holder(row) {
+                reasons.push(if n == 1 {
+                    format!("mismo archivo sin confirmar que {who}")
+                } else {
+                    format!("mismos {n} archivos sin confirmar que {who}")
+                });
+            } else if row.dirty_hash.is_none() && held.canonical_dirty {
+                // The canonical copy has changes too and this copy's cannot be compared with them.
+                unknown = true;
+                reasons.push(format!(
+                    "{n} archivos sin confirmar sin huella: vuelve a escanear para compararlos"
+                ));
             } else {
-                format!("{n} archivos sin confirmar")
-            });
+                adds = true;
+                held.record_dirty(row, "otra copia");
+                reasons.push(if n == 1 {
+                    "1 archivo sin confirmar".to_owned()
+                } else {
+                    format!("{n} archivos sin confirmar")
+                });
+            }
         }
         None => {
             unknown = true;
@@ -358,7 +448,8 @@ fn copy(view: &View<'_>, known: &HashSet<&str>, canonical_incomplete: bool) -> C
         Verdict::Unknown
     } else {
         reasons.push(
-            "su historia ya está en la canónica, sin stash ni cambios sin confirmar".to_owned(),
+            "su historia ya está en la canónica y no aporta ni stash ni cambios sin confirmar"
+                .to_owned(),
         );
         Verdict::Redundant
     };
@@ -463,6 +554,7 @@ mod tests {
                     target: Some((*target).to_owned()),
                 })
                 .collect(),
+            stash_oids: Vec::new(),
         }
     }
 
@@ -732,6 +824,137 @@ mod tests {
         );
         assert_eq!(c.branches[0].name, "feature");
         assert_eq!(c.branches[0].own_commits, None);
+    }
+
+    /// The canonical `C:/a/omni` and one copy per entry of `copies`, all at HEAD `c3` of the same history; each
+    /// entry is `(dirty_count, dirty_hash, stash oids)`. The canonical copy is `canon`.
+    type Held<'a> = (Option<u32>, Option<&'a str>, &'a [&'a str]);
+
+    fn dirty_report(canon: Held<'_>, copies: &[Held<'_>]) -> Report {
+        let history = |stashes: &[&str]| {
+            let mut h = hist(chain(&["c1", "c2", "c3"], 10), &[("main", "c3")]);
+            h.stash_oids = stashes.iter().map(|s| (*s).to_owned()).collect();
+            h
+        };
+        let paddings = [
+            "C:/long/path/one/omni",
+            "C:/long/path/two/omni",
+            "C:/long/path/three/omni",
+        ];
+        let mut rows = Vec::new();
+        let mut histories = Vec::new();
+        let all: Vec<(&str, Held<'_>)> = std::iter::once(("C:/a/omni", canon))
+            .chain(paddings.iter().copied().zip(copies.iter().copied()))
+            .collect();
+        for (i, (root, (dirty, hash, stashes))) in all.into_iter().enumerate() {
+            let mut r = row(i as i64 + 1, root, Some(ORIGIN), Some("c3"), Some("c1"));
+            r.dirty_count = dirty;
+            r.dirty_hash = hash.map(str::to_owned);
+            r.stash_count = Some(stashes.len() as u32);
+            rows.push(r);
+            histories.push((i as i64 + 1, history(stashes)));
+        }
+        run(&rows, histories)
+    }
+
+    #[test]
+    fn identical_uncommitted_changes_at_the_same_head_are_redundant() {
+        let report = dirty_report(
+            (Some(96), Some("h96"), &[]),
+            &[(Some(96), Some("h96"), &[])],
+        );
+        let c = &the_project(&report).copies[0];
+        assert_eq!(c.verdict, Verdict::Redundant, "{:?}", c.reasons);
+        assert!(
+            c.reasons
+                .iter()
+                .any(|r| r == "mismos 96 archivos sin confirmar que la canónica"),
+            "{:?}",
+            c.reasons
+        );
+    }
+
+    #[test]
+    fn other_uncommitted_changes_still_add() {
+        let report = dirty_report(
+            (Some(96), Some("h96"), &[]),
+            &[(Some(96), Some("other"), &[])],
+        );
+        let c = &the_project(&report).copies[0];
+        assert_eq!(c.verdict, Verdict::Adds, "{:?}", c.reasons);
+        assert!(c.reasons.iter().any(|r| r == "96 archivos sin confirmar"));
+    }
+
+    #[test]
+    fn uncommitted_changes_against_a_clean_canonical_add_even_with_a_hash() {
+        let report = dirty_report((Some(0), None, &[]), &[(Some(4), Some("h4"), &[])]);
+        assert_eq!(the_project(&report).copies[0].verdict, Verdict::Adds);
+    }
+
+    #[test]
+    fn an_unknown_hash_is_unknown_never_redundant() {
+        let report = dirty_report((Some(96), Some("h96"), &[]), &[(Some(96), None, &[])]);
+        let c = &the_project(&report).copies[0];
+        assert_eq!(c.verdict, Verdict::Unknown, "{:?}", c.reasons);
+    }
+
+    #[test]
+    fn a_hash_the_canonical_does_not_have_is_never_assumed_equal() {
+        let report = dirty_report((Some(96), None, &[]), &[(Some(96), Some("h96"), &[])]);
+        assert_eq!(the_project(&report).copies[0].verdict, Verdict::Adds);
+    }
+
+    #[test]
+    fn a_second_copy_with_the_changes_of_a_counted_copy_is_redundant() {
+        let report = dirty_report(
+            (Some(0), None, &[]),
+            &[(Some(5), Some("h5"), &[]), (Some(5), Some("h5"), &[])],
+        );
+        let copies = &the_project(&report).copies;
+        assert_eq!(copies[0].verdict, Verdict::Adds);
+        assert_eq!(
+            copies[1].verdict,
+            Verdict::Redundant,
+            "{:?}",
+            copies[1].reasons
+        );
+        assert!(
+            copies[1]
+                .reasons
+                .iter()
+                .any(|r| r == "mismos 5 archivos sin confirmar que otra copia"),
+            "{:?}",
+            copies[1].reasons
+        );
+    }
+
+    #[test]
+    fn the_same_changes_over_another_head_are_not_the_same_contribution() {
+        let history = |tip: &str| hist(chain(&["c1", "c2", "c3"], 10), &[("main", tip)]);
+        let mut canon = row(1, "C:/a/omni", Some(ORIGIN), Some("c3"), Some("c1"));
+        let mut copy = row(2, "C:/long/path/omni", Some(ORIGIN), Some("c2"), Some("c1"));
+        for r in [&mut canon, &mut copy] {
+            r.dirty_count = Some(3);
+            r.dirty_hash = Some("h3".to_owned());
+        }
+        let report = run(&[canon, copy], vec![(1, history("c3")), (2, history("c2"))]);
+        assert_eq!(the_project(&report).copies[0].verdict, Verdict::Adds);
+    }
+
+    #[test]
+    fn the_stash_the_canonical_already_holds_is_not_a_contribution() {
+        let same = dirty_report((Some(0), None, &["s1"]), &[(Some(0), None, &["s1"])]);
+        let c = &the_project(&same).copies[0];
+        assert_eq!(c.verdict, Verdict::Redundant, "{:?}", c.reasons);
+        assert!(
+            c.reasons.iter().any(|r| r == "mismo stash que la canónica"),
+            "{:?}",
+            c.reasons
+        );
+        let other = dirty_report((Some(0), None, &["s1"]), &[(Some(0), None, &["s2"])]);
+        assert_eq!(the_project(&other).copies[0].verdict, Verdict::Adds);
+        let more = dirty_report((Some(0), None, &["s1"]), &[(Some(0), None, &["s1", "s2"])]);
+        assert_eq!(the_project(&more).copies[0].verdict, Verdict::Adds);
     }
 
     #[test]

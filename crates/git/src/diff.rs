@@ -7,7 +7,10 @@ use std::path::Path;
 use domain::{
     CommitDiff, DiffHunk, DiffLine, DiffLineKind, FileChangeKind, FileDiff, WorktreeDiff,
 };
-use git2::{Delta, Diff, DiffFindOptions, DiffOptions, ErrorCode, Oid, Patch, Repository, Tree};
+use git2::{
+    Delta, Diff, DiffFindOptions, DiffOptions, ErrorCode, FileMode, ObjectType, Oid, Patch,
+    Repository, Tree,
+};
 
 use crate::{GitError, open};
 
@@ -148,6 +151,67 @@ pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
     };
     let diff = worktree_changes(repo, head_tree.as_ref())?;
     Ok(u32::try_from(diff.deltas().len()).unwrap_or(u32::MAX))
+}
+
+/// A fingerprint of the uncommitted changes [`dirty_count`] counts, over the same diff: every change as its kind,
+/// its old and new relative path and the git blob hash of the file's current content, sorted, then hashed. Nothing
+/// in it depends on where the repository lives, so two copies hold the same changes exactly when it is equal.
+/// `None` when there are no changes (or no working tree); an error when a changed file cannot be read, which the
+/// caller keeps as unknown.
+pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> {
+    if repo.is_bare() {
+        return Ok(None);
+    }
+    let Some(workdir) = repo.workdir() else {
+        return Ok(None);
+    };
+    let head_tree = match repo.head() {
+        Ok(h) => Some(h.peel_to_commit()?.tree()?),
+        Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+    let diff = worktree_changes(repo, head_tree.as_ref())?;
+    if diff.deltas().len() == 0 {
+        return Ok(None);
+    }
+    let mut lines = Vec::with_capacity(diff.deltas().len());
+    for delta in diff.deltas() {
+        let old = path_str(delta.old_file().path()).unwrap_or_default();
+        let new = path_str(delta.new_file().path()).unwrap_or_default();
+        let content = if delta.status() == Delta::Deleted {
+            String::from("-")
+        } else if delta.new_file().mode() == FileMode::Commit {
+            // A submodule: the commit its folder is at.
+            delta.new_file().id().to_string()
+        } else {
+            let full = workdir.join(&new);
+            if full.is_dir() {
+                // An untracked folder git lists as one entry (a nested repository): it is its own indexed
+                // repository, so only its presence is part of this one's changes.
+                lines.push(format!("{:?}	{old}	{new}	folder", delta.status()));
+                continue;
+            }
+            let bytes = if delta.new_file().mode() == FileMode::Link {
+                std::fs::read_link(&full)
+                    .map_err(|e| git2::Error::from_str(&e.to_string()))?
+                    .to_string_lossy()
+                    .into_owned()
+                    .into_bytes()
+            } else {
+                std::fs::read(&full).map_err(|e| git2::Error::from_str(&e.to_string()))?
+            };
+            Oid::hash_object(ObjectType::Blob, &bytes)?.to_string()
+        };
+        lines.push(format!("{:?}	{old}	{new}	{content}", delta.status()));
+    }
+    lines.sort();
+    let joined = lines.join(
+        "
+",
+    );
+    Ok(Some(
+        Oid::hash_object(ObjectType::Blob, joined.as_bytes())?.to_string(),
+    ))
 }
 
 /// Every file of `diff`, up to the limit, with its counts and hunks; the flag

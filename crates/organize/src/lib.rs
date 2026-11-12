@@ -39,6 +39,7 @@ pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
                 })
                 .collect(),
             refs: index.refs(row.id)?,
+            stash_oids: index.stashes(row.id)?.into_iter().map(|s| s.oid).collect(),
         })
     })?;
     Ok(report)
