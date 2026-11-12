@@ -16,6 +16,7 @@ mod github;
 mod kb;
 mod knowledge;
 mod lumi;
+mod organize_view;
 mod original_views;
 mod pairing;
 mod pin;
@@ -339,6 +340,17 @@ async fn scan_folder(state: State<'_, AppState>, path: String) -> Result<ScanRep
         .map_err(|e| report(&e))?
         .map_err(|e| report(&e))?;
     snapshot_and_save(&state, roots).await
+}
+
+/// The Organizar view: which indexed repositories are the same project and what each extra copy still holds.
+/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints.
+#[tauri::command]
+fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, String> {
+    let idx = state
+        .index
+        .lock()
+        .map_err(|_| "index lock poisoned".to_owned())?;
+    organize_view::report_for(&idx)
 }
 
 /// Reads the given indexed repositories again; an empty list means all of them.
@@ -1122,6 +1134,7 @@ fn main() {
             list_files,
             search,
             scan_folder,
+            duplicates_report,
             rescan_repositories,
             remove_repository,
             lumi_status,

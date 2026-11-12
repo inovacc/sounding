@@ -420,3 +420,15 @@ p { margin: 0; }
 @keyframes startup-progress { from { transform: scaleX(.22); } to { transform: scaleX(1); } }
 
 .ua-ai-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-panel-hi); }
+
+/* Organizar (read-only view and the suggestion after Añadir carpeta); tokens only */
+.org-suggestion { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--tint-info-bg); border-bottom: 1px solid var(--border-border); color: var(--content-text); }
+.org-suggestion .grow { flex: 1; min-width: 0; }
+.org-note { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border-border); background: var(--surface-panel-hi); }
+.org-project { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border-border); }
+.org-project-head { display: flex; align-items: baseline; gap: var(--space-3); }
+.org-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-md); padding: 0 var(--space-4); }
+.org-role { width: 96px; flex: none; }
+.org-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.org-copy { display: flex; flex-direction: column; }
+.org-reasons { margin: 0; padding: 0 var(--space-4) var(--space-2) calc(96px + var(--space-4) + var(--space-3)); }

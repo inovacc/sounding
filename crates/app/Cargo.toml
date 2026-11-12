@@ -19,6 +19,7 @@ tauri-build.workspace = true
 domain.workspace = true
 git.workspace = true
 index.workspace = true
+organize.workspace = true
 cli.workspace = true
 complexity.workspace = true
 serde.workspace = true
@@ -40,3 +41,6 @@ gate.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[dev-dependencies]
+git2.workspace = true

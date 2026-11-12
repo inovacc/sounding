@@ -11,6 +11,8 @@ import { LumiChat } from "./LumiChat";
 import { FindingsView, MetricsView } from "./Insights";
 import { EffortView } from "./EffortView";
 import { TabGuard } from "./TabGuard";
+import { OrganizeView } from "./OrganizeView";
+import { projectsUnder, suggestionText, type DuplicatesReport } from "./organize";
 import { KnowledgeView } from "./KnowledgeView";
 import { AgentSession, type AgentStep, type PairedAgent, type ScopeGrant, type SessionGrant } from "./AgentSession";
 import { AgentMark, activeAgent } from "./agentMarks";
@@ -120,6 +122,10 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [scanTask, setScanTask] = useState<string | null>(null);
   const [scanNote, setScanNote] = useState<{ text: string; error: boolean } | null>(null);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [organizeReport, setOrganizeReport] = useState<DuplicatesReport | null>(null);
+  const [organizeError, setOrganizeError] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<{ folder: string; count: number } | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const [repoSidebarCollapsed, setRepoSidebarCollapsed] = useState(readRepoSidebarCollapsed);
   const [repoView, setRepoView] = useState<"repositories" | "organizations">("repositories");
@@ -333,6 +339,19 @@ export function App() {
       const r = await api.scanFolder(picked);
       await loadRepos();
       setScanNote(r.found === 0 ? { text: `No hay repositorios git en ${picked} (hasta 3 niveles).`, error: true } : describe(r, "Indexado"));
+      setSuggestion(null);
+      if (r.found > 0) {
+        // Organizar: does the folder hold projects with more than one copy? Read-only; a failure here never blocks the scan.
+        try {
+          const report = await api.duplicatesReport();
+          setOrganizeReport(report);
+          setOrganizeError(null);
+          const count = projectsUnder(report, picked).length;
+          if (count > 0) setSuggestion({ folder: picked, count });
+        } catch (e) {
+          setOrganizeError(errorText(e));
+        }
+      }
     } catch (e) {
       setScanNote({ text: `No se pudo escanear: ${errorText(e)}`, error: true });
     } finally {
@@ -340,6 +359,16 @@ export function App() {
       setScanTask(null);
     }
   }, [loadRepos]);
+
+  const openOrganize = useCallback(async () => {
+    setOrganizeOpen(true);
+    try {
+      setOrganizeReport(await api.duplicatesReport());
+      setOrganizeError(null);
+    } catch (e) {
+      setOrganizeError(errorText(e));
+    }
+  }, []);
 
   const runSearch = useCallback(() => {
     const q = query.trim();
@@ -705,6 +734,21 @@ export function App() {
         </nav>
 
         <main className="workbench">
+          {organizeOpen ? (
+            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} />
+          ) : (
+            <>
+              {suggestion && (
+                <div className="org-suggestion" role="status">
+                  <span className="t-body grow">{suggestionText(suggestion.count, suggestion.folder)}</span>
+                  <button className="btn btn-sm btn-accent t-button-sm" type="button" onClick={() => void openOrganize()}>
+                    Organizar
+                  </button>
+                  <button className="btn btn-sm btn-ghost t-button-sm" type="button" onClick={() => setSuggestion(null)}>
+                    Ahora no
+                  </button>
+                </div>
+              )}
           {repo && (
             <div className="repo-header">
               <span className="t-title text">{repoName(repo.root)}</span>
@@ -881,6 +925,8 @@ export function App() {
                 )}
               </section>
             </div>
+          )}
+            </>
           )}
         </main>
 

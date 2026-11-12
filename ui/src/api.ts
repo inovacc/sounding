@@ -1,6 +1,7 @@
 // Typed wrappers over the Tauri commands in crates/app/src/main.rs. The shapes
 // mirror the serde output of the Rust types field for field.
 import { invoke } from "@tauri-apps/api/core";
+import type { DuplicatesReport } from "./organize";
 
 export interface RepositoryRow {
   id: number;
@@ -346,6 +347,7 @@ export const api = {
   lumiTranscribe: (mimeType: string, data: string) => invoke<string>("lumi_transcribe", { audio: { mime_type: mimeType, data } }),
   search: (query: string) => invoke<SearchResult>("search", { query }),
   scanFolder: (path: string) => invoke<ScanReport>("scan_folder", { path }),
+  duplicatesReport: () => invoke<DuplicatesReport>("duplicates_report"),
   rescan: (repoIds: number[]) => invoke<ScanReport>("rescan_repositories", { repoIds }),
   removeRepository: (repoId: number) => invoke<boolean>("remove_repository", { repoId }),
 };

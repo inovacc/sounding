@@ -48,6 +48,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:list_files", "Archivos"),
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
+    ("ventana:duplicates_report", "Organizar: copias repetidas"),
     ("ventana:rescan_repositories", "Actualizar"),
     ("ventana:remove_repository", "Quitar repositorio"),
     ("ventana:repository_insights", "Métricas y Hallazgos"),
@@ -159,6 +160,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:refs", "Línea de órdenes"),
     ("cli:status", "Línea de órdenes"),
     ("cli:diff", "Línea de órdenes"),
+    ("cli:duplicates", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -883,6 +885,10 @@ pub(crate) async fn run(
                         (_, Err(e)) => fail(e.to_string()),
                     }
                 }
+                "ventana:duplicates_report" => match crate::duplicates_report(state()) {
+                    Ok(rep) => pass(format!("{} proyectos con copias repetidas, {} sin clasificar", rep.projects.len(), rep.unclassified.len())),
+                    Err(e) => fail(e),
+                },
                 "ventana:list_repositories" => match (&o.commits, &o.blobs) {
                     (Ok(c), Ok(b)) => {
                         let (vc, dc) = compare("commits", r.commits, if r.commits_truncated { r.commits.min(*c) } else { *c });
@@ -1210,6 +1216,11 @@ pub(crate) async fn run(
                 },
                 "cli:repos" => match blocking(|| own(&["repos"], None)).await {
                     Ok(Ok(out)) => compare("líneas", out.lines().count(), rows.len()),
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "cli:duplicates" => match blocking(|| own(&["duplicates", "--json"], None)).await {
+                    Ok(Ok(out)) if serde_json::from_str::<serde_json::Value>(&out).is_ok_and(|j| j["projects"].is_array()) => pass("el JSON de la spec, con la lista de proyectos"),
+                    Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
                 "cli:log" => {
