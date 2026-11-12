@@ -336,7 +336,11 @@ pub(crate) async fn run_as(
                 role: "user".to_owned(),
                 content: question.clone(),
             });
-            let asked = crate::lumi_ask(
+            let caller = match agent.and_then(|o| o.strip_prefix("session:")) {
+                Some(id) => crate::effect::Caller::Session(id.to_owned()),
+                None => crate::effect::Caller::Person,
+            };
+            let asked = crate::lumi_ask_as(
                 app.clone(),
                 state(),
                 repo_id,
@@ -344,13 +348,17 @@ pub(crate) async fn run_as(
                 turns,
                 utc_offset_minutes,
                 None,
+                caller,
             )
             .await;
             if let Some(id) = chat {
                 crate::agent_chat::record(
                     id,
                     &question,
-                    asked.as_ref().map(|a| a.text.as_str()).map_err(String::as_str),
+                    asked
+                        .as_ref()
+                        .map(|a| a.text.as_str())
+                        .map_err(String::as_str),
                 );
             }
             let a = asked?;
@@ -583,14 +591,23 @@ mod tests {
     #[test]
     fn ask_lumi_takes_a_session_id_and_new_session_and_nothing_else_in_their_place() {
         assert_eq!(session_args(&json!({})), Ok((None, false)));
-        assert_eq!(session_args(&json!({ "session_id": 3, "new_session": true })), Ok((Some(3), true)));
-        assert_eq!(session_args(&json!({ "session_id": null, "new_session": null })), Ok((None, false)));
+        assert_eq!(
+            session_args(&json!({ "session_id": 3, "new_session": true })),
+            Ok((Some(3), true))
+        );
+        assert_eq!(
+            session_args(&json!({ "session_id": null, "new_session": null })),
+            Ok((None, false))
+        );
         assert!(session_args(&json!({ "session_id": "3" })).is_err());
         assert!(session_args(&json!({ "session_id": 0 })).is_err());
         assert!(session_args(&json!({ "session_id": -1 })).is_err());
         assert!(session_args(&json!({ "new_session": "yes" })).is_err());
         let tools = catalogue();
-        let ask = tools.as_array().and_then(|t| t.iter().find(|t| t["name"] == "ask_lumi")).expect("ask_lumi");
+        let ask = tools
+            .as_array()
+            .and_then(|t| t.iter().find(|t| t["name"] == "ask_lumi"))
+            .expect("ask_lumi");
         assert!(ask["inputSchema"]["properties"]["session_id"].is_object());
         assert!(ask["inputSchema"]["properties"]["new_session"].is_object());
     }

@@ -12,8 +12,8 @@
 //! session's message is an order: the self-check ([`crate::selfcheck`]) when it asks for one,
 //! otherwise a question Lumi answers. Either way the answer goes back to that session's inbox.
 //! Issuing a grant asks Lumi's PIN; with the PIN not active a message that changes something is refused whatever the
-//! grant (spec `19` R-19.124, R-19.144). Operator, 2026-11-12: a message that only reads, indexes or plans
-//! ([`crate::effect`]) is acted on with no PIN and no grant, unless the person locked the gate.
+//! grant (spec `19` R-19.124, R-19.144). Operator, 2026-11-12: a message is always admitted for a turn, unless the
+//! person locked the gate; the tools the turn runs are gated one by one ([`crate::effect`]), not the words.
 //!
 //! As built (distances recorded in `docs/lumi/conformance/`): a grant covers both acting on the
 //! order and the reply, there is no per-send card; dead sibling Lumi records are not cleaned; the
@@ -403,7 +403,7 @@ fn sender(inbox: &str) -> Option<Session> {
         .find(|s| s.inbox.eq_ignore_ascii_case(inbox))
 }
 
-fn granted(session: &str) -> bool {
+pub(crate) fn is_granted(session: &str) -> bool {
     let now = now_secs();
     grants()
         .iter()
@@ -449,13 +449,11 @@ fn inbound(app: &AppHandle, frame: &Value) {
         );
         return;
     };
-    // Operator, 2026-11-12: a request of a local session that only reads needs neither the PIN active nor a grant
-    // (`crate::effect`); a change is gated as before; a gate the person locked refuses both.
+    // Operator, 2026-11-12: a message is always admitted for a turn (a gate the person locked, or in recovery, refuses
+    // it); what Lumi then DOES is gated tool by tool (`crate::effect::TOOLS`), never by the words of the message.
     let actor = format!("peer:{}", s.id);
-    let effect = crate::effect::effect(&m.text);
-    let decision = crate::effect::decide(crate::pin::state(), effect, granted(&s.id));
-    if decision == crate::effect::Decision::Refused {
-        // Spec 19 R-19.144: outside the cases above no grant lets a message through; it is not held or acted on,
+    if !crate::effect::admitted(crate::pin::state()) {
+        // Spec 19 R-19.144: no grant lets a message through then; it is not held or acted on,
         // and the session gets `peer.refused`, never the gate state. `admit` writes the state's refusal event.
         let _ = crate::pin::admit(&actor, crate::pin::Surface::Remote);
         step(
@@ -473,10 +471,7 @@ fn inbound(app: &AppHandle, frame: &Value) {
         });
         return;
     }
-    let ok = decision == crate::effect::Decision::Act;
-    if ok && effect == crate::effect::Effect::ReadOnly {
-        crate::pin::record_admitted(&actor);
-    }
+    crate::pin::record_admitted(&actor);
     crate::agents::bring_forward(app);
     step(
         app,
@@ -484,26 +479,15 @@ fn inbound(app: &AppHandle, frame: &Value) {
         &s.name,
         "session_message",
         json!({
-            "message": message, "project": s.project, "text": shown, "granted": ok,
+            "message": message, "project": s.project, "text": shown, "granted": true,
         }),
     );
-    if ok {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move { act(app, s, m.text).await });
-    } else {
-        let mut held = lock(&HELD);
-        held.push(Held {
-            message,
-            session: s,
-            text: m.text,
-        });
-        let excess = held.len().saturating_sub(MAX_HELD);
-        held.drain(..excess);
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { act(app, s, m.text, message).await });
 }
 
 /// Carries out a granted session's order and sends the answer back to it.
-async fn act(app: AppHandle, s: Session, text: String) {
+async fn act(app: AppHandle, s: Session, text: String, message: String) {
     let reply = if crate::selfcheck::is_order(&text) {
         let progress = |done: usize, total: usize, current: &str| {
             step(
@@ -539,6 +523,28 @@ async fn act(app: AppHandle, s: Session, text: String) {
             Err(e) => format!("Lumi no pudo responder: {e}"),
         }
     };
+    if crate::effect::take_needed(&s.id) {
+        // A gated tool was refused for want of the person's permission: leave the card the person answers with the
+        // PIN, as a message held before. Granting runs the request again, now allowed.
+        let card = format!("{message}:permiso");
+        step(
+            &app,
+            &s.id,
+            &s.name,
+            "session_message",
+            json!({
+                "message": card, "project": s.project, "text": text, "granted": false,
+            }),
+        );
+        let mut held = lock(&HELD);
+        held.push(Held {
+            message: card,
+            session: s.clone(),
+            text: text.clone(),
+        });
+        let excess = held.len().saturating_sub(MAX_HELD);
+        held.drain(..excess);
+    }
     match send(&s.id, &reply).await {
         Ok(bytes) => step(
             &app,
@@ -731,7 +737,8 @@ pub(crate) fn grant(app: &AppHandle, session: &str, hours: u64) -> Result<u64, S
     };
     for h in ready {
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { act(app, h.session, h.text).await });
+        let message = h.message;
+        tauri::async_runtime::spawn(async move { act(app, h.session, h.text, message).await });
     }
     Ok(until)
 }

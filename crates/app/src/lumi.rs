@@ -411,7 +411,8 @@ fn contents_of(turns: &[Turn], image: Option<&Image>) -> Vec<serde_json::Value> 
         .collect();
     let mut parts = Vec::new();
     if let Some(i) = image {
-        parts.push(serde_json::json!({ "inlineData": { "mimeType": i.mime_type, "data": i.data } }));
+        parts
+            .push(serde_json::json!({ "inlineData": { "mimeType": i.mime_type, "data": i.data } }));
     }
     let text: String = question.content.chars().take(MAX_QUESTION_CHARS).collect();
     parts.push(serde_json::json!({ "text": text }));
@@ -433,6 +434,7 @@ pub(crate) fn ask(
     image: Option<&Image>,
     repositories: &[RepositoryChoice],
     current_repo_id: Option<i64>,
+    caller: &crate::effect::Caller,
 ) -> Result<Answer, String> {
     let last = turns.last().ok_or("No hay pregunta.")?;
     if last.role != "user" || last.content.trim().is_empty() {
@@ -555,16 +557,19 @@ pub(crate) fn ask(
                 .get("args")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
-            let result = run_tool(
-                app,
-                name,
-                &args,
-                repositories,
-                current_repo_id,
-                &mut selected_repo_id,
-                &mut organization_view,
-                upload_confirmed,
-            );
+            // The gate is on what the tool does (`crate::effect::TOOLS`), not on the words of the message.
+            let result = crate::effect::guarded(name, caller, || {
+                run_tool(
+                    app,
+                    name,
+                    &args,
+                    repositories,
+                    current_repo_id,
+                    &mut selected_repo_id,
+                    &mut organization_view,
+                    upload_confirmed,
+                )
+            });
             let response = if let Some(detail) = result.get("error") {
                 serde_json::json!({ "error": "tool.failed", "detail": detail })
             } else {
@@ -1065,21 +1070,35 @@ mod tests {
     use super::*;
 
     fn turn(role: &str, content: &str) -> Turn {
-        Turn { role: role.to_owned(), content: content.to_owned() }
+        Turn {
+            role: role.to_owned(),
+            content: content.to_owned(),
+        }
     }
 
     fn texts(contents: &[serde_json::Value]) -> Vec<String> {
-        contents.iter().map(|c| c["parts"][0]["text"].as_str().unwrap_or("").to_owned()).collect()
+        contents
+            .iter()
+            .map(|c| c["parts"][0]["text"].as_str().unwrap_or("").to_owned())
+            .collect()
     }
 
     #[test]
     fn a_request_carries_the_last_four_earlier_messages_oldest_first_then_the_question() {
         let turns: Vec<Turn> = (1..=8)
-            .map(|n| turn(if n % 2 == 1 { "user" } else { "assistant" }, &format!("m{n}")))
+            .map(|n| {
+                turn(
+                    if n % 2 == 1 { "user" } else { "assistant" },
+                    &format!("m{n}"),
+                )
+            })
             .collect();
         let contents = contents_of(&turns, None);
         assert_eq!(texts(&contents), ["m4", "m5", "m6", "m7", "m8"]);
-        let roles: Vec<&str> = contents.iter().map(|c| c["role"].as_str().unwrap_or("")).collect();
+        let roles: Vec<&str> = contents
+            .iter()
+            .map(|c| c["role"].as_str().unwrap_or(""))
+            .collect();
         assert_eq!(roles, ["model", "user", "model", "user", "user"]);
     }
 
@@ -1090,13 +1109,24 @@ mod tests {
         let sent = texts(&contents_of(&turns, None));
         assert_eq!(sent[0].chars().count(), 1500);
         assert!(sent[0].starts_with("\u{e9}\u{1f600}\u{e9}"));
-        assert_eq!(sent[1].chars().count(), 2000, "the question keeps its own limit");
+        assert_eq!(
+            sent[1].chars().count(),
+            2000,
+            "the question keeps its own limit"
+        );
     }
 
     #[test]
     fn the_image_rides_with_the_question_only() {
-        let image = Image { mime_type: "image/png".to_owned(), data: "AA==".to_owned() };
-        let turns = [turn("user", "before"), turn("assistant", "ok"), turn("user", "look")];
+        let image = Image {
+            mime_type: "image/png".to_owned(),
+            data: "AA==".to_owned(),
+        };
+        let turns = [
+            turn("user", "before"),
+            turn("assistant", "ok"),
+            turn("user", "look"),
+        ];
         let contents = contents_of(&turns, Some(&image));
         assert!(contents[0]["parts"][0].get("inlineData").is_none());
         assert!(contents[2]["parts"][0].get("inlineData").is_some());

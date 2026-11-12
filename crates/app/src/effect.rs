@@ -1,23 +1,28 @@
-//! What a request to Lumi does, in one place (operator, 2026-11-12): *"la idea no es tener al usuario enfrente de la
-//! máquina… eso no es una tarea destructiva, así que no se necesita PIN"*.
+//! What Lumi DOES for a local session, in one place (operator, 2026-11-12): *"la idea no es tener al usuario enfrente
+//! de la máquina… eso no es una tarea destructiva, así que no se necesita PIN"*, and *non-destructive work never waits
+//! on the person: no PIN, no click; destructive acts stay gated*.
 //!
-//! A message from a local coding-assistant session ([`crate::sessions`], the same Windows user over a named pipe) is
-//! classified by [`kind_of`] and the kind's effect is read from [`TABLE`]:
-//! - [`Effect::ReadOnly`]: reads, indexes a folder, plans. Admitted and acted on without the PIN being `ACTIVE` and
-//!   without the person pressing Permitir 1 h / 8 h; the conversation stays visible in the chat and the admission is a
-//!   security event.
-//! - [`Effect::Gated`]: anything that writes outside Sounding's own index, deletes, rotates a credential or spends
-//!   money, and every kind this table does not list: exactly as before (PIN `ACTIVE`, then the session's grant).
+//! The gate is on the tools Lumi's turn runs, not on the words of the message (a word classifier cannot tell "no
+//! borres nada" from "borra", nor "cada copia y" from "copia "):
+//! - A message of a local coding-assistant session ([`crate::sessions`], the same Windows user over a named pipe) is
+//!   always admitted for a turn ([`admitted`]), with one security event, unless the person locked the gate or it is in
+//!   recovery. Admission acts on nothing.
+//! - Each tool the turn calls has an effect in [`TOOLS`]. [`Effect::ReadOnly`] runs. [`Effect::Gated`] (writes outside
+//!   Sounding's own index, deletes, rotates a credential, spends money, sends source signatures off the machine) runs
+//!   only with the gate `ACTIVE` and a grant for the session ([`guarded`]); otherwise the tool returns a refusal result
+//!   to the model, which tells the session in words, and a held card appears for the person
+//!   ([`crate::sessions`]). A tool [`TOOLS`] does not list is gated.
 //!
-//! A gate the person deliberately LOCKED is honoured for both (`peer.refused`); a PIN not enrolled yet is not a lock.
-//! Departs from Lumi spec `19` R-19.144 for read-only requests of a local session (docs/lumi/conformance/
-//! 2026-11-12-sounding-agent-session-chat.md). The MCP pairing of external agents (`agents.rs`) is not touched.
-//!
-//! As built, a message is free text: [`kind_of`] looks for the words of a change first, so "escanea y borra" is
-//! gated, and a message with none is an `Ask` (Lumi's turn can only read: `ask_lumi` and the self-check). Only an
-//! empty message is `Unknown`. A new kind of request must be added to [`Kind`] and [`TABLE`]; until it is, it is gated.
+//! Scanning or adding a folder to the index writes only Sounding's own index, so it is read-only here; Lumi's turn has
+//! no such tool yet (nothing to classify). Departs from Lumi spec `19` R-19.144 for local sessions
+//! (docs/lumi/conformance/2026-11-12-sounding-agent-session-chat.md). The MCP pairing of external agents (`agents.rs`)
+//! is not touched: its tool calls run as [`Caller::Person`] here.
+
+use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
 
 use gate::State;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Effect {
@@ -25,322 +30,258 @@ pub(crate) enum Effect {
     Gated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Ask,
-    SelfCheck,
-    Scan,
-    Duplicates,
-    OrganizePlan,
-    OrganizeApply,
-    Write,
-    Delete,
-    Credential,
-    Spend,
-    Unknown,
-}
-
-/// What each kind of request does. A kind missing from here is gated ([`effect_of`]).
-pub(crate) const TABLE: &[(Kind, Effect)] = &[
-    (Kind::Ask, Effect::ReadOnly),
-    (Kind::SelfCheck, Effect::ReadOnly),
-    (Kind::Scan, Effect::ReadOnly),
-    (Kind::Duplicates, Effect::ReadOnly),
-    (Kind::OrganizePlan, Effect::ReadOnly),
-    (Kind::OrganizeApply, Effect::Gated),
-    (Kind::Write, Effect::Gated),
-    (Kind::Delete, Effect::Gated),
-    (Kind::Credential, Effect::Gated),
-    (Kind::Spend, Effect::Gated),
-    (Kind::Unknown, Effect::Gated),
+/// What each tool of Lumi's turn does. A tool missing from here is gated ([`effect_of`]).
+pub(crate) const TOOLS: &[(&str, Effect)] = &[
+    ("list_repositories", Effect::ReadOnly),
+    ("list_organization_repositories", Effect::ReadOnly),
+    // Moves the window's selection; the index is untouched.
+    ("select_repository", Effect::ReadOnly),
+    ("repository_code_search", Effect::ReadOnly),
+    ("github_pull_requests", Effect::ReadOnly),
+    ("github_issues", Effect::ReadOnly),
+    ("github_issue_comments", Effect::ReadOnly),
+    ("github_pull_request_comments", Effect::ReadOnly),
+    ("knowledge_map", Effect::ReadOnly),
+    // Sends only the query text and reads matches back.
+    ("knowledge_search", Effect::ReadOnly),
+    // Uploads paths and symbol signatures to api.inovacc.dev: it writes outside Sounding's own index.
+    ("knowledge_index", Effect::Gated),
 ];
 
-/// The effect of a kind; a kind the table does not list is gated.
-pub(crate) fn effect_of(kind: Kind) -> Effect {
-    TABLE
+/// The effect of a tool; a tool the table does not list is gated.
+pub(crate) fn effect_of(tool: &str) -> Effect {
+    TOOLS
         .iter()
-        .find(|(k, _)| *k == kind)
+        .find(|(t, _)| *t == tool)
         .map_or(Effect::Gated, |(_, e)| *e)
 }
 
-fn plain(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'ä' => 'a',
-            'é' | 'è' | 'ë' => 'e',
-            'í' | 'ì' | 'ï' => 'i',
-            'ó' | 'ò' | 'ö' => 'o',
-            'ú' | 'ù' | 'ü' => 'u',
-            c => c,
-        })
-        .collect()
+/// Who asks for a tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Caller {
+    /// The person's window, the self-check and the MCP pairing (which has its own scopes): not gated here.
+    Person,
+    /// A local session, by the id its registry record proved.
+    Session(String),
 }
 
-fn any(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| text.contains(w))
-}
-
-/// What a message asks for.
-pub(crate) fn kind_of(text: &str) -> Kind {
-    let t = plain(text);
-    if t.trim().is_empty() {
-        return Kind::Unknown;
-    }
-    if any(
-        &t,
-        &[
-            "borra", "elimina", "delete", "remove", "quita ", "destruy", "wipe", "purga", "vacia ",
-        ],
-    ) {
-        return Kind::Delete;
-    }
-    if any(
-        &t,
-        &[
-            "rota ",
-            "rotar",
-            "rotate",
-            "credencial",
-            "credential",
-            "contrasena",
-            "password",
-            "secreto",
-            "secret",
-            "api key",
-            "api-key",
-            "apikey",
-        ],
-    ) {
-        return Kind::Credential;
-    }
-    if any(
-        &t,
-        &[
-            "paga ", "pagar", "pago", "compra", "purchase", "spend", "gasta", "cobra", "billing",
-        ],
-    ) {
-        return Kind::Spend;
-    }
-    if any(
-        &t,
-        &[
-            "escribe en",
-            "escribe el",
-            "escribir",
-            "write ",
-            "modifica",
-            "edita",
-            "edit ",
-            "crea ",
-            "crear",
-            "create ",
-            "haz commit",
-            "haz un commit",
-            "git commit",
-            "git push",
-            "push ",
-            "empuja",
-            "instala",
-            "install",
-            "sobrescribe",
-            "overwrite",
-            "mueve",
-            "move ",
-            "renombra",
-            "rename",
-            "copia ",
-            "copy ",
-        ],
-    ) {
-        return Kind::Write;
-    }
-    if any(&t, &["aplica", "apply", "ejecuta el plan"]) {
-        return Kind::OrganizeApply;
-    }
-    if any(&t, &["organiz"]) {
-        return if t.contains("plan") {
-            Kind::OrganizePlan
-        } else {
-            Kind::OrganizeApply
-        };
-    }
-    if any(
-        &t,
-        &[
-            "escanea",
-            "escanear",
-            "scan ",
-            "indexa",
-            "index ",
-            "anade la carpeta",
-            "add folder",
-        ],
-    ) {
-        return Kind::Scan;
-    }
-    if any(&t, &["duplicad", "duplicate", "copias repetidas"]) {
-        return Kind::Duplicates;
-    }
-    if crate::selfcheck::is_order(text) {
-        return Kind::SelfCheck;
-    }
-    Kind::Ask
-}
-
-/// The effect of a message.
-pub(crate) fn effect(text: &str) -> Effect {
-    effect_of(kind_of(text))
+/// Whether a message of a known local session is let into a turn: always, unless the person locked the gate or it is
+/// in recovery (the session then gets `peer.refused`).
+pub(crate) fn admitted(state: State) -> bool {
+    !matches!(
+        state,
+        State::Locked | State::RecoveryRequired | State::RecoveryInProgress
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Decision {
-    /// Answered `peer.refused`, nothing held or acted on.
-    Refused,
-    /// Shown and kept until the person grants the session with the PIN, or ignores it.
-    Held,
-    /// Acted on and answered.
-    Act,
+pub(crate) enum Verdict {
+    Run,
+    /// Gate `ACTIVE`, session not granted: a held card is due for the person.
+    NeedsGrant,
+    /// The gate is not `ACTIVE`: no grant can exist yet.
+    NeedsGate,
 }
 
-/// What happens to a message of a known local session, given the gate and its effect (R-19.144 as departed from, above).
-pub(crate) fn decide(state: State, effect: Effect, granted: bool) -> Decision {
-    if matches!(
-        state,
-        State::Locked | State::RecoveryRequired | State::RecoveryInProgress
-    ) {
-        return Decision::Refused;
+/// Whether `tool` runs for `caller`, given the gate and whether the session has a grant now.
+pub(crate) fn verdict(tool: &str, caller: &Caller, state: State, granted: bool) -> Verdict {
+    if *caller == Caller::Person || effect_of(tool) == Effect::ReadOnly {
+        return Verdict::Run;
     }
-    match (effect, state) {
-        (Effect::ReadOnly, _) => Decision::Act,
-        (Effect::Gated, State::Active) if granted => Decision::Act,
-        (Effect::Gated, State::Active) => Decision::Held,
-        (Effect::Gated, _) => Decision::Refused,
+    match (state, granted) {
+        (State::Active, true) => Verdict::Run,
+        (State::Active, false) => Verdict::NeedsGrant,
+        _ => Verdict::NeedsGate,
     }
+}
+
+/// What the model reads when a gated tool did not run, so it tells the session in words.
+fn refusal(tool: &str, v: Verdict) -> Value {
+    let why = match v {
+        Verdict::NeedsGate => {
+            "el PIN de Lumi aún no está activo, así que la persona no puede darlo todavía"
+        }
+        _ => "la persona debe darle permiso a esta sesión en la ventana de Lumi",
+    };
+    json!({
+        "error": format!(
+            "necesita el permiso de la persona: la herramienta {tool} cambia algo fuera del índice de Sounding y no se ejecutó; {why}. Dile a la sesión que la petición queda pendiente de ese permiso."
+        )
+    })
+}
+
+static NEEDED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn mark_needed(session: &str) {
+    NEEDED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(session.to_owned());
+}
+
+/// Whether a gated tool was refused for `session` since the last call; clears the mark. The session's turn then
+/// leaves a held card for the person.
+pub(crate) fn take_needed(session: &str) -> bool {
+    NEEDED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+        .is_some_and(|s| s.remove(session))
+}
+
+/// Runs `run` (the tool) when [`verdict`] says so; otherwise returns the refusal result and runs nothing.
+pub(crate) fn guarded_with(
+    tool: &str,
+    caller: &Caller,
+    state: State,
+    granted: bool,
+    run: impl FnOnce() -> Value,
+) -> Value {
+    match verdict(tool, caller, state, granted) {
+        Verdict::Run => run(),
+        v => {
+            if v == Verdict::NeedsGrant
+                && let Caller::Session(id) = caller
+            {
+                mark_needed(id);
+            }
+            refusal(tool, v)
+        }
+    }
+}
+
+/// [`guarded_with`] with the gate and the session's grant as they are now.
+pub(crate) fn guarded(tool: &str, caller: &Caller, run: impl FnOnce() -> Value) -> Value {
+    let granted = match caller {
+        Caller::Session(id) => crate::sessions::is_granted(id),
+        Caller::Person => false,
+    };
+    guarded_with(tool, caller, crate::pin::state(), granted, run)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
-    const ALL: [Kind; 11] = [
-        Kind::Ask,
-        Kind::SelfCheck,
-        Kind::Scan,
-        Kind::Duplicates,
-        Kind::OrganizePlan,
-        Kind::OrganizeApply,
-        Kind::Write,
-        Kind::Delete,
-        Kind::Credential,
-        Kind::Spend,
-        Kind::Unknown,
-    ];
+    const THE_REPORTED_MESSAGE: &str = r#"Añade al índice la carpeta B:\projects\others\My Drive_2\acer\projects y detecta sus repositorios. Dime qué proyectos tienen copias repetidas: la canónica, qué aporta cada copia y cuáles son redundantes. Propón cómo quedarían en D:\repos\<org>\<repo> (sin origin → dyammarcano). No escribas nada."#;
 
-    #[test]
-    fn every_kind_is_in_the_table_once_and_an_unlisted_one_is_gated() {
-        for k in ALL {
-            assert_eq!(TABLE.iter().filter(|(t, _)| *t == k).count(), 1, "{k:?}");
-        }
-        assert_eq!(TABLE.len(), ALL.len());
-        // A kind the table lacks (as a new one would be until it is added) is gated.
-        let lacking: Vec<_> = TABLE
-            .iter()
-            .filter(|(k, _)| *k != Kind::Spend)
-            .copied()
-            .collect();
-        let found = lacking
-            .iter()
-            .find(|(k, _)| *k == Kind::Spend)
-            .map_or(Effect::Gated, |(_, e)| *e);
-        assert_eq!(found, Effect::Gated);
+    fn session() -> Caller {
+        Caller::Session("s-1".to_owned())
     }
 
     #[test]
-    fn reads_indexing_duplicates_and_plans_are_read_only() {
-        for text in [
-            "¿qué cambió en el último commit de sounding?",
-            "haz un self-check",
-            "escanea la carpeta B:\\projects",
-            "lista los duplicados",
-            "dame el plan de organización de las copias",
-            "revisa el historial y dime qué falta",
-        ] {
-            assert_eq!(effect(text), Effect::ReadOnly, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_write_a_delete_a_credential_money_and_apply_are_gated() {
-        for text in [
-            "aplica el plan de organización",
-            "organiza mis carpetas",
-            "borra las copias redundantes",
-            "escanea la carpeta y elimina los duplicados",
-            "rota la clave de Lumi",
-            "paga la factura del servicio",
-            "escribe en la carpeta destino",
-            "haz un commit con estos cambios",
-            "",
-        ] {
-            assert_eq!(effect(text), Effect::Gated, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_message_with_a_read_and_a_delete_is_gated() {
-        assert_eq!(
-            kind_of("lista los duplicados y borra los repetidos"),
-            Kind::Delete
-        );
-    }
-
-    #[test]
-    fn with_the_pin_not_enrolled_a_read_only_request_is_acted_on_and_an_apply_is_refused() {
+    fn the_reported_read_only_message_is_admitted_with_the_gate_uninitialized() {
+        // Admission never reads the words: the message is not an input to it.
+        let _ = THE_REPORTED_MESSAGE;
+        assert!(admitted(State::Uninitialized));
         for state in [
             State::Uninitialized,
             State::InitializationPending,
             State::PinEnrollment,
+            State::Active,
         ] {
-            assert_eq!(
-                decide(
-                    state,
-                    effect("¿cuántos commits tiene el repositorio?"),
-                    false
-                ),
-                Decision::Act
-            );
-            assert_eq!(
-                decide(state, effect("aplica el plan de organización"), false),
-                Decision::Refused
-            );
-            // Even a granted session does not write without the gate active.
-            assert_eq!(
-                decide(state, effect("aplica el plan de organización"), true),
-                Decision::Refused
-            );
+            assert!(admitted(state), "{state:?}");
         }
     }
 
     #[test]
-    fn a_gate_the_person_locked_refuses_everything() {
+    fn a_locked_or_recovering_gate_refuses_the_message() {
         for state in [
             State::Locked,
             State::RecoveryRequired,
             State::RecoveryInProgress,
         ] {
-            assert_eq!(decide(state, Effect::ReadOnly, true), Decision::Refused);
-            assert_eq!(decide(state, Effect::Gated, true), Decision::Refused);
+            assert!(!admitted(state), "{state:?}");
         }
     }
 
     #[test]
-    fn an_active_gate_holds_a_gated_request_until_the_session_is_granted() {
-        assert_eq!(decide(State::Active, Effect::Gated, false), Decision::Held);
-        assert_eq!(decide(State::Active, Effect::Gated, true), Decision::Act);
+    fn a_gated_tool_with_no_grant_returns_the_refusal_and_runs_nothing() {
+        for state in [State::Uninitialized, State::PinEnrollment, State::Active] {
+            let ran = Cell::new(false);
+            let out = guarded_with("knowledge_index", &session(), state, false, || {
+                ran.set(true);
+                json!({ "ok": true })
+            });
+            assert!(!ran.get(), "{state:?}");
+            let text = out["error"].as_str().unwrap_or_default();
+            assert!(text.contains("necesita el permiso de la persona"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_gated_tool_runs_only_with_the_gate_active_and_a_grant() {
+        let ran = Cell::new(false);
+        let out = guarded_with("knowledge_index", &session(), State::Active, true, || {
+            ran.set(true);
+            json!({ "ok": true })
+        });
+        assert!(ran.get());
+        assert_eq!(out["ok"], true);
+        // A grant without an active gate does not run it.
         assert_eq!(
-            decide(State::Active, Effect::ReadOnly, false),
-            Decision::Act
+            verdict("knowledge_index", &session(), State::Uninitialized, true),
+            Verdict::NeedsGate
         );
+    }
+
+    #[test]
+    fn a_read_only_tool_runs_for_a_session_whatever_the_gate() {
+        for (tool, effect) in TOOLS {
+            if *effect != Effect::ReadOnly {
+                continue;
+            }
+            for state in [State::Uninitialized, State::PinEnrollment, State::Active] {
+                assert_eq!(
+                    verdict(tool, &session(), state, false),
+                    Verdict::Run,
+                    "{tool}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_tool_is_gated() {
+        assert_eq!(effect_of("run_shell"), Effect::Gated);
+        assert_eq!(
+            verdict("run_shell", &session(), State::Active, false),
+            Verdict::NeedsGrant
+        );
+    }
+
+    #[test]
+    fn the_person_and_the_window_are_not_gated_here() {
+        assert_eq!(
+            verdict(
+                "knowledge_index",
+                &Caller::Person,
+                State::Uninitialized,
+                false
+            ),
+            Verdict::Run
+        );
+    }
+
+    #[test]
+    fn an_active_gate_without_a_grant_marks_a_held_card_once() {
+        let id = "s-needed";
+        let caller = Caller::Session(id.to_owned());
+        let _ = guarded_with("knowledge_index", &caller, State::Active, false, || {
+            json!({})
+        });
+        assert!(take_needed(id));
+        assert!(!take_needed(id));
+        // Not Active: nothing to grant yet, no card.
+        let _ = guarded_with(
+            "knowledge_index",
+            &caller,
+            State::PinEnrollment,
+            false,
+            || json!({}),
+        );
+        assert!(!take_needed(id));
     }
 }

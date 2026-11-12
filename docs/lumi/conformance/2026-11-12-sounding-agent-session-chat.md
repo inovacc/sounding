@@ -25,15 +25,26 @@ The specification tree was not edited.
 | R-14.63 prefix | DEVIATES (wording), unchanged: "agente:" and "sesión:" in Spanish instead of `agent:`/`peer:`. | `ui/src/AgentSession.tsx` |
 | The person writes into a running agent session and Lumi's next turn for it has that context | The spec is **silent** (R-14.45 says nothing of the session is replayed to the model unless the person asks; R-14.71 keeps the agent's own commands as the history). An operator decision is pending to be written into the spec tree by its own process; no rule id is invented here. Implemented as the host's behaviour: while Lumi works for a session, what the person types in the composer becomes their bubble in the same list ("Tú · a la sesión: <name>") and is stored in that session's conversation; the session's next turn replays it before the new question, marked as the person's. Nothing is sent to the external agent or the platform model from that path; the person's note is excluded from the window's own platform history. Outside "Lumi is working for a session" the composer is the ordinary chat. As built the note reaches the next turn, not the one already running; Lumi does not answer the note by itself. | `crates/app/src/agent_chat.rs:180` (`interject`), `crates/app/src/main.rs:985` (`session_interject`), `ui/src/LumiChat.tsx:218`, `ui/src/agentConversation.ts:51,63` |
 | R-14.45 nothing of the session is replayed to the model unless the person asks | DEVIATES, by the operator decision above, for the person's own notes only: they are replayed into that session's next turn (the history stays the last 4 messages, so a note can fall out of it). | `crates/app/src/agent_chat.rs` (`replay`) |
-| R-19.144 with the gate not `ACTIVE`, no grant lets a session message through | **DEVIATES**, by operator decision of 2026-11-12 (the second quote above): a message of a local session classified read-only (a question, the self-check, scan, duplicates, an organize plan) is admitted and acted on with the PIN not `ACTIVE` (not enrolled) and without Permitir 1 h / 8 h. Kept: a gate the person LOCKED (or in recovery) answers `peer.refused` for every request; a request that writes outside the index, deletes, rotates a credential, spends money, applies an organize plan, or is of a kind the table does not list stays gated exactly as before (PIN `ACTIVE`, then the grant). Each admission without a grant writes one security event (`surface` `remote`, `outcome` `ok`, actor `peer:<id>`). The MCP pairing of external agents (`agents.rs`) is untouched. | `crates/app/src/effect.rs:44` (`TABLE`), `:85` (`kind_of`), `:207` (`decide`); `crates/app/src/sessions.rs:456,478`; `crates/app/src/pin.rs` (`state`, `record_admitted`) |
+| R-19.144 with the gate not `ACTIVE`, no grant lets a session message through | **DEVIATES**, by operator decision of 2026-11-12 (the second quote above): a message of a local session is admitted (tool-level gating, below; 2026-11-12 it replaced word classification) and acted on with the PIN not `ACTIVE` (not enrolled) and without Permitir 1 h / 8 h. Kept: a gate the person LOCKED (or in recovery) answers `peer.refused` for every request; a request that writes outside the index, deletes, rotates a credential, spends money, applies an organize plan, or is of a kind the table does not list stays gated exactly as before (PIN `ACTIVE`, then the grant). Each admission without a grant writes one security event (`surface` `remote`, `outcome` `ok`, actor `peer:<id>`). The MCP pairing of external agents (`agents.rs`) is untouched. | `crates/app/src/effect.rs` (`TOOLS`, `admitted`, `guarded`); `crates/app/src/sessions.rs` (`inbound`, `act`); `crates/app/src/lumi.rs` (`ask`); `crates/app/src/pin.rs` (`state`, `record_admitted`) |
 | spec/19 grant flow (Q-14.1, Q-14.2) | DEVIATES for read-only requests, as above; unchanged for gated ones. | `crates/app/src/sessions.rs` |
 
 ## Distances and open evidence
 
-- **Classification is by words.** A session message is free text; `kind_of` looks first for the words of a delete, a
-  credential, money, a write and an apply, then for scan, duplicates, plan and the self-check; a message with none is an
-  `Ask`. Lumi's own turn can only read (`ask_lumi`, the self-check), so a misread word gates, never opens, a change. An
-  empty message is `Unknown` and gated.
+- **Classification by words (superseded 2026-11-12, later the same day).** The first build classified the message with
+  `kind_of`; on the real binary the read-only request "...copias repetidas: la canónica, qué aporta cada copia y
+  cuáles son redundantes... No escribas nada" hit the word `"copia "`, was classed a write and answered `peer.refused`
+  with the gate `UNINITIALIZED`. Words cannot classify natural language ("no borres nada", "copia", "crea un informe"
+  all misfire), so `kind_of`, `Kind` and `TABLE` were removed.
+- **Tool-level gating (2026-11-12).** A message of a known local session is always admitted for a turn (one security
+  event, `peer:<id>`), except with the gate LOCKED or in recovery (`peer.refused`). Gating is on what Lumi's turn runs:
+  `crates/app/src/effect.rs` `TOOLS` gives each tool of `lumi::function_declarations` an effect; read-only ones run;
+  `knowledge_index` (uploads paths and signatures to api.inovacc.dev) and any tool not listed are gated. A gated tool
+  runs only with the gate `ACTIVE` and a grant for the session (`guarded`, called in `lumi::ask` before `run_tool`);
+  otherwise it returns "necesita el permiso de la persona" to the model, so Lumi tells the session in words, and with
+  the gate `ACTIVE` the turn leaves a held card (`session_message`, `granted: false`, id `<message>:permiso`) whose
+  grant runs the request again. The window, the self-check and the MCP pairing call as `Caller::Person` and are not
+  gated there. Lumi's turn has no tool to add a folder to the index, list duplicates or produce an organize plan; those
+  exist as CLI/window features (`sounding duplicates`, Organizar), not as Lumi tools.
 - **Persistence.** The agent's steps in the list are not written to the window's local conversation store (a pairing
   code and a session's text stay in memory); the person's notes are.
 - **"Nueva conversación"** clears the agent steps and so ends the conversation in the window (R-14.71 "on the person

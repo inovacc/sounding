@@ -1022,6 +1022,31 @@ async fn lumi_ask(
     utc_offset_minutes: i64,
     image: Option<lumi::Image>,
 ) -> Result<lumi::Answer, String> {
+    lumi_ask_as(
+        app,
+        state,
+        repo_id,
+        current_view,
+        turns,
+        utc_offset_minutes,
+        image,
+        effect::Caller::Person,
+    )
+    .await
+}
+
+/// [`lumi_ask`] for a given caller: a local session's tool calls are gated by what each tool does.
+#[allow(clippy::too_many_arguments)] // The command's own arguments plus who asks.
+async fn lumi_ask_as(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo_id: Option<i64>,
+    current_view: String,
+    turns: Vec<lumi::Turn>,
+    utc_offset_minutes: i64,
+    image: Option<lumi::Image>,
+    caller: effect::Caller,
+) -> Result<lumi::Answer, String> {
     if let (Some(repo_id), Some(bug_id)) = (repo_id, requested_bug_id(&turns))
         && let Some(answer) = local_bug_answer(&state, repo_id, bug_id).await?
     {
@@ -1082,6 +1107,7 @@ async fn lumi_ask(
             image.as_ref(),
             &repositories,
             repo_id,
+            &caller,
         )
     })
     .await
