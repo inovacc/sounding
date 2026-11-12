@@ -341,7 +341,7 @@ async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<Scan
 #[tauri::command]
 async fn scan_folder(state: State<'_, AppState>, path: String) -> Result<ScanReport, String> {
     let folder = PathBuf::from(path);
-    let roots = tauri::async_runtime::spawn_blocking(move || git::discover(&folder, 3))
+    let roots = tauri::async_runtime::spawn_blocking(move || git::discover(&folder, usize::MAX))
         .await
         .map_err(|e| report(&e))?
         .map_err(|e| report(&e))?;

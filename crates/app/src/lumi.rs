@@ -666,7 +666,7 @@ pub(crate) fn function_declarations() -> serde_json::Value {
             "description": "Descubre los repositorios git bajo una carpeta y los indexa en Sounding (lo mismo que `sounding scan`). Solo escribe el índice propio de Sounding; no modifica ningún repositorio. Devuelve cuántos encontró, cuántos indexó, cuántos no se pudieron leer (se registran con su estado) y los errores por repositorio.",
             "parameters": { "type": "OBJECT", "properties": {
                 "path": { "type": "STRING", "description": "Ruta absoluta de la carpeta." },
-                "depth": { "type": "INTEGER", "minimum": 0, "maximum": 12, "description": "Niveles de carpeta a recorrer; 3 por defecto, 0 sin límite." }
+                "depth": { "type": "INTEGER", "minimum": 0, "maximum": 12, "description": "Niveles de carpeta a recorrer; sin límite por defecto (0 también es sin límite)." }
             }, "required": ["path"] }
         },
         {

@@ -36,7 +36,10 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
     if path.is_empty() || !Path::new(path).is_dir() {
         return json!({ "error": "Indica la ruta de una carpeta existente." });
     }
-    let depth = depth.map_or(3, |d| usize::try_from(d).unwrap_or(usize::MAX).min(12));
+    // No limit unless asked: a default of 3 levels silently left out 69 of 75 repositories of a real folder
+    // (D:\extract-d7z, 2026-11-12). The walk is still bounded: skipped folders are not entered and a repository's own
+    // subtree is not searched (`git::discover`).
+    let depth = depth.map_or(0, |d| usize::try_from(d).unwrap_or(usize::MAX).min(12));
     let roots = match cli::discover_roots(Path::new(path), depth) {
         Ok(roots) => roots,
         Err(e) => return json!({ "error": crate::report(&*e) }),
@@ -301,6 +304,20 @@ mod tests {
         )
         .expect("write");
         dir
+    }
+
+    #[test]
+    fn add_folder_finds_a_repository_six_levels_down_by_default() {
+        let dir = scratch("deep");
+        let deep = dir.join("a").join("b").join("c").join("d").join("e").join("repo");
+        fs::create_dir_all(&deep).expect("mkdir");
+        let repo = Repository::init(&deep).expect("init");
+        commit(&repo, &deep, "a.txt", 1_000);
+        let index = Mutex::new(Index::open_in_memory().expect("index"));
+        let out = add_folder(&index, &dir.to_string_lossy(), None);
+        assert_eq!(out["found"], 1, "{out}");
+        assert_eq!(out["indexed"], 1, "{out}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
