@@ -16,7 +16,7 @@ use index::{Index, RepositoryRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
-use crate::{OrganizeError, group_min, history_of, now_rfc3339, slug};
+use crate::{OrganizeError, group_min, history_of, now_rfc3339, recover, slug};
 
 /// The account that owns the repositories with no `origin` (operator, 2026-11-12). An option of the plan, not a
 /// constant of the logic: [`PlanOptions::owner`].
@@ -34,7 +34,8 @@ pub enum Action {
     /// The target exists and holds everything.
     #[serde(rename = "ya está")]
     Present,
-    /// Objects exist but HEAD, refs or config are gone: a later change recovers it; apply does not.
+    /// Objects exist but HEAD, refs or config are gone. With a target, apply recovers it: every object is copied
+    /// and each tip with a complete history gets a `recuperado/<oid>` branch; without one, nothing is written.
     #[serde(rename = "recuperable")]
     Recoverable,
     /// Nothing to bring: no history and no files, a gitfile into a missing gitdir, a linked worktree.
@@ -102,6 +103,8 @@ pub enum AddKind {
     Stash,
     /// The uncommitted work of a copy, committed over its HEAD on the destination side.
     Wip,
+    /// A commit tip recovered from a source with objects and no refs: `recuperado/<12 characters of the id>`.
+    Recovered,
 }
 
 /// A ref the target must get.
@@ -303,12 +306,15 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                     )
                 }
             }
-            UnreadableState::PartialRecoverable | UnreadableState::BrokenRefs => {
+            UnreadableState::PartialRecoverable => {
+                recoverable_item(index, &u.root, &u.detail, u.objects, dest, opts, &mut namer)
+            }
+            UnreadableState::BrokenRefs => {
                 let mut item = left_out(
                     &u.root,
                     Class::Recoverable,
                     &format!(
-                        "recuperable, no se recupera en este cambio ({} objetos): {}",
+                        "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
                         u.objects, u.detail
                     ),
                 );
@@ -793,6 +799,92 @@ fn project_item(
         (Some(_), false) => Action::AddBranches,
     };
     item.branches = adds;
+    item
+}
+
+/// A folder whose `.git` holds objects and no HEAD, refs or config. The objects are read through the `github` crate
+/// (`crate::recover`); each tip whose whole history is present becomes a `recuperado/<oid>` branch, each other tip
+/// is named in a note. Every object is copied by apply, so nothing found is lost.
+fn recoverable_item(
+    index: &Index,
+    root: &str,
+    detail: &str,
+    objects: u64,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    let mut item = left_out(root, Class::Recoverable, "");
+    item.action = Action::Recoverable;
+    let rec = match recover::analyse(Path::new(root)) {
+        Ok(r) => r,
+        Err(e) => {
+            item.reason = format!("recuperable ({objects} objetos: {detail}), pero no se pueden leer: {e}");
+            return item;
+        }
+    };
+    if rec.commits == 0 {
+        item.reason = format!(
+            "{} objetos y ningún commit: no hay historia que recuperar ({detail})",
+            rec.objects.len()
+        );
+        return item;
+    }
+    let org = opts.owner.clone();
+    let repo = folder_name(root).to_owned();
+    item.key = format!("ruta:{root}");
+    item.org = Some(org.clone());
+    item.repo = Some(repo.clone());
+    if !safe_component(&org) || !safe_component(&repo) {
+        return conflict(item, format!("el nombre {org}/{repo} no es una carpeta segura"));
+    }
+    let key = item.key.clone();
+    let target = namer.pick(&dest.join(&org).join(&repo), |existing| {
+        unfinished_create(index, dest, &key)
+            || is_empty_dir(existing)
+            || recover::holds_all(existing, &rec.tips)
+    });
+    item.target = Some(target.to_string_lossy().into_owned());
+    let done = target.exists()
+        && !is_empty_dir(&target)
+        && !unfinished_create(index, dest, &key)
+        && recover::holds_all(&target, &rec.tips);
+    for t in rec.tips.iter().filter(|t| t.missing.is_some()) {
+        if let Some(m) = &t.missing {
+            item.notes.push(format!(
+                "historia incompleta: falta {m} (punta {}): sin rama",
+                t.oid
+            ));
+        }
+    }
+    if done {
+        item.action = Action::Present;
+        item.reason = format!(
+            "el destino ya tiene los {} commits punta de la historia recuperable",
+            rec.tips.len()
+        );
+        return item;
+    }
+    for t in rec.complete() {
+        item.branches.push(BranchAdd {
+            name: recover::branch_name(&t.oid),
+            kind: AddKind::Recovered,
+            source: root.to_owned(),
+            source_ref: None,
+            oid: Some(t.oid.to_hex()),
+        });
+    }
+    item.head_ref = rec
+        .complete()
+        .next()
+        .map(|t| format!("refs/heads/{}", recover::branch_name(&t.oid)));
+    item.reason = format!(
+        "historia recuperable: {} objetos, {} commits, {} puntas ({} con historia completa, ramas recuperado/*)",
+        rec.objects.len(),
+        rec.commits,
+        rec.tips.len(),
+        item.branches.len()
+    );
     item
 }
 

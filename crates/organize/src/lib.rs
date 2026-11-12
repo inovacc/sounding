@@ -7,6 +7,7 @@
 mod apply;
 mod group;
 mod plan;
+mod recover;
 mod report;
 mod slug;
 mod states;

@@ -158,6 +158,7 @@ fn item_json(item: &organize::Item) -> Value {
         "source": item.source,
         "reason": item.reason,
         "refs_to_add": item.branches.len(),
+        "notes": item.notes,
         "copies": item.copies.len(),
     })
 }
@@ -178,32 +179,35 @@ pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: 
     if let Some(why) = &plan.refused {
         return json!({ "error": format!("Destino rechazado: {why}") });
     }
-    let pick = |wanted: &[organize::Action]| -> Vec<Value> {
+    // What apply writes: `crear`, `añadir ramas`, and a `recuperable` that has a target (its objects are copied and
+    // its tips become `recuperado/*` branches).
+    let writes = |i: &&organize::Item| {
+        matches!(
+            i.action,
+            organize::Action::Create | organize::Action::AddBranches
+        ) || (i.action == organize::Action::Recoverable && i.target.is_some())
+    };
+    let pick = |keep: &dyn Fn(&&organize::Item) -> bool| -> Vec<Value> {
         plan.items
             .iter()
-            .filter(|i| wanted.contains(&i.action))
+            .filter(|i| keep(i))
             .take(MAX_PLAN_ITEMS)
             .map(item_json)
             .collect()
     };
-    let count = |wanted: &[organize::Action]| {
-        plan.items
-            .iter()
-            .filter(|i| wanted.contains(&i.action))
-            .count()
-    };
-    let actionable = [organize::Action::Create, organize::Action::AddBranches];
+    let count = |keep: &dyn Fn(&&organize::Item) -> bool| plan.items.iter().filter(|i| keep(i)).count();
+    let is = |a: organize::Action| move |i: &&organize::Item| i.action == a;
     json!({
         "dest": plan.dest,
         "generated_at": plan.generated_at,
         "items_total": plan.items.len(),
         "by_action": plan.by_action,
         "by_class": plan.by_class,
-        "to_write": pick(&actionable),
-        "to_write_truncated": count(&actionable) > MAX_PLAN_ITEMS,
-        "conflicts": pick(&[organize::Action::Conflict]),
-        "recoverable": pick(&[organize::Action::Recoverable]),
-        "recoverable_total": count(&[organize::Action::Recoverable]),
+        "to_write": pick(&writes),
+        "to_write_truncated": count(&writes) > MAX_PLAN_ITEMS,
+        "conflicts": pick(&is(organize::Action::Conflict)),
+        "recoverable": pick(&is(organize::Action::Recoverable)),
+        "recoverable_total": count(&is(organize::Action::Recoverable)),
         "nested_outside_plan": plan.nested.len(),
         "next": "organize_apply(dest) escribe el plan solo bajo el destino; necesita el permiso de la persona. Nunca escribe en las copias de origen.",
     })

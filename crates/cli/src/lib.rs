@@ -46,7 +46,7 @@ enum Cmd {
         json: bool,
     },
     /// Where each indexed project would go under `--dest` (`<dest>\<org>\<repo>`), as `crear`, `añadir ramas`,
-    /// `ya está`, `recuperable`, `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
+    /// `ya está`, `recuperable` (objects without refs: apply copies them and makes `recuperado/<oid>` branches), `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
     /// target paths, the destination; nothing is written anywhere.
     Plan {
         #[arg(long)]

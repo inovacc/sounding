@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:005 (RFC 3339) 2026-11-12T07:06:00Z -->
+<!-- rev:006 (RFC 3339) 2026-11-12T22:19:36Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -142,7 +142,7 @@ clase y un motivo. Medidas en `F:` el 2026-11-12:
 |---|---|---|
 | `normal` | historia, con o sin `origin` | `crear` si el destino no existe: espejo de la canónica (todas sus ramas y etiquetas, HEAD, `origin` sin credenciales) más, de cada copia que aporta (no redundante), sus ramas con commits propios, sus stashes como `copia/<slug>/stash-<n>` y sus cambios sin confirmar como `copia/<slug>/wip` (R-14 a R-16). Los cambios sin confirmar de la canónica no se traen: la canónica nunca figura como segura de borrar |
 | `sin_historia` | un `.git` sin objetos o vacío, o un repositorio sin commits, con archivos en el árbol | `crear` bajo `<propietario>/<carpeta>` (o `<org>/<repo>` si hay `origin`): un solo commit inicial en `main` con el árbol de trabajo menos `.git` y la tabla `SKIPPED_DIRS` |
-| `recuperable` | hay objetos pero faltan refs, HEAD o config (`partial_recoverable`, `broken_refs`) | `recuperable`: se lista con su motivo; la recuperación no está implementada |
+| `recuperable` | `.git` con objetos y sin HEAD, refs ni config (`partial_recoverable`) | con al menos un commit, `recuperable` aplicable: destino `<propietario>/<carpeta>` (propietario sin `origin`, R-11); `apply` copia **todos** los objetos de la fuente al destino (también los commits de historia incompleta) y crea una rama `recuperado/<12 caracteres del commit>` por cada punta cuya historia completa (padres, árboles y blobs) está presente; HEAD sigue a la punta completa más nueva. Una punta con historia incompleta no tiene rama y el plan la nombra (`historia incompleta: falta <oid>`). Sin ningún commit, no se aplica y el plan da el motivo. `broken_refs` sigue sin recuperarse |
 | `nada` | sin historia y sin archivos | `omitir` |
 | `gitfile_roto`, `worktree_enlazado`, `desconocido` | gitfile hacia un gitdir ausente (worktrees de agentes), worktree enlazado, estado no clasificado | `omitir`, con el motivo |
 
@@ -236,3 +236,7 @@ el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro dest
 - Borrar las copias: lo hace la persona con la lista del informe.
 - Mover el árbol destino a otro disco, o publicar en GitHub.
 - Repositorios bare, o con `.git` archivo cuyo `gitdir` apunta fuera del disco escaneado.
+
+## 8. Dependencia de git (recuperación)
+
+La lectura de una carpeta con solo `objects/` (listar objetos, puntas, primer objeto que falta, copiar objetos) está en el crate `github` (`src/git/partial.rs`, rama `feat/partial-objects`, fila P1 de su `PORT-TRACK.md`), no en Sounding: `crates/organize` lo usa con una dependencia de ruta (`Cargo.toml` raíz, `github`) a `B:\platform\inovacc-shared\github-partial-objects`. Las refs y el checkout del destino usan el código de apply ya existente.

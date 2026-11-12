@@ -23,7 +23,7 @@ use index::Index;
 use serde::Serialize;
 
 use crate::plan::{Action, AddKind, BranchAdd, Class, Item, is_inside};
-use crate::{OrganizeError, Plan, now_rfc3339};
+use crate::{OrganizeError, Plan, now_rfc3339, recover};
 
 pub use std::ops::ControlFlow;
 
@@ -33,7 +33,7 @@ pub use std::ops::ControlFlow;
 pub enum ProjectStatus {
     /// Every step is done and verified.
     Done,
-    /// Nothing to write for it (`ya está`, `omitir`, `recuperable`, `conflicto`).
+    /// Nothing to write for it (`ya está`, `omitir`, `recuperable` without a target, `conflicto`).
     Skipped,
     /// A step failed; the rest of the project was not attempted.
     Failed,
@@ -167,7 +167,9 @@ pub fn apply(
             error: None,
             reason: None,
         };
-        if !matches!(item.action, Action::Create | Action::AddBranches) {
+        let writes = matches!(item.action, Action::Create | Action::AddBranches)
+            || (item.action == Action::Recoverable && item.target.is_some());
+        if !writes {
             r.reason = Some(item.reason.clone());
             out.projects.push(r);
             continue;
@@ -284,8 +286,11 @@ impl Run<'_, '_> {
                 target.display()
             )));
         }
-        if item.action == Action::Create {
+        if item.action == Action::Create || item.class == Class::Recoverable {
             self.create(&target)?;
+        }
+        if item.class == Class::Recoverable {
+            return Ok(());
         }
         let mut groups: Vec<(&str, Vec<&BranchAdd>)> = Vec::new();
         for add in &item.branches {
@@ -355,6 +360,9 @@ impl Run<'_, '_> {
             },
         )?;
         let source = item.source.as_str();
+        if item.class == Class::Recoverable {
+            return self.recover(Path::new(source), target);
+        }
         if item.class == Class::NoHistory {
             self.step(
                 "snapshot",
@@ -392,6 +400,72 @@ impl Run<'_, '_> {
                         detail: "origin igual al de la canónica, sin credenciales".to_owned(),
                         ..Stats::default()
                     })
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A source with objects and no refs: every object is copied into the target, then each recovered tip becomes
+    /// its `recuperado/*` branch and HEAD follows the newest complete one.
+    fn recover(&mut self, source: &Path, target: &Path) -> Result<(), Stop> {
+        let item = self.item;
+        let adds: Vec<&BranchAdd> = item
+            .branches
+            .iter()
+            .filter(|a| a.kind == AddKind::Recovered)
+            .collect();
+        let rec = recover::analyse(source)?;
+        self.step(
+            "objects",
+            || recover::holds_all(target, &rec.tips),
+            || {
+                let stats = recover::copy(source, target, &rec.objects)?;
+                if !recover::holds_all(target, &rec.tips) {
+                    return Err(Stop::Failed(
+                        "verificación: el destino no tiene todos los commits punta".to_owned(),
+                    ));
+                }
+                Ok(Stats {
+                    detail: format!(
+                        "{} objetos copiados, {} ya estaban",
+                        stats.copied, stats.already_present
+                    ),
+                    ..Stats::default()
+                })
+            },
+        )?;
+        if adds.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<String> = adds.iter().map(|a| a.name.clone()).collect();
+        let src = source.to_string_lossy().into_owned();
+        self.step(
+            &format!("refs:{src}"),
+            || refs_exist(target, &names),
+            || {
+                let dst = git::open_repository(target)?;
+                let mut stats = Stats::default();
+                let mut ok = Vec::new();
+                for add in &adds {
+                    let oid = Oid::from_str(add.oid.as_deref().ok_or("el plan no da el commit")?)?;
+                    let name = format!("refs/heads/{}", add.name);
+                    if set_ref(&dst, &name, oid, &mut stats)? {
+                        ok.push((name, oid));
+                    }
+                }
+                verify_refs(&dst, &ok, &mut stats)?;
+                stats.detail = format!("{} ramas recuperadas", adds.len());
+                Ok(stats)
+            },
+        )?;
+        if let Some(head) = item.head_ref.as_deref() {
+            self.step(
+                "head",
+                || has_head(target),
+                || {
+                    git::open_repository(target)?.set_head(head)?;
+                    checkout(target)
                 },
             )?;
         }

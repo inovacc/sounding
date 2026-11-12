@@ -395,3 +395,309 @@ fn a_new_plan_after_an_interrupted_apply_resumes_the_half_made_target_instead_of
         last.items[0]
     );
 }
+
+// ---- recovery of `.git` folders that hold only objects ----
+
+#[derive(Clone, Copy, PartialEq)]
+enum Storage {
+    Loose,
+    Packed,
+}
+
+/// Keeps only `objects/` of `repo`'s `.git`; with `Storage::Packed` the objects are first written as one pack and
+/// the loose copies removed. The working tree is removed too: nothing but objects is left, as in the real cases.
+fn strip_to_objects(repo: &Repository, dir: &Path, storage: Storage) {
+    let git = dir.join(".git");
+    if storage == Storage::Packed {
+        let pack_dir = git.join("objects").join("pack");
+        fs::create_dir_all(&pack_dir).expect("pack dir");
+        let mut pb = repo.packbuilder().expect("packbuilder");
+        let mut walk = repo.revwalk().expect("walk");
+        for r in repo.references().expect("refs").flatten() {
+            if let Some(oid) = r.target() {
+                walk.push(oid).expect("push");
+            }
+        }
+        pb.insert_walk(&mut walk).expect("insert");
+        pb.write(&pack_dir, 0).expect("write pack");
+        for e in fs::read_dir(git.join("objects")).expect("objects").flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.len() == 2 {
+                make_writable_rm_dir(&e.path());
+            }
+        }
+    }
+    for e in fs::read_dir(&git).expect(".git").flatten() {
+        if e.file_name() != "objects" {
+            remove_any(&e.path());
+        }
+    }
+    for e in fs::read_dir(dir).expect("dir").flatten() {
+        if e.file_name() != ".git" {
+            remove_any(&e.path());
+        }
+    }
+}
+
+fn remove_any(p: &Path) {
+    if p.is_dir() {
+        make_writable_rm_dir(p);
+    } else {
+        let mut perm = fs::metadata(p).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(p, perm).expect("perm");
+        fs::remove_file(p).expect("rm");
+    }
+}
+
+fn make_writable_rm_dir(dir: &Path) {
+    for e in fs::read_dir(dir).expect("dir").flatten() {
+        remove_any(&e.path());
+    }
+    fs::remove_dir(dir).expect("rmdir");
+}
+
+fn remove_object(dir: &Path, oid: git2::Oid) {
+    let hex = oid.to_string();
+    remove_any(
+        &dir.join(".git")
+            .join("objects")
+            .join(&hex[..2])
+            .join(&hex[2..]),
+    );
+}
+
+/// c1 <- c2 <- c3 on the default branch, and `side` (one commit) on c1. Returns [c1, c2, c3, side].
+fn chain(dir: &Path) -> (Repository, Vec<git2::Oid>) {
+    fs::create_dir_all(dir).expect("mkdir");
+    let r = Repository::init(dir).expect("init");
+    let c1 = commit(&r, dir, "a.txt", "1\n", 1_000);
+    let c2 = commit(&r, dir, "b.txt", "2\n", 2_000);
+    let c3 = commit(&r, dir, "c.txt", "3\n", 3_000);
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(2_500, 0)).expect("sig");
+    let mut idx = git2::Index::new().expect("idx");
+    let blob = r.blob(b"side\n").expect("blob");
+    idx.add(&git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o100_644,
+        uid: 0,
+        gid: 0,
+        file_size: 5,
+        id: blob,
+        flags: 8,
+        flags_extended: 0,
+        path: b"side.txt".to_vec(),
+    })
+    .expect("add");
+    let tree = idx.write_tree_to(&r).expect("tree");
+    let side = r
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "side",
+            &r.find_tree(tree).expect("t"),
+            &[&r.find_commit(c1).expect("c1")],
+        )
+        .expect("side");
+    r.reference("refs/heads/side", side, true, "t")
+        .expect("ref");
+    (r, vec![c1, c2, c3, side])
+}
+
+fn recovered_name(oid: git2::Oid) -> String {
+    format!("recuperado/{}", &oid.to_string()[..12])
+}
+
+/// Every commit reachable from a branch of `repo`, with every tree entry readable: the connectivity `git fsck`
+/// checks from a ref.
+fn connected(repo: &Repository) -> usize {
+    let mut walk = repo.revwalk().expect("walk");
+    for b in repo
+        .branches(Some(git2::BranchType::Local))
+        .expect("b")
+        .flatten()
+    {
+        walk.push(b.0.get().target().expect("t")).expect("push");
+    }
+    let mut n = 0;
+    for oid in walk {
+        let c = repo.find_commit(oid.expect("oid")).expect("commit");
+        c.tree()
+            .expect("tree")
+            .walk(git2::TreeWalkMode::PreOrder, |_, e| {
+                repo.find_object(e.id(), None).expect("entry object");
+                0
+            })
+            .expect("walk tree");
+        n += 1;
+    }
+    n
+}
+
+fn recover_case(name: &str, storage: Storage) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let dir = src.join(name);
+    let (repo, c) = chain(&dir);
+    // Both tips have complete history: main is c3, `side` is the commit on c1.
+    strip_to_objects(&repo, &dir, storage);
+    drop(repo);
+    let before = dot_git_snapshot(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Recoverable, "{item:#?}");
+    assert_eq!(item.class, organize::Class::Recoverable);
+    let target = item.target.clone().expect("target");
+    assert!(
+        target.ends_with(&format!("dyammarcano\\{name}"))
+            || target.ends_with(&format!("dyammarcano/{name}")),
+        "{target}"
+    );
+    let mut names: Vec<_> = item.branches.iter().map(|b| b.name.clone()).collect();
+    names.sort();
+    let mut want = vec![recovered_name(c[2]), recovered_name(c[3])];
+    want.sort();
+    assert_eq!(names, want, "{item:#?}");
+    assert!(item.notes.is_empty(), "{:?}", item.notes);
+    // HEAD follows the newest complete tip: c3 (3 000) over side (2 500).
+    assert_eq!(
+        item.head_ref.as_deref(),
+        Some(format!("refs/heads/{}", recovered_name(c[2])).as_str())
+    );
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open target");
+    let mut got = branches(&t);
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!(
+        t.head().expect("head").shorthand(),
+        Some(recovered_name(c[2]).as_str())
+    );
+    assert_eq!(connected(&t), 4, "c1, c2, c3 and side are all reachable");
+    assert!(
+        Path::new(&target).join("c.txt").is_file(),
+        "HEAD is checked out"
+    );
+    for oid in &c {
+        assert!(t.find_commit(*oid).is_ok(), "{oid}");
+    }
+    assert_eq!(before, dot_git_snapshot(&dir), "the source is untouched");
+
+    // Finished: the next plan says so and apply does nothing.
+    let again = plan(&idx, &dest).expect("plan");
+    assert_eq!(
+        again.items[0].action,
+        Action::Present,
+        "{:#?}",
+        again.items[0]
+    );
+    let out = apply(&idx, &again, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Skipped, "{out:#?}");
+}
+
+#[test]
+fn a_folder_with_only_loose_objects_is_recovered_as_branches_and_the_source_is_untouched() {
+    recover_case("rec-loose", Storage::Loose);
+}
+
+#[test]
+fn a_folder_with_only_a_pack_is_recovered_as_branches() {
+    recover_case("rec-packed", Storage::Packed);
+}
+
+#[test]
+fn a_tip_with_a_missing_parent_gets_no_branch_a_note_and_its_objects_are_kept() {
+    let src = scratch("rec-gap-src");
+    let dest = scratch("rec-gap-dest");
+    let dir = src.join("rec-gap");
+    let (repo, c) = chain(&dir);
+    drop(repo);
+    remove_object(&dir, c[1]); // c2 is gone: c3 loses its history, `side` keeps its own
+    let repo = Repository::open(&dir).expect("open");
+    strip_to_objects(&repo, &dir, Storage::Loose);
+    drop(repo);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Recoverable, "{item:#?}");
+    let names: Vec<_> = item.branches.iter().map(|b| b.name.clone()).collect();
+    assert_eq!(names, vec![recovered_name(c[3])], "{item:#?}");
+    assert!(
+        item.notes
+            .iter()
+            .any(|n| n.contains("historia incompleta") && n.contains(&c[1].to_string())),
+        "{:?}",
+        item.notes
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(item.target.as_deref().expect("t")).expect("open");
+    assert_eq!(branches(&t), vec![recovered_name(c[3])]);
+    assert_eq!(connected(&t), 2, "c1 and side");
+    assert!(
+        t.find_commit(c[2]).is_ok(),
+        "the commit of the incomplete tip is kept as an object"
+    );
+}
+
+#[test]
+fn objects_without_any_commit_stay_unapplyable_with_a_reason() {
+    let src = scratch("rec-nocommit-src");
+    let dest = scratch("rec-nocommit-dest");
+    let dir = src.join("rec-nocommit");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let repo = Repository::init(&dir).expect("init");
+    repo.blob(b"only a blob\n").expect("blob");
+    strip_to_objects(&repo, &dir, Storage::Loose);
+    drop(repo);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Recoverable, "{item:#?}");
+    assert!(
+        item.target.is_none() && item.reason.contains("ningún commit"),
+        "{item:#?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Skipped, "{out:#?}");
+    assert!(!dest.join("dyammarcano").exists());
+}
+
+#[test]
+fn a_different_repository_at_the_target_is_never_overwritten() {
+    let src = scratch("rec-clash-src");
+    let dest = scratch("rec-clash-dest");
+    let dir = src.join("rec-clash");
+    let (repo, _) = chain(&dir);
+    strip_to_objects(&repo, &dir, Storage::Loose);
+    drop(repo);
+    let other = dest.join("dyammarcano").join("rec-clash");
+    fs::create_dir_all(&other).expect("mkdir");
+    let o = Repository::init(&other).expect("init");
+    commit(&o, &other, "mine.txt", "mine\n", 9_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = p.items[0].target.clone().expect("t");
+    assert!(target.ends_with("rec-clash-2"), "{target}");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(
+        fs::read_to_string(other.join("mine.txt")).expect("read"),
+        "mine\n"
+    );
+    assert!(Repository::open(&target).is_ok());
+}

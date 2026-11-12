@@ -683,7 +683,7 @@ pub(crate) fn function_declarations() -> serde_json::Value {
         },
         {
             "name": "organize_plan",
-            "description": "Plan de Organizar: dónde quedaría cada proyecto indexado bajo la carpeta destino (<destino>\\<org>\\<repo>; sin origin, <destino>\\dyammarcano\\<carpeta>), con la acción (crear, añadir ramas, ya está, recuperable, omitir, conflicto), la clase (normal, sin_historia, recuperable, nada, worktree_enlazado, gitfile_roto) y el motivo. Lee el índice y el destino existente; no escribe nada.",
+            "description": "Plan de Organizar: dónde quedaría cada proyecto indexado bajo la carpeta destino (<destino>\\<org>\\<repo>; sin origin, <destino>\\dyammarcano\\<carpeta>), con la acción (crear, añadir ramas, ya está, recuperable: carpeta con objetos y sin refs, que organize_apply recupera como ramas recuperado/<oid>, omitir, conflicto), la clase (normal, sin_historia, recuperable, nada, worktree_enlazado, gitfile_roto) y el motivo. Lee el índice y el destino existente; no escribe nada.",
             "parameters": { "type": "OBJECT", "properties": {
                 "dest": { "type": "STRING", "description": "Carpeta destino, por ejemplo D:\\repos." }
             }, "required": ["dest"] }

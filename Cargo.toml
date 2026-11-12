@@ -14,6 +14,8 @@ domain = { path = "crates/domain" }
 git = { path = "crates/git" }
 index = { path = "crates/index" }
 organize = { path = "crates/organize" }
+# git primitives (objects-only reads and object copy): the inovacc-shared/github crate, branch feat/partial-objects (path dep, local checkout)
+github = { path = "../../platform/inovacc-shared/github-partial-objects" }
 cli = { path = "crates/cli" }
 complexity = { path = "shared/complexity/complexity" }
 anyhow = "1"
