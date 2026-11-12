@@ -79,6 +79,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:session_revoke", "Sesiones: revocar"),
     ("ventana:session_ignore", "Sesiones: ignorar un mensaje"),
     (
+        "ventana:session_interject",
+        "Sesiones: la persona escribe en la sesión",
+    ),
+    (
         "ventana:github_remote_repositories",
         "Organizaciones: remotos de GitHub",
     ),
@@ -196,6 +200,9 @@ fn skipped(id: &str) -> Option<&'static str> {
         }
         "ventana:session_grant" | "ventana:session_revoke" | "ventana:session_ignore" => {
             "cambia los permisos o los mensajes retenidos"
+        }
+        "ventana:session_interject" => {
+            "escribe una nota de la persona en la conversación de una sesión"
         }
         "ventana:lumi_save_key" => "escribe en el Administrador de credenciales",
         "ventana:original_view" => {

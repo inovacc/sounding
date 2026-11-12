@@ -241,6 +241,9 @@ export interface LumiTurn {
   content: string;
   /** The panel's note that an image rode with this question; the image itself is not kept. */
   attached?: boolean;
+  /** Set on a person's note typed into a running agent session (never sent to the platform model): the session's id and name. */
+  session?: string;
+  via?: string;
 }
 
 /** One image riding with the next question (base64); never stored. */

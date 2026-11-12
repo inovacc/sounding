@@ -11,8 +11,9 @@
 //! message from a session without one is held in the panel, shown and not acted on. A granted
 //! session's message is an order: the self-check ([`crate::selfcheck`]) when it asks for one,
 //! otherwise a question Lumi answers. Either way the answer goes back to that session's inbox.
-//! Issuing a grant asks Lumi's PIN; with the PIN not active a message is refused whatever the grant
-//! (spec `19` R-19.124, R-19.144).
+//! Issuing a grant asks Lumi's PIN; with the PIN not active a message that changes something is refused whatever the
+//! grant (spec `19` R-19.124, R-19.144). Operator, 2026-11-12: a message that only reads, indexes or plans
+//! ([`crate::effect`]) is acted on with no PIN and no grant, unless the person locked the gate.
 //!
 //! As built (distances recorded in `docs/lumi/conformance/`): a grant covers both acting on the
 //! order and the reply, there is no per-send card; dead sibling Lumi records are not cleaned; the
@@ -448,9 +449,15 @@ fn inbound(app: &AppHandle, frame: &Value) {
         );
         return;
     };
-    if !crate::pin::admit(&format!("peer:{}", s.id), crate::pin::Surface::Remote) {
-        // Spec 19 R-19.144: with Lumi's PIN not active no grant lets a message through; it is not held or acted on,
-        // and the session gets `peer.refused`, never the gate state.
+    // Operator, 2026-11-12: a request of a local session that only reads needs neither the PIN active nor a grant
+    // (`crate::effect`); a change is gated as before; a gate the person locked refuses both.
+    let actor = format!("peer:{}", s.id);
+    let effect = crate::effect::effect(&m.text);
+    let decision = crate::effect::decide(crate::pin::state(), effect, granted(&s.id));
+    if decision == crate::effect::Decision::Refused {
+        // Spec 19 R-19.144: outside the cases above no grant lets a message through; it is not held or acted on,
+        // and the session gets `peer.refused`, never the gate state. `admit` writes the state's refusal event.
+        let _ = crate::pin::admit(&actor, crate::pin::Surface::Remote);
         step(
             app,
             &s.id,
@@ -466,7 +473,10 @@ fn inbound(app: &AppHandle, frame: &Value) {
         });
         return;
     }
-    let ok = granted(&s.id);
+    let ok = decision == crate::effect::Decision::Act;
+    if ok && effect == crate::effect::Effect::ReadOnly {
+        crate::pin::record_admitted(&actor);
+    }
     crate::agents::bring_forward(app);
     step(
         app,

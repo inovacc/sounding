@@ -65,6 +65,36 @@ pub(crate) fn admit(actor: &str, surface: Surface) -> bool {
     GATE.get().is_some_and(|g| g.admit(actor, surface).is_ok())
 }
 
+/// The gate's state now; a gate not started reads as not enrolled.
+pub(crate) fn state() -> State {
+    GATE.get().map_or(State::Uninitialized, Gate::state)
+}
+
+/// A request admitted without the PIN being active because it only reads (`crate::effect`): one security event, so the
+/// person sees in the window's log that it was let in, who asked and on which surface. The event carries no content.
+pub(crate) fn record_admitted(actor: &str) {
+    let Some(index) = INDEX.get() else {
+        return;
+    };
+    let e = SecurityEvent {
+        at: crate::ua_ai::rfc3339(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)),
+        ),
+        surface: Surface::Remote,
+        actor: actor.to_owned(),
+        outcome: gate::Outcome::Ok,
+        counter: None,
+        action_id: None,
+        grant_id: None,
+        transition: None,
+        retry_after_s: None,
+        form: None,
+    };
+    IndexEvents(index.clone()).record(&e);
+}
+
 /// The person confirms a decision with the PIN typed in the window (R-19.124), recorded on `surface`: a session grant
 /// on `grant_issue`, an agent's scope on `scope_approval` (spec `14` R-14.52, R-14.66).
 pub(crate) async fn confirm(surface: Surface, pin: String) -> Result<(), String> {

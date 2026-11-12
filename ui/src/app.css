@@ -432,3 +432,13 @@ p { margin: 0; }
 .org-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .org-copy { display: flex; flex-direction: column; }
 .org-reasons { margin: 0; padding: 0 var(--space-4) var(--space-2) calc(96px + var(--space-4) + var(--space-3)); }
+
+/* An agent session in Lumi's message list (spec 13 section 4, "Messages"): the agent's bubble on the left with its
+   mark and verified name, Lumi's on the right (the local host), the person's note on the right in the info tint,
+   host-surface cards between them, never as bubbles. */
+.lumi-msg.agent-bubble { align-self: flex-start; background: var(--surface-panel-hi); border: 1px solid var(--app-accent); }
+.lumi-msg.lumi-bubble { align-self: flex-end; background: var(--surface-panel); border: 1px solid var(--border-border); }
+.lumi-msg.user[data-party="person"] .agent-bubble-label { margin-bottom: var(--space-1); }
+.agent-bubble-label { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-1); white-space: normal; }
+.agent-step.host-card { align-self: stretch; border: 1px dashed var(--border-border); }
+.lumi-msg.activity.active { border-color: var(--app-accent); }

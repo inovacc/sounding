@@ -11,6 +11,7 @@ mod audit;
 mod bridge;
 mod capture;
 mod console;
+mod effect;
 mod effort;
 mod github;
 mod kb;
@@ -978,6 +979,16 @@ fn session_ignore(app: tauri::AppHandle, message: String) -> bool {
     sessions::ignore(&app, &message)
 }
 
+/// The person writes into a running agent session from Lumi's window: the note joins that session's conversation and
+/// its next turn reads it. Nothing goes to the external agent or the platform from here.
+#[tauri::command]
+fn session_interject(session: String, text: String) -> Result<u64, String> {
+    if !sessions::list().iter().any(|s| s.id == session) {
+        return Err("Esa sesión ya no está en el registro de este equipo.".to_owned());
+    }
+    agent_chat::interject(&format!("session:{session}"), &text)
+}
+
 /// Whether Lumi has a platform credential on this machine.
 #[tauri::command]
 fn lumi_status() -> bool {
@@ -1173,6 +1184,7 @@ fn main() {
             session_grant,
             session_revoke,
             session_ignore,
+            session_interject,
             scope_grants,
             scope_decide,
             scope_revoke

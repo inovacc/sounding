@@ -4,7 +4,11 @@
 // capture, a dropped or a pasted file) rides with the next question only and is never kept.
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, errorText, type LumiImage, type LumiTurn, type UploadRow } from "./api";
+import { invoke } from "@tauri-apps/api/core";
+import { api, errorText, type LumiImage, type UploadRow } from "./api";
+import { AgentStepView, stepContext, type AgentStep, type StepHandlers } from "./AgentSession";
+import { AgentIcon } from "./icons";
+import { addAgentSteps, addPersonNote, forPlatformAsk, sessionWorking, type Item } from "./agentConversation";
 import { CameraIcon, MicIcon } from "./icons";
 import { useVoice } from "./useVoice";
 import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, type NoteRow } from "./lumiCommands";
@@ -23,8 +27,8 @@ function inline(text: string) {
   });
 }
 
-export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation }: { onNewConversation?: () => void; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
-  type ChatItem = LumiTurn | { role: "activity"; content: string; at: number };
+export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation }: { agentSteps?: AgentStep[]; agentHandlers?: StepHandlers; onNewConversation?: () => void; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
+  type ChatItem = Item;
   const [conversationId, setConversationId] = useState(() => sessionStorage.getItem("sounding.lumi.conversation-id") ?? "0");
   const conversationKey = `sounding.lumi.conversation.${conversationId}`;
   const [turns, setTurns] = useState<ChatItem[]>(() => {
@@ -48,6 +52,14 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
   const [listClosed, setListClosed] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const lastContext = useRef<string | null>(null);
+  // An agent session is a conversation in this same list (Lumi spec 13 section 4): its steps enter as they arrive.
+  const seenSteps = useRef(new Set<AgentStep>());
+  const steps = agentSteps ?? [];
+  useEffect(() => {
+    setTurns((items) => addAgentSteps(items, steps, seenSteps.current));
+  }, [steps]);
+  const working = sessionWorking(steps);
+  const context = stepContext(steps);
   useEffect(() => {
     if (!prefillPrompt) return;
     setDraft(prefillPrompt.slice(0, MAX_CHARS));
@@ -64,7 +76,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
     }
     lastContext.current = context;
   }, [currentView, repoId]);
-  useEffect(() => { localStorage.setItem(conversationKey, JSON.stringify(turns.slice(-200))); }, [conversationKey, turns]);
+  useEffect(() => { localStorage.setItem(conversationKey, JSON.stringify(turns.filter((t) => t.role !== "agent_step").slice(-200))); }, [conversationKey, turns]);
   useEffect(() => {
     const startNew = () => { setTurns([]); };
     const restoreHistory = () => {
@@ -73,7 +85,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
         try {
           const saved = JSON.parse(localStorage.getItem(key) ?? "[]") as ChatItem[];
           const lastUser = [...saved].reverse().find((turn) => turn.role === "user");
-          return { id: key.slice("sounding.lumi.conversation.".length), preview: lastUser?.content ?? "Conversación vacía", count: saved.filter((turn) => turn.role !== "activity").length };
+          return { id: key.slice("sounding.lumi.conversation.".length), preview: lastUser && "content" in lastUser ? lastUser.content : "Conversación vacía", count: saved.filter((turn) => turn.role !== "activity").length };
         } catch { return null; }
       }).filter((item): item is { id: string; preview: string; count: number } => item !== null).sort((a, b) => b.id.localeCompare(a.id));
       setHistoryItems(items);
@@ -140,7 +152,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
   }, [turns, busy]);
 
   const question = draft.trim();
-  const canSend = configured === true && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
+  const canSend = (configured === true || working !== null) && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
   const commands: Command[] = listClosed ? [] : listFor(draft);
   const highlighted = Math.min(cmdIndex, Math.max(commands.length - 1, 0));
 
@@ -196,9 +208,23 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
       setDraft("");
       return parsed.kind === "unknown" ? note([{ command: "", line: unknownCommandWords(parsed.name) }]) : runCommand(parsed.name, parsed.args);
     }
+    if (working && image === null) {
+      // The session is working: the person's note enters its conversation, and Lumi's next turn for that session
+      // receives it. Nothing reaches the platform model or the external agent from here.
+      const text = parsed.text;
+      setDraft("");
+      setError(null);
+      try {
+        await invoke("session_interject", { session: working.session, text });
+        setTurns((items) => addPersonNote(items, working.session, working.name, text));
+      } catch (e) {
+        setError(errorText(e));
+      }
+      return;
+    }
     const sent = image;
     const next: ChatItem[] = [...turns, { role: "user", content: parsed.text, attached: sent !== null }];
-    const history = next.filter((turn): turn is LumiTurn => turn.role === "user" || turn.role === "assistant");
+    const history = forPlatformAsk(next);
     setTurns(next);
     setDraft("");
     setImage(null);
@@ -214,7 +240,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
       }
       if (a.organization_view) activity.push({ role: "activity", content: `Lumi · abrió la organización @${a.organization_view}`, at: Date.now() });
       if (a.selected_repo_id !== undefined) activity.push({ role: "activity", content: `Lumi · seleccionó el repositorio #${a.selected_repo_id}`, at: Date.now() });
-      setTurns([...next, ...activity, { role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text }]);
+      setTurns((items) => [...items, ...activity, { role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text }]);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -291,12 +317,27 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
             La clave se guardó en el Administrador de credenciales. Ya puedes hablar con Lumi.
           </div>
         )}
-        {turns.map((t, i) => (
-          <div key={i} className={`lumi-msg ${t.role} t-body`}>
-            {t.role === "assistant" ? inline(t.content) : t.content}
-            {"attached" in t && t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
+        {turns.map((t, i) =>
+          t.role === "agent_step" ? (
+            agentHandlers ? <AgentStepView key={i} s={t.step} ctx={context} handlers={agentHandlers} /> : null
+          ) : (
+            <div key={i} className={`lumi-msg ${t.role} t-body`} data-party={t.role === "user" ? "person" : t.role === "assistant" ? "lumi" : "activity"}>
+              {t.role === "user" && t.via && (
+                <span className="agent-bubble-label t-label">
+                  <strong>Tú</strong>
+                  <span className="muted"> a la sesión: {t.via}</span>
+                </span>
+              )}
+              {t.role === "assistant" ? inline(t.content) : t.content}
+              {"attached" in t && t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
+            </div>
+          ),
+        )}
+        {working && (
+          <div className="lumi-msg activity" role="status">
+            <AgentIcon size={12} /> Lumi trabaja para la sesión «{working.name}» · lo que escribas entra en su conversación y Lumi lo tendrá en su próximo turno
           </div>
-        ))}
+        )}
         {notes.map((rows, i) => (
           <div key={`note-${i}`} className="lumi-note" role="note">
             <span className="t-label muted">Sounding</span>
@@ -355,7 +396,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
         )}
         <textarea
           className="t-body lumi-input"
-          placeholder="Pregunta o pide un análisis… (/help, los comandos)"
+          placeholder={working ? `Escribe a la sesión «${working.name}»…` : "Pregunta o pide un análisis… (/help, los comandos)"}
           aria-label="Mensaje para Lumi"
           role="combobox"
           aria-autocomplete="list"
@@ -364,7 +405,7 @@ export function LumiChat({ repoId, currentView, onSelectRepository, onShowOrgani
           aria-activedescendant={commands.length > 0 ? `lumi-cmd-${commands[highlighted].name}` : undefined}
           value={draft}
           maxLength={MAX_CHARS}
-          disabled={configured !== true}
+          disabled={configured !== true && working === null}
           onChange={(e) => { setDraft(e.target.value); setCmdIndex(0); setListClosed(false); }}
           onBlur={() => setListClosed(true)}
           onPaste={paste}

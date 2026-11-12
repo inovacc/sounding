@@ -5,8 +5,9 @@
 // scope grants in force, which the person can revoke, and the agents already paired, which the person can forget. Names
 // carry the principal kind ("agente:"). Follow, on by default, moves the window to what a call reads.
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { AgentMark } from "./agentMarks";
+import { AgentIcon } from "./icons";
 
 export interface AgentStep {
   session: string;
@@ -198,88 +199,137 @@ function ScopeForm({
 const time = (ms: number) => new Date(ms).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
 const day = (secs: number) => new Date(secs * 1000).toLocaleDateString("es", { day: "numeric", month: "short", year: "numeric" });
 
-export function AgentSession({
-  steps,
-  peers,
-  follow,
-  onFollow,
-  onClear,
-  onForget,
-  grants,
-  onGrant,
-  onIgnore,
-  onRevoke,
-  scopes,
-  onScope,
-  onRevokeScope,
-}: {
-  steps: AgentStep[];
-  peers: PairedAgent[];
-  grants: SessionGrant[];
-  scopes: ScopeGrant[];
-  /** Resolves to the refusal in the person's words, or null when answered. */
-  onScope: (request: string, choice: "once" | "days" | "refuse", days: number, onlyRepository: boolean, pin: string) => Promise<string | null>;
-  onRevokeScope: (id: number) => void;
-  /** Resolves to the refusal in the person's words, or null when granted. */
-  onGrant: (session: string, hours: number, pin: string) => Promise<string | null>;
-  onIgnore: (message: string) => void;
-  onRevoke: (session: string) => void;
-  follow: boolean;
-  onFollow: (on: boolean) => void;
-  onClear: () => void;
-  onForget: (tokenSha256: string) => void;
-}) {
+/** What every step of the list needs to know about the others (a held message answered, a call ended, ...). */
+export interface StepContext {
+  ended: Set<string | undefined>;
+  pendingCalls: Map<string, AgentStep>;
+  settled: Set<string | undefined>;
+  grantedSessions: Set<string>;
+  answered: Set<string | undefined>;
+  lastWork: Map<string, AgentStep>;
+}
+
+export function stepContext(steps: AgentStep[]): StepContext {
   const ended = new Set(steps.filter((s) => s.kind === "paired" || s.kind === "refused" || s.kind === "expired").map((s) => s.pairing));
-  const open = new Set(steps.filter((s) => s.kind === "paired" || s.kind === "resumed").map((s) => s.session));
-  for (const s of steps) if (s.kind === "closed") open.delete(s.session);
   const pendingCalls = new Map<string, AgentStep>();
   for (const s of steps) {
     if (s.kind === "call" && s.call) pendingCalls.set(s.call, s);
     if ((s.kind === "result" || s.kind === "error") && s.call) pendingCalls.delete(s.call);
   }
-  const activeCall = [...pendingCalls.values()].at(-1);
   // A held session message stays answerable until its session is granted or the message ignored.
   const settled = new Set(steps.filter((s) => s.kind === "session_ignored").map((s) => s.message));
   const grantedSessions = new Set(steps.filter((s) => s.kind === "session_granted").map((s) => s.session));
   const answered = new Set(steps.filter((s) => s.kind === "scope_answered").map((s) => s.request));
-  const lastWork = new Map<string, number>();
-  steps.forEach((s, i) => {
-    if (s.kind === "session_work") lastWork.set(s.session, i);
-  });
-  const list = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight });
-  }, [steps.length]);
-  return (
-    <section className="agent-session" aria-label="Sesión de agente" aria-live="polite">
-      <div className="agent-head">
-        <span className="t-label text">Sesión de agente{open.size > 0 ? " · conectada" : ""}</span>
-        <label className="t-body-sm muted check">
-          <input type="checkbox" checked={follow} onChange={(e) => onFollow(e.target.checked)} /> Seguir
-        </label>
-        {steps.length > 0 && (
-          <button className="btn btn-sm t-button-sm" type="button" onClick={onClear}>
-            Limpiar
-          </button>
-        )}
-      </div>
-      {activeCall && (
-        <div className="agent-live-call t-body-sm" role="status" aria-live="polite">
-          <span className="agent-live-dot" aria-hidden="true" />
-          <span className="agent-live-label t-label">Llamada de agente</span>
-          <span className="agent-live-detail">
-            <strong>
-              <AgentMark name={activeCall.agent} /> agente: {activeCall.agent}
-            </strong>{" "}
-            está usando {activeCall.label ?? "una herramienta"}
+  const lastWork = new Map<string, AgentStep>();
+  for (const s of steps) if (s.kind === "session_work") lastWork.set(s.session, s);
+  return { ended, pendingCalls, settled, grantedSessions, answered, lastWork };
+}
+
+export interface StepHandlers {
+  onGrant: (session: string, hours: number, pin: string) => Promise<string | null>;
+  onIgnore: (message: string) => void;
+  onScope: (request: string, choice: "once" | "days" | "refuse", days: number, onlyRepository: boolean, pin: string) => Promise<string | null>;
+}
+
+/** One step of an agent session as an item of Lumi's message list (Lumi spec 13 section 4, "Messages"; R-14.63):
+ * the agent's message is its bubble on the left with its mark (24 px) and verified name, Lumi's reply is the local
+ * host's bubble on the right, work and tool calls are activity chips, and pairing, grants and scope requests are
+ * host-surface cards in the flow, never bubbles. */
+export function AgentStepView({ s, ctx, handlers }: { s: AgentStep; ctx: StepContext; handlers: StepHandlers }) {
+  const { ended, pendingCalls, settled, grantedSessions, answered, lastWork } = ctx;
+  const { onGrant, onIgnore, onScope } = handlers;
+  const mark = (name: string | undefined, session: boolean) => <AgentMark name={name} session={session} size={24} />;
+  if (s.kind === "session_message") {
+    return (
+      <>
+        <div className="lumi-msg agent-bubble t-body" data-party="agent">
+          <span className="agent-bubble-label t-label">
+            {mark(s.agent, !s.unknown)}
+            <strong>sesión: {s.agent || "desconocida"}</strong>
+            <span className="muted"> (no verificada){s.project ? ` · ${s.project}` : ""}</span>
           </span>
+          {s.text}
         </div>
-      )}
-      <div className="agent-steps" ref={list}>
-        {steps.map((s, i) => {
-          const waiting = s.kind === "pair" && !ended.has(s.pairing) && (s.until ?? 0) > Date.now();
-          return (
-            <div key={i} className={`agent-step ${s.kind}${s.call && pendingCalls.has(s.call) ? " active" : ""} t-body-sm`}>
+        <div className="agent-step host-card t-body-sm">
+          {s.unknown ? (
+            <span className="muted">No está en el registro de sesiones de este equipo: Lumi no hace nada con este mensaje.</span>
+          ) : s.refused ? (
+            <span className="muted">Lumi está bloqueado, o esto cambia algo y su PIN no está activo: no hace nada con este mensaje, no lo guarda y responde «rechazado».</span>
+          ) : s.granted ? (
+            <span className="muted">Lumi lo hace y le responde.</span>
+          ) : settled.has(s.message) ? (
+            <span className="muted">Ignorado.</span>
+          ) : grantedSessions.has(s.session) ? (
+            <span className="muted">Le diste permiso: Lumi lo hace y le responde.</span>
+          ) : (
+            <span className="agent-pair">
+              <span className="muted">
+                Esto cambia o puede cambiar algo: Lumi no lo hará hasta que lo permitas con tu PIN. El permiso deja a esta sesión pedir a Lumi y
+                recibir sus respuestas; puedes revocarlo.
+              </span>
+              <GrantForm session={s.session} onGrant={onGrant} />
+              <button className="btn btn-sm t-button-sm" type="button" onClick={() => s.message && onIgnore(s.message)}>
+                Ignorar
+              </button>
+            </span>
+          )}
+        </div>
+      </>
+    );
+  }
+  if (s.kind === "session_reply") {
+    return (
+      <div className="lumi-msg assistant lumi-bubble t-body" data-party="lumi">
+        <span className="agent-bubble-label t-label">
+          <AgentIcon size={24} />
+          <strong>Lumi</strong>
+          <span className="muted"> a sesión: {s.agent} · {size(s.bytes ?? 0)}</span>
+        </span>
+        {s.text}
+      </div>
+    );
+  }
+  if (s.kind === "session_error") {
+    return (
+      <div className="agent-step session_error t-body-sm" role="alert">
+        <span className="err">
+          <strong>Lumi</strong> → no pudo responder a <AgentMark name={s.agent} session /> sesión: {s.agent}: {s.message}
+        </span>
+      </div>
+    );
+  }
+  if (s.kind === "session_work") {
+    return lastWork.get(s.session) === s ? (
+      <div className="lumi-msg activity" data-party="activity">
+        Lumi → {s.label}
+      </div>
+    ) : null;
+  }
+  if (s.kind === "call") {
+    return (
+      <div className={`lumi-msg activity${s.call && pendingCalls.has(s.call) ? " active" : ""}`} data-party="activity">
+        <AgentMark name={s.agent} /> agente: {s.agent} → {s.label}
+      </div>
+    );
+  }
+  if (s.kind === "result") {
+    return (
+      <div className="lumi-msg activity" data-party="activity">
+        Lumi → respondió {size(s.bytes ?? 0)}
+        {s.truncated ? " (demasiado grande: no se envió)" : ""}
+      </div>
+    );
+  }
+  if (s.kind === "session_status") {
+    return (
+      <div className="lumi-msg activity" data-party="activity">
+        <AgentMark name={s.agent} session /> sesión: {s.agent || "?"} avisa: {s.label}
+      </div>
+    );
+  }
+  const waiting = s.kind === "pair" && !ended.has(s.pairing) && (s.until ?? 0) > Date.now();
+  return (
+    <div className={`agent-step host-card ${s.kind} t-body-sm`} data-party="host">
               {s.kind === "pair" && (
                 <>
                   <span className="text">
@@ -313,83 +363,17 @@ export function AgentSession({
               {s.kind === "refused" && <span className="muted">Rechazaste a <AgentMark name={s.agent} /> agente: {s.agent}.</span>}
               {s.kind === "expired" && <span className="muted">El código de <AgentMark name={s.agent} /> agente: {s.agent} dejó de valer (caducó o hubo demasiados intentos).</span>}
               {s.kind === "resumed" && <span className="muted"><AgentMark name={s.agent} /> agente: {s.agent} se conectó (emparejado).</span>}
-              {s.kind === "call" && (
-                <span className="text">
-                  <span className="agent-call-tag t-label">LLAMADA</span>
-                  <strong><AgentMark name={s.agent} /> agente: {s.agent}</strong> → {s.label}
-                </span>
-              )}
-              {s.kind === "result" && (
-                <span className="text">
-                  <strong>Lumi</strong> → respondió {size(s.bytes ?? 0)}{s.truncated ? " (demasiado grande: no se envió)" : ""}
-                </span>
-              )}
               {s.kind === "error" && (
                 <span className="err">
                   <strong>Lumi</strong> → no pudo: {s.message}
                 </span>
               )}
               {s.kind === "closed" && <span className="muted"><AgentMark name={s.agent} /> agente: {s.agent} se desconectó.</span>}
-              {s.kind === "session_message" && (
-                <>
-                  <span className="text">
-                    <strong>
-                      <AgentMark name={s.agent} session={!s.unknown} /> sesión: {s.agent || "desconocida"}
-                    </strong>
-                    <span className="muted"> (no verificada)</span>
-                    {s.project ? <span className="muted"> ({s.project})</span> : null} escribe a Lumi:
-                  </span>
-                  <span className="session-text">{s.text}</span>
-                  {s.unknown ? (
-                    <span className="muted">No está en el registro de sesiones de este equipo: Lumi no hace nada con este mensaje.</span>
-                  ) : s.refused ? (
-                    <span className="muted">
-                      Llegó con Lumi sin PIN o bloqueado: no hace nada con este mensaje, no lo guarda y responde «rechazado».
-                    </span>
-                  ) : s.granted ? (
-                    <span className="muted">Tiene permiso: Lumi lo hace y le responde.</span>
-                  ) : settled.has(s.message) ? (
-                    <span className="muted">Ignorado.</span>
-                  ) : grantedSessions.has(s.session) ? (
-                    <span className="muted">Le diste permiso: Lumi lo hace y le responde.</span>
-                  ) : (
-                    <span className="agent-pair">
-                      <span className="muted">
-                        Lumi no hará nada hasta que lo permitas con tu PIN. El permiso deja a esta sesión pedir a Lumi y recibir sus
-                        respuestas; puedes revocarlo.
-                      </span>
-                      <GrantForm session={s.session} onGrant={onGrant} />
-                      <button className="btn btn-sm t-button-sm" type="button" onClick={() => s.message && onIgnore(s.message)}>
-                        Ignorar
-                      </button>
-                    </span>
-                  )}
-                </>
-              )}
               {s.kind === "session_granted" && (
                 <span className="muted">
                   <AgentMark name={s.agent} session /> sesión: {s.agent} puede pedir a Lumi hasta las {time((s.until ?? 0) * 1000)}.
                 </span>
               )}
-              {s.kind === "session_work" && lastWork.get(s.session) === i && (
-                <span className="text">
-                  <strong>Lumi</strong> → {s.label}
-                </span>
-              )}
-              {s.kind === "session_reply" && (
-                <details className="text">
-                  <summary>
-                    <strong>Lumi</strong> → respondió a <AgentMark name={s.agent} session /> sesión: {s.agent} ({size(s.bytes ?? 0)})
-                  </summary>
-                  <span className="session-text">{s.text}</span>
-                </details>
-              )}
-              {s.kind === "session_error" && (
-                <span className="err">
-                  <strong>Lumi</strong> → no pudo responder a <AgentMark name={s.agent} session /> sesión: {s.agent}: {s.message}
-                </span>
-              )}
-              {s.kind === "session_status" && <span className="muted"><AgentMark name={s.agent} session /> sesión: {s.agent || "?"} avisa: {s.label}</span>}
               {s.kind === "scope_request" && (
                 <>
                   <span className="text">
@@ -425,10 +409,66 @@ export function AgentSession({
                   {s.answer === "locked" && <>La petición de {s.scope} de <AgentMark name={s.agent} /> agente: {s.agent} se rechazó al bloquear Lumi.</>}
                 </span>
               )}
-            </div>
-          );
-        })}
+    </div>
+  );
+}
+
+export function AgentSession({
+  steps,
+  peers,
+  follow,
+  onFollow,
+  onClear,
+  onForget,
+  grants,
+  onRevoke,
+  scopes,
+  onRevokeScope,
+}: {
+  steps: AgentStep[];
+  peers: PairedAgent[];
+  grants: SessionGrant[];
+  scopes: ScopeGrant[];
+  onRevokeScope: (id: number) => void;
+  onRevoke: (session: string) => void;
+  follow: boolean;
+  onFollow: (on: boolean) => void;
+  onClear: () => void;
+  onForget: (tokenSha256: string) => void;
+}) {
+  const open = new Set(steps.filter((s) => s.kind === "paired" || s.kind === "resumed").map((s) => s.session));
+  for (const s of steps) if (s.kind === "closed") open.delete(s.session);
+  const pendingCalls = new Map<string, AgentStep>();
+  for (const s of steps) {
+    if (s.kind === "call" && s.call) pendingCalls.set(s.call, s);
+    if ((s.kind === "result" || s.kind === "error") && s.call) pendingCalls.delete(s.call);
+  }
+  const activeCall = [...pendingCalls.values()].at(-1);
+  return (
+    <section className="agent-session" aria-label="Sesión de agente" aria-live="polite">
+      <div className="agent-head">
+        <span className="t-label text">Sesión de agente{open.size > 0 ? " · conectada" : ""}</span>
+        <label className="t-body-sm muted check">
+          <input type="checkbox" checked={follow} onChange={(e) => onFollow(e.target.checked)} /> Seguir
+        </label>
+        {steps.length > 0 && (
+          <button className="btn btn-sm t-button-sm" type="button" onClick={onClear}>
+            Limpiar
+          </button>
+        )}
       </div>
+      {activeCall && (
+        <div className="agent-live-call t-body-sm" role="status" aria-live="polite">
+          <span className="agent-live-dot" aria-hidden="true" />
+          <span className="agent-live-label t-label">Llamada de agente</span>
+          <span className="agent-live-detail">
+            <strong>
+              <AgentMark name={activeCall.agent} /> agente: {activeCall.agent}
+            </strong>{" "}
+            está usando {activeCall.label ?? "una herramienta"}
+          </span>
+        </div>
+      )}
       {grants.length > 0 && (
         <div className="agent-peers" aria-label="Sesiones con permiso">
           <span className="t-label text">Sesiones con permiso</span>

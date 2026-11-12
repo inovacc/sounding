@@ -14,7 +14,7 @@ import { TabGuard } from "./TabGuard";
 import { OrganizeView } from "./OrganizeView";
 import { projectsUnder, suggestionText, type DuplicatesReport } from "./organize";
 import { KnowledgeView } from "./KnowledgeView";
-import { AgentSession, type AgentStep, type PairedAgent, type ScopeGrant, type SessionGrant } from "./AgentSession";
+import { AgentSession, type AgentStep, type PairedAgent, type ScopeGrant, type SessionGrant, type StepHandlers } from "./AgentSession";
 import { AgentMark, activeAgent } from "./agentMarks";
 import { UpdateCenter } from "./UpdateCenter";
 import { refusal } from "./PinSettings";
@@ -155,7 +155,7 @@ export function App() {
     return () => window.removeEventListener("sounding:gate", read);
   }, []);
   // "Nueva conversación" and Lumi's /new command (H-081) start the same empty conversation.
-  const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setLumiConversation((n) => n + 1); };
+  const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setAgentSteps([]); setLumiConversation((n) => n + 1); };
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
   const repoGroups = useMemo(() => {
     const grouped = new Map<string, { parent: string; repos: RepositoryRow[] }>();
@@ -205,6 +205,33 @@ export function App() {
   // The paired agents' scope grants (Lumi spec 14 section 4.3).
   const [scopes, setScopes] = useState<ScopeGrant[]>([]);
   const loadScopes = () => void invoke<ScopeGrant[]>("scope_grants").then(setScopes, () => setScopes([]));
+  // The cards the conversation carries (a held message's grant, a scope request): host surfaces, same gates as ever.
+  const stepHandlers: StepHandlers = {
+    onScope: (request, choice, days, onlyRepository, pin) =>
+      invoke("scope_decide", { request, choice, days, onlyRepository, pin }).then(
+        () => {
+          loadScopes();
+          return null;
+        },
+        (e: unknown) => {
+          window.dispatchEvent(new Event("sounding:gate"));
+          return refusal(e);
+        },
+      ),
+    onGrant: (session, hours, pin) =>
+      invoke("session_grant", { session, hours, pin }).then(
+        () => {
+          loadGrants();
+          return null;
+        },
+        (e: unknown) => {
+          loadGrants();
+          window.dispatchEvent(new Event("sounding:gate"));
+          return refusal(e);
+        },
+      ),
+    onIgnore: (message) => void invoke("session_ignore", { message }),
+  };
   const followRef = useRef(follow);
   followRef.current = follow;
   useEffect(() => {
@@ -968,33 +995,7 @@ export function App() {
                 peers={peers}
                 grants={grants}
                 scopes={scopes}
-                onScope={(request, choice, days, onlyRepository, pin) =>
-                  invoke("scope_decide", { request, choice, days, onlyRepository, pin }).then(
-                    () => {
-                      loadScopes();
-                      return null;
-                    },
-                    (e: unknown) => {
-                      window.dispatchEvent(new Event("sounding:gate"));
-                      return refusal(e);
-                    },
-                  )
-                }
                 onRevokeScope={(id) => void invoke("scope_revoke", { id }).then(loadScopes)}
-                onGrant={(session, hours, pin) =>
-                  invoke("session_grant", { session, hours, pin }).then(
-                    () => {
-                      loadGrants();
-                      return null;
-                    },
-                    (e: unknown) => {
-                      loadGrants();
-                      window.dispatchEvent(new Event("sounding:gate"));
-                      return refusal(e);
-                    },
-                  )
-                }
-                onIgnore={(message) => void invoke("session_ignore", { message })}
                 onRevoke={(session) => void invoke("session_revoke", { session }).then(loadGrants)}
                 follow={follow}
                 onFollow={setFollow}
@@ -1007,7 +1008,7 @@ export function App() {
                 }
               />
             )}
-            <LumiChat key={lumiConversation} onNewConversation={newLumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
+            <LumiChat key={lumiConversation} agentSteps={agentSteps} agentHandlers={stepHandlers} onNewConversation={newLumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
           </aside>
         )}
 
