@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:003 (RFC 3339) 2026-11-12T05:13:45Z -->
+<!-- rev:004 (RFC 3339) 2026-11-12T06:38:58Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`) se construye desde
 2026-11-12 y el resto no está construido. Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -147,7 +147,10 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 | CLI | `sounding organize --dest <carpeta> --apply`: ejecuta el plan y escribe el informe | 3 |
 | Ventana | pestaña **Organizar**: el plan como tabla por proyecto, selector de destino y de canónica, botón **Aplicar** con confirmación que repite lo que se va a escribir y lo que nunca se borra; progreso por repositorio | 4 |
 | MCP | `list_duplicates` (solo lectura) y `organize_plan` (solo lectura) para agentes y Lumi; `organize_apply` **no** se expone a agentes | 4 |
-| Scan | `sounding scan <disco> --depth 0` significa sin límite de profundidad (hoy el tope es 3, `crates/cli/src/lib.rs:34`), saltando `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, y sin entrar en el árbol de un repositorio ya encontrado (`discover`, `crates/git/src/lib.rs:126`, ya lo hace) | 1 |
+| Lumi | herramientas de solo lectura `add_folder(path, depth?)` (descubre e indexa con el código de `sounding scan`), `duplicates_report()` y `repository_states(path?)`; `crates/app/src/organize_tools.rs`. No existe ninguna herramienta del plan ni de la aplicación (cortes 2 y 3) | 1 |
+| Índice | columna `linked_worktree` y tabla `unreadable_repositories` (migración nueva): una carpeta con `.git` que no se pudo abrir se registra con su estado (`empty`, `partial_recoverable`: historia recuperable si hay objetos, `broken_refs`, `broken_gitfile`, `broken_lock`) en vez de descartarse; clasifica `git::diagnose` | 1 |
+| CLI | `sounding states [ruta] [--json]`: repositorios del índice por estado (con origin, sin origin con commits, sin commits, worktree enlazado) y carpetas ilegibles por estado | 1 |
+| Scan | `sounding scan <disco> --depth 0` significa sin límite de profundidad (hoy el tope es 3, `crates/cli/src/lib.rs:34`), saltando `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions`, `Trash` (tabla `SKIPPED_DIRS`, la única; un gitfile hacia un gitdir ausente no se salta: se registra como `broken_gitfile` y no se importa), y sin entrar en el árbol de un repositorio ya encontrado (`discover`, `crates/git/src/lib.rs:126`, ya lo hace) | 1 |
 
 ## 5. Formato JSON de `duplicates` y `organize` (contrato para la UI y los agentes)
 

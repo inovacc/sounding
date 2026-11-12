@@ -6,11 +6,13 @@
 mod group;
 mod report;
 mod slug;
+mod states;
 
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
+pub use states::{Entry, LIST_CAP, States, states};
 
 use index::{Index, IndexError};
 

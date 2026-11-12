@@ -14,7 +14,9 @@ use std::sync::Mutex;
 
 pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
 use domain::origin::without_credentials;
-use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
+use domain::{
+    CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo, Unreadable, UnreadableState,
+};
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
 pub use search::{
     Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
@@ -121,12 +123,123 @@ pub fn canonical_root(path: &Path) -> Result<PathBuf, GitError> {
 
 /// Folders `discover` never enters, wherever they are, compared without regard to case: the Windows recycle
 /// bin and system folder, and the dependency and build folders that hold copies of other people's repositories.
-const SKIPPED_DIRS: [&str; 4] = [
+///
+/// This is the one table of Organizar's discovery skip rules. A repository whose gitfile points to a gitdir that is
+/// gone (the agent worktrees under `.claude/worktrees/agent-*`, a top-level `agent-<hex>`) is not skipped here: it is
+/// found, and [`diagnose`] classifies it as [`UnreadableState::BrokenGitfile`] so it is recorded and never imported.
+/// Folder-specific exclusions (a duplicates folder, VM folders) are the person's choice of what to add.
+const SKIPPED_DIRS: [&str; 6] = [
     "$RECYCLE.BIN",
     "System Volume Information",
     "node_modules",
     "target",
+    // Syncthing's file versions: old copies of files, never a working repository.
+    ".stversions",
+    "Trash",
 ];
+
+/// Classifies a folder whose repository could not be read, from its `.git` itself, so it is recorded with a state
+/// and never dropped. Reads the file system only.
+pub fn diagnose(root: &Path) -> Unreadable {
+    let dotgit = root.join(".git");
+    let out = |state, detail: &str, objects| Unreadable {
+        state,
+        detail: detail.to_owned(),
+        objects,
+    };
+    if dotgit.is_file() {
+        let text = fs::read_to_string(&dotgit).unwrap_or_default();
+        let Some(target) = text
+            .lines()
+            .find_map(|l| l.strip_prefix("gitdir:"))
+            .map(str::trim)
+        else {
+            return out(
+                UnreadableState::Unknown,
+                ".git file without a gitdir line",
+                0,
+            );
+        };
+        let target = Path::new(target);
+        let target = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            root.join(target)
+        };
+        return if target.exists() {
+            out(
+                UnreadableState::Unknown,
+                "the gitdir exists but could not be opened",
+                0,
+            )
+        } else {
+            out(
+                UnreadableState::BrokenGitfile,
+                "the .git file points to a gitdir that is gone",
+                0,
+            )
+        };
+    }
+    if !dotgit.is_dir() {
+        return out(UnreadableState::Unknown, "no .git", 0);
+    }
+    let names: Vec<String> = fs::read_dir(&dotgit)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !names.is_empty() && names.iter().all(|n| n == "index.lock") {
+        return out(UnreadableState::BrokenLock, ".git holds only index.lock", 0);
+    }
+    let objects = count_objects(&dotgit.join("objects"));
+    let has_head = dotgit.join("HEAD").is_file();
+    let has_config = dotgit.join("config").is_file();
+    if objects == 0 {
+        out(UnreadableState::Empty, "no usable HEAD and no objects", 0)
+    } else if !has_head || !has_config {
+        let what = if has_head { "config" } else { "HEAD" };
+        out(
+            UnreadableState::PartialRecoverable,
+            &format!("{what} is missing while objects exist: history may be recoverable"),
+            objects,
+        )
+    } else {
+        out(
+            UnreadableState::BrokenRefs,
+            "objects exist but HEAD does not resolve",
+            objects,
+        )
+    }
+}
+
+/// Objects in an object database, loose or packed, counted up to a cap (a pack counts as one).
+fn count_objects(objects: &Path) -> u64 {
+    const CAP: u64 = 1_000;
+    let mut n = 0;
+    let Ok(dirs) = fs::read_dir(objects) else {
+        return 0;
+    };
+    for dir in dirs.flatten() {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        let Ok(entries) = fs::read_dir(dir.path()) else {
+            continue;
+        };
+        if name == "pack" {
+            n += entries
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "pack"))
+                .count() as u64;
+        } else if name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            n += entries.flatten().count() as u64;
+        }
+        if n >= CAP {
+            return CAP;
+        }
+    }
+    n
+}
 
 /// Finds Git working trees at or under `root`, descending at most `max_depth`
 /// directory levels (`usize::MAX` for no limit). Symlinked directories are not followed, the folders in
@@ -504,6 +617,7 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         dirty_count: diff::dirty_count(&repo).ok(),
         dirty_hash: diff::dirty_hash(&repo).ok().flatten(),
         stashes: read_stashes(&mut repo)?,
+        linked_worktree: repo.is_worktree(),
         commits,
         commits_truncated,
     })
@@ -1009,6 +1123,154 @@ mod tests {
             snap.dirty_hash.is_some(),
             "a changed entry that is a folder is not an unreadable file"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A repository with one commit whose `.git` is then damaged by the caller.
+    fn committed(name: &str) -> PathBuf {
+        let dir = scratch(name);
+        let repo = Repository::init(&dir).expect("init");
+        fs::write(
+            dir.join("a.txt"),
+            "one
+",
+        )
+        .expect("write");
+        commit_all(&repo, "root");
+        dir
+    }
+
+    #[test]
+    fn an_unborn_repository_is_indexable_with_no_head_and_no_commits() {
+        let dir = scratch("unborn");
+        Repository::init(&dir).expect("init");
+        let snap =
+            snapshot(&dir, ScanLimits::default()).expect("an unborn repository is not an error");
+        assert_eq!(snap.head, None);
+        assert!(snap.commits.is_empty());
+        assert!(!snap.linked_worktree);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_linked_worktree_is_told_from_a_normal_clone() {
+        let main = committed("wt-main");
+        let linked = scratch("wt-linked").join("wt");
+        let repo = Repository::open(&main).expect("open");
+        repo.worktree("wt", &linked, None).expect("worktree");
+        assert!(
+            snapshot(&linked, ScanLimits::default())
+                .expect("linked")
+                .linked_worktree
+        );
+        assert!(
+            !snapshot(&main, ScanLimits::default())
+                .expect("main")
+                .linked_worktree
+        );
+        let _ = fs::remove_dir_all(main);
+        let _ = fs::remove_dir_all(linked.parent().expect("parent"));
+    }
+
+    #[test]
+    fn a_gitfile_into_a_missing_gitdir_is_a_broken_gitfile() {
+        let dir = scratch("gitfile");
+        fs::write(
+            dir.join(".git"),
+            "gitdir: C:/gone/.git/worktrees/agent-ab12
+",
+        )
+        .expect("write");
+        assert!(snapshot(&dir, ScanLimits::default()).is_err());
+        let found = discover(
+            &dir.parent()
+                .expect("parent")
+                .join(dir.file_name().expect("name")),
+            0,
+        )
+        .expect("discover");
+        assert_eq!(found.len(), 1, "discovery keeps it so it can be classified");
+        let u = diagnose(&dir);
+        assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dot_git_without_head_but_with_objects_is_partial_and_recoverable() {
+        for missing in ["HEAD", "config"] {
+            let dir = committed("partial");
+            fs::remove_file(dir.join(".git").join(missing)).expect("remove");
+            // libgit2 still opens a copy that only lost its config: that one is indexed, not classified.
+            assert_eq!(
+                snapshot(&dir, ScanLimits::default()).is_err(),
+                missing == "HEAD"
+            );
+            let u = diagnose(&dir);
+            assert_eq!(
+                u.state,
+                UnreadableState::PartialRecoverable,
+                "{missing}: {u:?}"
+            );
+            assert!(u.objects > 0, "{missing}: history is in the objects");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_dot_git_without_head_and_without_objects_is_empty() {
+        let dir = scratch("empty");
+        Repository::init(&dir).expect("init");
+        fs::remove_file(dir.join(".git").join("HEAD")).expect("remove");
+        let u = diagnose(&dir);
+        assert_eq!(u.state, UnreadableState::Empty, "{u:?}");
+        assert_eq!(u.objects, 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_head_that_points_at_a_missing_object_is_broken_refs() {
+        let dir = committed("brokenrefs");
+        let head = Repository::open(&dir)
+            .expect("open")
+            .head()
+            .expect("head")
+            .target()
+            .expect("oid");
+        fs::write(
+            dir.join(".git").join("HEAD"),
+            format!(
+                "{head}
+"
+            ),
+        )
+        .expect("write");
+        let objects = dir.join(".git").join("objects");
+        let hex = head.to_string();
+        fs::remove_file(objects.join(&hex[..2]).join(&hex[2..])).expect("remove commit object");
+        let u = diagnose(&dir);
+        assert_eq!(u.state, UnreadableState::BrokenRefs, "{u:?}");
+        assert!(u.objects > 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_dot_git_holding_only_index_lock_is_broken() {
+        let dir = scratch("lock");
+        fs::create_dir_all(dir.join(".git")).expect("mkdir");
+        fs::write(dir.join(".git").join("index.lock"), "").expect("write");
+        assert_eq!(diagnose(&dir).state, UnreadableState::BrokenLock);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_skip_table_names_the_junk_folders() {
+        let dir = scratch("skips");
+        for rel in [".stversions/x/.git", "Trash/x/.git", "keep/.git"] {
+            fs::create_dir_all(dir.join(rel)).expect("mkdir");
+        }
+        let found = discover(&dir, usize::MAX).expect("discover");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].ends_with("keep"));
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -13,8 +13,8 @@
 //!   to the model, which tells the session in words, and a held card appears for the person
 //!   ([`crate::sessions`]). A tool [`TOOLS`] does not list is gated.
 //!
-//! Scanning or adding a folder to the index writes only Sounding's own index, so it is read-only here; Lumi's turn has
-//! no such tool yet (nothing to classify). Departs from Lumi spec `19` R-19.144 for local sessions
+//! Scanning or adding a folder to the index writes only Sounding's own index, so it is read-only here (`add_folder`,
+//! `duplicates_report`, `repository_states`). Departs from Lumi spec `19` R-19.144 for local sessions
 //! (docs/lumi/conformance/2026-11-12-sounding-agent-session-chat.md). The MCP pairing of external agents (`agents.rs`)
 //! is not touched: its tool calls run as [`Caller::Person`] here.
 
@@ -44,6 +44,11 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("knowledge_map", Effect::ReadOnly),
     // Sends only the query text and reads matches back.
     ("knowledge_search", Effect::ReadOnly),
+    // Organizar slice 1. add_folder discovers and indexes the repositories under a folder with the code `sounding
+    // scan` runs: it reads them without modifying them and writes only Sounding's own index.
+    ("add_folder", Effect::ReadOnly),
+    ("duplicates_report", Effect::ReadOnly),
+    ("repository_states", Effect::ReadOnly),
     // Uploads paths and symbol signatures to api.inovacc.dev: it writes outside Sounding's own index.
     ("knowledge_index", Effect::Gated),
 ];
@@ -241,6 +246,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_organizar_tools_are_read_only_so_a_session_needs_no_pin_for_them() {
+        for tool in ["add_folder", "duplicates_report", "repository_states"] {
+            assert_eq!(effect_of(tool), Effect::ReadOnly, "{tool}");
+            assert_eq!(
+                verdict(tool, &session(), State::Uninitialized, false),
+                Verdict::Run,
+                "{tool}"
+            );
+        }
+        // The destination plan and the apply step are not tools yet; a name for one would be gated.
+        assert_eq!(effect_of("organize_apply"), Effect::Gated);
     }
 
     #[test]

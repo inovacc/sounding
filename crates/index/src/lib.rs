@@ -147,6 +147,19 @@ CREATE INDEX repositories_by_origin_key ON repositories(origin_key);
     r"
 ALTER TABLE repositories ADD COLUMN dirty_hash TEXT;
 ",
+    // Organizar: the state of a repository the reader could not open (a `.git` without HEAD, a gitfile into a
+    // missing gitdir) is recorded instead of dropped, and a linked worktree is told apart. linked_worktree is NULL
+    // until a scan with this version reads it.
+    r"
+ALTER TABLE repositories ADD COLUMN linked_worktree INTEGER;
+CREATE TABLE unreadable_repositories (
+    root    TEXT PRIMARY KEY,
+    state   TEXT NOT NULL,
+    detail  TEXT NOT NULL,
+    objects INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL
+);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -211,6 +224,17 @@ pub struct RepositoryRow {
     pub stash_count: Option<u32>,
     /// The indexed repository whose working tree contains this one (submodule, vendored copy, linked worktree).
     pub nested_in: Option<i64>,
+    /// A linked worktree; `None` when never read.
+    pub linked_worktree: Option<bool>,
+}
+
+/// A folder with a `.git` that was recorded with its state instead of being indexed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UnreadableRow {
+    pub root: String,
+    pub state: domain::UnreadableState,
+    pub detail: String,
+    pub objects: u64,
 }
 
 /// A commit's place in the history graph: what Organizar needs to compare two copies.
@@ -494,13 +518,14 @@ impl Index {
         let tx = self.conn.transaction()?;
         let id: i64 = tx.query_row(
             "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at,
-                 origin, origin_key, root_commit, dirty_count, stash_count, dirty_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 origin, origin_key, root_commit, dirty_count, stash_count, dirty_hash, linked_worktree)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(root) DO UPDATE SET head = excluded.head, head_ref = excluded.head_ref,
                  commits_truncated = excluded.commits_truncated, scanned_at = excluded.scanned_at,
                  origin = excluded.origin, origin_key = excluded.origin_key,
                  root_commit = excluded.root_commit, dirty_count = excluded.dirty_count,
-                 stash_count = excluded.stash_count, dirty_hash = excluded.dirty_hash
+                 stash_count = excluded.stash_count, dirty_hash = excluded.dirty_hash,
+                 linked_worktree = excluded.linked_worktree
              RETURNING id",
             params![
                 root,
@@ -513,9 +538,14 @@ impl Index {
                 snap.root_commit,
                 snap.dirty_count,
                 snap.stash_count(),
-                snap.dirty_hash
+                snap.dirty_hash,
+                snap.linked_worktree
             ],
             |r| r.get(0),
+        )?;
+        tx.execute(
+            "DELETE FROM unreadable_repositories WHERE root = ?1",
+            [&*root],
         )?;
         for table in ["commits", "refs", "files", "stashes"] {
             tx.execute(&format!("DELETE FROM {table} WHERE repo_id = ?1"), [id])?;
@@ -571,7 +601,7 @@ impl Index {
             "SELECT r.id, r.root, r.head, r.head_ref, r.commits_truncated, r.scanned_at,
                     (SELECT COUNT(*) FROM commits c WHERE c.repo_id = r.id),
                     (SELECT COUNT(*) FROM files f WHERE f.repo_id = r.id),
-                    r.origin, r.origin_key, r.root_commit, r.dirty_count, r.stash_count, r.nested_in, r.dirty_hash
+                    r.origin, r.origin_key, r.root_commit, r.dirty_count, r.stash_count, r.nested_in, r.dirty_hash, r.linked_worktree
              FROM repositories r ORDER BY r.root",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -591,6 +621,44 @@ impl Index {
                 stash_count: r.get(12)?,
                 nested_in: r.get(13)?,
                 dirty_hash: r.get(14)?,
+                linked_worktree: r.get::<_, Option<i64>>(15)?.map(|v| v != 0),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records a folder whose `.git` could not be read, with what was found, replacing an earlier record of it.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn record_unreadable(&self, root: &str, u: &domain::Unreadable) -> Result<(), IndexError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.conn.execute(
+            "INSERT INTO unreadable_repositories (root, state, detail, objects, seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(root) DO UPDATE SET state = excluded.state, detail = excluded.detail,
+                 objects = excluded.objects, seen_at = excluded.seen_at",
+            params![root, u.state.as_str(), u.detail, u.objects as i64, now],
+        )?;
+        Ok(())
+    }
+
+    /// Every recorded unreadable folder, ordered by root.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn unreadable(&self) -> Result<Vec<UnreadableRow>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT root, state, detail, objects FROM unreadable_repositories ORDER BY root",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UnreadableRow {
+                root: r.get(0)?,
+                state: domain::UnreadableState::parse(&r.get::<_, String>(1)?),
+                detail: r.get(2)?,
+                objects: r.get::<_, i64>(3)?.max(0) as u64,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1032,6 +1100,7 @@ mod tests {
             dirty_count: None,
             dirty_hash: None,
             stashes: Vec::new(),
+            linked_worktree: false,
         }
     }
 

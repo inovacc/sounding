@@ -45,6 +45,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// How many indexed repositories have an origin, have commits but no origin, are unborn or are linked
+    /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
+    States {
+        /// Only what lives under this folder.
+        path: Option<PathBuf>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Commits of an indexed repository, newest first.
     Log {
         repo: PathBuf,
@@ -93,6 +102,112 @@ fn short(id: &str) -> &str {
 /// The search depth `discover` gets for the `--depth` the person typed: 0 is no limit.
 fn scan_depth(depth: usize) -> usize {
     if depth == 0 { usize::MAX } else { depth }
+}
+
+/// What one repository of a scan came to.
+pub enum RepoEvent<'a> {
+    Indexed(&'a domain::RepoSnapshot),
+    /// A folder with a `.git` that could not be read: recorded in the index with its state, not imported.
+    Unreadable(&'a Path, &'a domain::Unreadable),
+    /// Read or saved wrongly for a reason that is not a state of the `.git`.
+    Failed(&'a Path, String),
+}
+
+/// What a scan did, in counts.
+#[derive(Debug, Default)]
+pub struct ScanOutcome {
+    pub found: usize,
+    pub indexed: usize,
+    /// Folders recorded with an unreadable state (see `organize::states`); not errors.
+    pub unreadable: usize,
+    /// `(root, error)` for each repository that failed for another reason.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Finds the repositories at or under `path` (`depth` 0 is no limit) and records each in `idx`: what `sounding scan`
+/// does, and what Lumi's `add_folder` calls. Writes only the index; every repository is read, never written. A folder
+/// whose `.git` cannot be opened is classified by [`git::diagnose`] and recorded, not counted as an error.
+///
+/// # Errors
+/// Fails when `path` cannot be searched, or the index cannot be written.
+pub fn scan_into(
+    idx: &mut Index,
+    path: &Path,
+    depth: usize,
+    limits: git::ScanLimits,
+    on_repo: &mut dyn FnMut(RepoEvent<'_>),
+) -> Result<ScanOutcome> {
+    let roots = git::discover(path, scan_depth(depth))
+        .with_context(|| format!("searching {}", path.display()))?;
+    let mut out = ScanOutcome {
+        found: roots.len(),
+        ..ScanOutcome::default()
+    };
+    for root in &roots {
+        let read = read_repo(root, limits);
+        store_read(idx, root, &read, &mut out)?;
+        report_read(root, &read, on_repo);
+    }
+    Ok(out)
+}
+
+/// What reading one repository gave, before anything is written.
+pub enum Read {
+    Snapshot(Box<domain::RepoSnapshot>),
+    Unreadable(domain::Unreadable),
+    Failed(String),
+}
+
+/// Reads one repository (read-only; the index is not touched, so a caller can do this without holding it).
+pub fn read_repo(root: &Path, limits: git::ScanLimits) -> Read {
+    match git::snapshot(root, limits) {
+        Ok(snap) => Read::Snapshot(Box::new(snap)),
+        Err(e) => {
+            let u = git::diagnose(root);
+            if u.state == domain::UnreadableState::Unknown {
+                Read::Failed(format!("{e:#}; {}", u.detail))
+            } else {
+                Read::Unreadable(u)
+            }
+        }
+    }
+}
+
+/// Records what [`read_repo`] gave in the index and in `out`.
+///
+/// # Errors
+/// Fails when the index cannot be written.
+pub fn store_read(idx: &mut Index, root: &Path, read: &Read, out: &mut ScanOutcome) -> Result<()> {
+    match read {
+        Read::Snapshot(snap) => {
+            idx.save_snapshot(snap)
+                .with_context(|| format!("saving {}", root.display()))?;
+            out.indexed += 1;
+        }
+        Read::Unreadable(u) => {
+            idx.record_unreadable(&root.to_string_lossy(), u)
+                .with_context(|| format!("recording {}", root.display()))?;
+            out.unreadable += 1;
+        }
+        Read::Failed(error) => out.failed.push((root.display().to_string(), error.clone())),
+    }
+    Ok(())
+}
+
+fn report_read(root: &Path, read: &Read, on_repo: &mut dyn FnMut(RepoEvent<'_>)) {
+    match read {
+        Read::Snapshot(snap) => on_repo(RepoEvent::Indexed(snap)),
+        Read::Unreadable(u) => on_repo(RepoEvent::Unreadable(root, u)),
+        Read::Failed(error) => on_repo(RepoEvent::Failed(root, error.clone())),
+    }
+}
+
+/// The repositories at or under `path`, `depth` 0 being no limit (the search `sounding scan` makes).
+///
+/// # Errors
+/// Fails when `path` cannot be resolved.
+pub fn discover_roots(path: &Path, depth: usize) -> Result<Vec<PathBuf>> {
+    git::discover(path, scan_depth(depth)).with_context(|| format!("searching {}", path.display()))
 }
 
 /// The text of `sounding duplicates`, or its JSON: a printer over [`organize::duplicates`], which decides
@@ -264,38 +379,34 @@ fn execute(cli: Cli) -> Result<()> {
             max_commits,
             depth,
         } => {
-            let roots = git::discover(&path, scan_depth(depth))
-                .with_context(|| format!("searching {}", path.display()))?;
-            if roots.is_empty() {
+            let limits = git::ScanLimits { max_commits };
+            let outcome = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
+                RepoEvent::Indexed(snap) => println!(
+                    "ok    {}  head={}  commits={}{}  files={}  refs={}",
+                    snap.root.display(),
+                    snap.head.as_deref().map_or("(none)", short),
+                    snap.commits.len(),
+                    if snap.commits_truncated { "+" } else { "" },
+                    snap.files.len(),
+                    snap.refs.len(),
+                ),
+                RepoEvent::Unreadable(root, u) => println!(
+                    "skip  {}  {}  {}",
+                    root.display(),
+                    u.state.as_str(),
+                    u.detail
+                ),
+                RepoEvent::Failed(root, error) => println!("fail  {}  {error}", root.display()),
+            })?;
+            if outcome.found == 0 {
                 anyhow::bail!("no git repository at or under {}", path.display());
             }
-            let limits = git::ScanLimits { max_commits };
-            let mut failed = 0;
-            for root in &roots {
-                match git::snapshot(root, limits) {
-                    Ok(snap) => {
-                        idx.save_snapshot(&snap)
-                            .with_context(|| format!("saving {}", root.display()))?;
-                        println!(
-                            "ok    {}  head={}  commits={}{}  files={}  refs={}",
-                            snap.root.display(),
-                            snap.head.as_deref().map_or("(none)", short),
-                            snap.commits.len(),
-                            if snap.commits_truncated { "+" } else { "" },
-                            snap.files.len(),
-                            snap.refs.len(),
-                        );
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        println!("fail  {}  {e:#}", root.display());
-                    }
-                }
-            }
             println!(
-                "{} repositories, {} failed, index {}",
-                roots.len(),
-                failed,
+                "{} repositories, {} indexed, {} unreadable (recorded), {} failed, index {}",
+                outcome.found,
+                outcome.indexed,
+                outcome.unreadable,
+                outcome.failed.len(),
                 db.display()
             );
         }
@@ -315,6 +426,21 @@ fn execute(cli: Cli) -> Result<()> {
             print!("{}", duplicates_output(&idx, json)?);
             if json {
                 println!();
+            }
+        }
+        Cmd::States { path, json } => {
+            let path = path.map(|p| p.to_string_lossy().into_owned());
+            let states = organize::states(&idx, path.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&states)?);
+            } else {
+                println!(
+                    "{} indexados, {} sin poder leer",
+                    states.indexed, states.unreadable
+                );
+                for (category, n) in &states.counts {
+                    println!("{category:<24} {n}");
+                }
             }
         }
         Cmd::Log {
@@ -517,5 +643,58 @@ mod tests {
     fn depth_zero_is_no_limit() {
         assert_eq!(scan_depth(0), usize::MAX);
         assert_eq!(scan_depth(3), 3);
+    }
+
+    fn tree(name: &str) -> PathBuf {
+        scratch(name)
+    }
+
+    /// One folder with a normal repository, an unborn one, a gitfile into a missing gitdir and a copy whose HEAD is
+    /// gone: the scan indexes two, records two with their state and fails none.
+    #[test]
+    fn scanning_a_folder_classifies_what_cannot_be_read_instead_of_failing() {
+        let dir = tree("states");
+        let ok = dir.join("ok");
+        let unborn = dir.join("unborn");
+        let gitfile = dir.join("agent-ab12");
+        let partial = dir.join("partial");
+        for d in [&ok, &unborn, &gitfile, &partial] {
+            fs::create_dir_all(d).expect("mkdir");
+        }
+        let repo = Repository::init(&ok).expect("init");
+        repo.remote("origin", "https://github.com/Inovacc/Ok.git")
+            .expect("remote");
+        commit(&repo, &ok, "a.txt", "1\n", 1_000);
+        Repository::init(&unborn).expect("init");
+        fs::write(
+            gitfile.join(".git"),
+            "gitdir: C:/gone/.git/worktrees/agent-ab12\n",
+        )
+        .expect("write");
+        let repo = Repository::init(&partial).expect("init");
+        commit(&repo, &partial, "a.txt", "1\n", 1_000);
+        fs::remove_file(partial.join(".git").join("HEAD")).expect("remove");
+
+        let mut idx = Index::open_in_memory().expect("index");
+        let outcome =
+            scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
+        assert_eq!(
+            (outcome.found, outcome.indexed, outcome.unreadable),
+            (4, 2, 2),
+            "{outcome:?}"
+        );
+        assert!(outcome.failed.is_empty(), "{outcome:?}");
+
+        let s = organize::states(&idx, Some(&dir.to_string_lossy())).expect("states");
+        for (k, n) in [
+            ("with_origin", 1),
+            ("unborn", 1),
+            ("broken_gitfile", 1),
+            ("partial_recoverable", 1),
+            ("empty", 0),
+        ] {
+            assert_eq!(s.counts[k], n, "{k}: {s:?}");
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -17,6 +17,7 @@ mod github;
 mod kb;
 mod knowledge;
 mod lumi;
+mod organize_tools;
 mod organize_view;
 mod original_views;
 mod pairing;
@@ -300,8 +301,8 @@ async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<Scan
         roots
             .into_iter()
             .map(|root| {
-                let snap = git::snapshot(&root, git::ScanLimits::default());
-                (root, snap)
+                let read = cli::read_repo(&root, git::ScanLimits::default());
+                (root, read)
             })
             .collect::<Vec<_>>()
     })
@@ -317,12 +318,16 @@ async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<Scan
         .index
         .lock()
         .map_err(|_| "index lock poisoned".to_owned())?;
-    for (root, snap) in snaps {
-        let saved = snap
-            .map_err(|e| report(&e))
-            .and_then(|s| idx.save_snapshot(&s).map_err(|e| report(&e)));
+    for (root, read) in snaps {
+        // A folder whose .git cannot be read is recorded with its state (Organizar), not reported as a failure.
+        let mut counted = cli::ScanOutcome::default();
+        let saved = cli::store_read(&mut idx, &root, &read, &mut counted).map_err(|e| format!("{e:#}"));
+        let saved = match (saved, &read) {
+            (Ok(()), cli::Read::Failed(error)) => Err(error.clone()),
+            (other, _) => other,
+        };
         match saved {
-            Ok(_) => out.saved += 1,
+            Ok(()) => out.saved += counted.indexed,
             Err(error) => out.failed.push(ScanFailure {
                 root: root.display().to_string(),
                 error,

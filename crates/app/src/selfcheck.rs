@@ -154,6 +154,9 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "lumi:github_pull_request_comments",
         "Lumi: herramienta propia",
     ),
+    ("lumi:add_folder", "Lumi: herramienta propia"),
+    ("lumi:duplicates_report", "Lumi: herramienta propia"),
+    ("lumi:repository_states", "Lumi: herramienta propia"),
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
     ("lumi:knowledge_index", "Lumi: herramienta propia"),
     ("lumi:knowledge_search", "Lumi: herramienta propia"),
@@ -165,6 +168,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:status", "Línea de órdenes"),
     ("cli:diff", "Línea de órdenes"),
     ("cli:duplicates", "Línea de órdenes"),
+    ("cli:states", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -178,7 +182,8 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:scan_folder"
         | "ventana:rescan_repositories"
         | "ventana:remove_repository"
-        | "cli:scan" => "escribe en el índice",
+        | "cli:scan"
+        | "lumi:add_folder" => "escribe en el índice",
         "ventana:knowledge_generate" => {
             "envía material del repositorio a la plataforma de IA y escribe en el índice"
         }
@@ -1229,6 +1234,24 @@ pub(crate) async fn run(
                     Ok(Ok(out)) if serde_json::from_str::<serde_json::Value>(&out).is_ok_and(|j| j["projects"].is_array()) => pass("el JSON de la spec, con la lista de proyectos"),
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "cli:states" => match blocking(|| own(&["states", "--json"], None)).await {
+                    Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
+                        Ok(j) if j["indexed"].as_u64() == Some(rows.len() as u64) => pass(format!("{} indexados, {} sin poder leer", j["indexed"], j["unreadable"])),
+                        Ok(j) => fail(format!("{} indexados; el índice tiene {}", j["indexed"], rows.len())),
+                        Err(_) => fail("la salida no es JSON".to_owned()),
+                    },
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "lumi:duplicates_report" => match lumi_tool(app, &rows, r.id, "duplicates_report", json!({})).await {
+                    Ok((v, ..)) if v["projects"].is_array() && v["not_built"].is_string() => pass(format!("{} proyectos con copias repetidas", v["projects_total"])),
+                    Ok((v, ..)) => fail(format!("respuesta inesperada: {v}")),
+                    Err(e) => fail(e),
+                },
+                "lumi:repository_states" => match lumi_tool(app, &rows, r.id, "repository_states", json!({})).await {
+                    Ok((v, ..)) if v["indexed"].as_u64() == Some(rows.len() as u64) => pass(format!("{} indexados, {} sin poder leer", v["indexed"], v["unreadable"])),
+                    Ok((v, ..)) => fail(format!("{} indexados; el índice tiene {}", v["indexed"], rows.len())),
+                    Err(e) => fail(e),
                 },
                 "cli:log" => {
                     let root2 = root.clone();

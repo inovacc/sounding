@@ -110,6 +110,66 @@ pub struct RepoSnapshot {
     pub dirty_hash: Option<String>,
     /// The stash, newest first.
     pub stashes: Vec<StashInfo>,
+    /// A linked worktree (`git worktree add`): its `.git` is a file pointing into another repository's gitdir.
+    pub linked_worktree: bool,
+}
+
+/// Why a folder with a `.git` could not be read as a repository. Classified from the `.git` itself, never by
+/// dropping the folder: a copy with a missing `HEAD` may still hold recoverable history in its objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadableState {
+    /// No usable `HEAD` and no objects: a `git init` that never held anything.
+    Empty,
+    /// `HEAD` or `config` is missing while objects exist (copies made from Linux): history may be recoverable.
+    PartialRecoverable,
+    /// `HEAD` and `config` are there and objects exist, but `HEAD` does not resolve.
+    BrokenRefs,
+    /// The `.git` file points to a gitdir that is gone (agent worktrees, submodule gitfiles).
+    BrokenGitfile,
+    /// The `.git` holds only `index.lock`.
+    BrokenLock,
+    /// Anything else libgit2 refused.
+    Unknown,
+}
+
+impl UnreadableState {
+    pub const ALL: [UnreadableState; 6] = [
+        Self::Empty,
+        Self::PartialRecoverable,
+        Self::BrokenRefs,
+        Self::BrokenGitfile,
+        Self::BrokenLock,
+        Self::Unknown,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::PartialRecoverable => "partial_recoverable",
+            Self::BrokenRefs => "broken_refs",
+            Self::BrokenGitfile => "broken_gitfile",
+            Self::BrokenLock => "broken_lock",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .unwrap_or(Self::Unknown)
+    }
+}
+
+/// A folder with a `.git` that was classified instead of indexed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unreadable {
+    pub state: UnreadableState,
+    /// One phrase of what was found.
+    pub detail: String,
+    /// Objects seen in the object database, counted up to a cap; 0 when there are none.
+    pub objects: u64,
 }
 
 impl RepoSnapshot {
