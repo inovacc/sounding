@@ -16,7 +16,7 @@ use index::{Index, RepositoryRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
-use crate::{OrganizeError, group_min, history_of, now_rfc3339, recover, slug};
+use crate::{OrganizeError, group_min, history_of, now_rfc3339, recover, reftable, slug};
 
 /// The account that owns the repositories with no `origin` (operator, 2026-11-12). An option of the plan, not a
 /// constant of the logic: [`PlanOptions::owner`].
@@ -489,7 +489,7 @@ fn is_empty_dir(path: &Path) -> bool {
 
 /// A repository that already sits at a target: its refs, for comparing with what a source holds.
 struct DestRepo {
-    repo: Repository,
+    backend: Backend,
     /// Local branch tips.
     tips: Vec<Oid>,
     /// `refs/heads/<name>` → tip, by the name after `refs/heads/`.
@@ -498,9 +498,43 @@ struct DestRepo {
     refs: HashSet<String>,
 }
 
+/// How the target's refs and objects are read: libgit2, or the `github` crate for a repository libgit2 cannot open
+/// because it stores its refs as reftable (`crate::reftable`).
+enum Backend {
+    Libgit(Repository),
+    Reftable(Box<github::git::repository::Repository>),
+}
+
 impl DestRepo {
+    /// libgit2 first; when it fails and the crate opens the target as a reftable repository, the crate. Every other
+    /// failure is libgit2's own, unchanged.
     fn open(path: &Path) -> Result<Self, String> {
-        let repo = git::open_repository(path).map_err(|e| format!("{e:#}"))?;
+        match git::open_repository(path) {
+            Ok(repo) => Self::from_libgit(repo),
+            Err(e) => match reftable::open(path) {
+                Some(repo) => Self::from_reftable(repo),
+                None => Err(format!("{e:#}")),
+            },
+        }
+    }
+
+    fn from_reftable(repo: github::git::repository::Repository) -> Result<Self, String> {
+        let (list, names) = reftable::refs(&repo)?;
+        let tips = list.iter().map(|(_, o)| *o).collect();
+        Ok(Self {
+            backend: Backend::Reftable(Box::new(repo)),
+            tips,
+            heads: list.into_iter().collect(),
+            refs: names.into_iter().collect(),
+        })
+    }
+
+    /// The refs are reftable: libgit2 cannot write them, and uncommitted work is not brought in.
+    fn is_reftable(&self) -> bool {
+        matches!(self.backend, Backend::Reftable(_))
+    }
+
+    fn from_libgit(repo: Repository) -> Result<Self, String> {
         let mut tips = Vec::new();
         let mut heads = HashMap::new();
         let mut refs = HashSet::new();
@@ -522,7 +556,7 @@ impl DestRepo {
             }
         }
         Ok(Self {
-            repo,
+            backend: Backend::Libgit(repo),
             tips,
             heads,
             refs,
@@ -530,16 +564,21 @@ impl DestRepo {
     }
 
     fn has_commit(&self, oid: Oid) -> bool {
-        self.repo.find_commit(oid).is_ok()
+        match &self.backend {
+            Backend::Libgit(repo) => repo.find_commit(oid).is_ok(),
+            Backend::Reftable(repo) => reftable::has_commit(repo, oid),
+        }
     }
 
     /// The commit is in the history of a local branch.
     fn represented(&self, oid: Oid) -> bool {
         self.has_commit(oid)
-            && self
-                .tips
-                .iter()
-                .any(|&tip| tip == oid || self.repo.graph_descendant_of(tip, oid).unwrap_or(false))
+            && self.tips.iter().any(|&tip| match &self.backend {
+                Backend::Libgit(repo) => {
+                    tip == oid || repo.graph_descendant_of(tip, oid).unwrap_or(false)
+                }
+                Backend::Reftable(repo) => reftable::reaches(repo, tip, oid),
+            })
     }
 }
 
@@ -616,7 +655,12 @@ fn copy_adds(
             }
         }
     }
-    if row.dirty_count.is_some_and(|n| n > 0) {
+    if row.dirty_count.is_some_and(|n| n > 0) && dest.is_some_and(DestRepo::is_reftable) {
+        notes.push(format!(
+            "{}: trabajo sin confirmar: no se trae a un destino reftable",
+            copy.root
+        ));
+    } else if row.dirty_count.is_some_and(|n| n > 0) {
         let name = format!("copia/{}/wip", copy.slug);
         if !ref_exists(&name) {
             adds.push(BranchAdd {
@@ -727,9 +771,8 @@ fn project_item(
             &root_commit,
             c.key.starts_with("github:") || !c.key.contains(':'),
         ) {
-            (Some(commit), _) => parse_oid(commit).is_some_and(|o| {
-                git::open_repository(existing).is_ok_and(|r| r.find_commit(o).is_ok())
-            }),
+            (Some(commit), _) => parse_oid(commit)
+                .is_some_and(|o| DestRepo::open(existing).is_ok_and(|d| d.has_commit(o))),
             _ => true,
         }
     });
@@ -819,7 +862,8 @@ fn recoverable_item(
     let rec = match recover::analyse(Path::new(root)) {
         Ok(r) => r,
         Err(e) => {
-            item.reason = format!("recuperable ({objects} objetos: {detail}), pero no se pueden leer: {e}");
+            item.reason =
+                format!("recuperable ({objects} objetos: {detail}), pero no se pueden leer: {e}");
             return item;
         }
     };
@@ -836,7 +880,10 @@ fn recoverable_item(
     item.org = Some(org.clone());
     item.repo = Some(repo.clone());
     if !safe_component(&org) || !safe_component(&repo) {
-        return conflict(item, format!("el nombre {org}/{repo} no es una carpeta segura"));
+        return conflict(
+            item,
+            format!("el nombre {org}/{repo} no es una carpeta segura"),
+        );
     }
     let key = item.key.clone();
     let target = namer.pick(&dest.join(&org).join(&repo), |existing| {

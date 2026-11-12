@@ -420,7 +420,10 @@ fn strip_to_objects(repo: &Repository, dir: &Path, storage: Storage) {
         }
         pb.insert_walk(&mut walk).expect("insert");
         pb.write(&pack_dir, 0).expect("write pack");
-        for e in fs::read_dir(git.join("objects")).expect("objects").flatten() {
+        for e in fs::read_dir(git.join("objects"))
+            .expect("objects")
+            .flatten()
+        {
             let n = e.file_name().to_string_lossy().into_owned();
             if n.len() == 2 {
                 make_writable_rm_dir(&e.path());
@@ -700,4 +703,116 @@ fn a_different_repository_at_the_target_is_never_overwritten() {
         "mine\n"
     );
     assert!(Repository::open(&target).is_ok());
+}
+
+// ---- a destination whose refs are reftable (libgit2 cannot open it; the `github` crate does) ----
+
+fn git_out(dir: &Path, args: &[&str]) -> (String, bool) {
+    let o = std::process::Command::new("git")
+        .arg("-c")
+        .arg("safe.directory=*")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git");
+    (
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr),
+        o.status.success(),
+    )
+}
+
+/// A destination one commit behind the canonical copy, converted to reftable by git itself. `None` when this git
+/// cannot make a reftable repository.
+fn reftable_target(dest: &Path) -> Option<PathBuf> {
+    let target = dest.join("Acme").join("Widget");
+    fs::create_dir_all(&target).expect("mkdir");
+    let old = Repository::init(&target).expect("init");
+    commit(&old, &target, "base.txt", "1\n", 1_000);
+    commit(&old, &target, "keep.txt", "precious\n", 1_500);
+    drop(old);
+    let (_, ok) = git_out(&target, &["refs", "migrate", "--ref-format=reftable"]);
+    ok.then_some(target)
+}
+
+fn tables(target: &Path) -> usize {
+    fs::read_to_string(target.join(".git").join("reftable").join("tables.list"))
+        .expect("tables.list")
+        .lines()
+        .count()
+}
+
+#[test]
+fn a_reftable_destination_gets_the_missing_branch_and_git_agrees() {
+    let src = scratch("rt-src");
+    let dest = scratch("rt-dest");
+    let (_, b) = two_copies(&src);
+    let Some(target) = reftable_target(&dest) else {
+        eprintln!("skipped: this git cannot make a reftable repository");
+        return;
+    };
+    assert!(
+        Repository::open(&target).is_err(),
+        "premise: libgit2 cannot open a reftable repository"
+    );
+    let feature_tip = Repository::open(&b)
+        .expect("open")
+        .head()
+        .expect("head")
+        .target()
+        .expect("tip")
+        .to_string();
+    let (head_before, _) = git_out(&target, &["rev-parse", "HEAD"]);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::AddBranches, "{item:#?}");
+    let added = item
+        .branches
+        .iter()
+        .find(|a| a.name.ends_with("/feature"))
+        .expect("the copy's branch is to be added");
+    let before_tables = tables(&target);
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    assert!(out.projects[0].refs_written >= 1, "{out:#?}");
+    assert_eq!(out.projects[0].refs_written, out.projects[0].refs_verified);
+    assert!(tables(&target) > before_tables, "a table was added");
+
+    // the real git reads what the crate wrote
+    let name = format!("refs/heads/{}", added.name);
+    let (tip, ok) = git_out(&target, &["rev-parse", "--verify", &name]);
+    assert!(ok, "{tip}");
+    assert_eq!(tip.trim(), feature_tip);
+    let (list, _) = git_out(
+        &target,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+    );
+    assert!(list.lines().any(|l| l == name), "{list}");
+    let (fsck, ok) = git_out(&target, &["fsck", "--strict"]);
+    assert!(ok, "git fsck: {fsck}");
+    let (verify, ok) = git_out(&target, &["refs", "verify", "--strict"]);
+    assert!(ok, "git refs verify: {verify}");
+    let (head_after, _) = git_out(&target, &["rev-parse", "HEAD"]);
+    assert_eq!(head_before, head_after, "HEAD untouched");
+    assert_eq!(
+        fs::read_to_string(target.join("keep.txt")).expect("read"),
+        "precious\n"
+    );
+
+    // a second plan has nothing to add and a second apply writes nothing
+    let again = plan(&idx, &dest).expect("plan");
+    assert_eq!(
+        again.items[0].action,
+        Action::Present,
+        "{:#?}",
+        again.items[0]
+    );
+    let tables_after = tables(&target);
+    let out2 = apply(&idx, &again, None, &mut no_events).expect("apply");
+    assert_eq!(out2.projects[0].status, ProjectStatus::Skipped, "{out2:#?}");
+    assert_eq!(out2.projects[0].refs_written, 0);
+    assert_eq!(tables(&target), tables_after, "no table was added");
 }

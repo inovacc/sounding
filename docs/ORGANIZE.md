@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:006 (RFC 3339) 2026-11-12T22:19:36Z -->
+<!-- rev:007 (RFC 3339) 2026-11-12T23:10:00Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -152,6 +152,8 @@ ramas que añadir, `ya está`; con ramas, `añadir ramas`; si no se puede leer, 
 existente del mismo nombre solo es el mismo proyecto si contiene su commit raíz; si no, el destino lleva `-2`, `-3`. Un
 repositorio sin commit raíz conocido (historia truncada) no se agrupa y es su propio proyecto (`ruta:<raíz>`).
 
+Destino reftable (2026-11-12): un destino cuyas refs están en `extensions.refstorage = reftable` no lo abre libgit2. `plan` lo detecta de forma explícita (libgit2 falla y el crate `github` lo abre como reftable; cualquier otro fallo sigue siendo `conflicto` con el mensaje de libgit2) y lo lee con el crate: las ramas y los nombres de ref con su `RefStore`, `has_commit` con su `odb` y `represented` con su `commit_reach` (`in_merge_bases`). La lógica del plan es la misma que con libgit2 (`DestRepo` con dos lectores). `apply` (`añadir ramas`) copia al almacén de objetos del destino, con el crate, los objetos alcanzables desde la punta de cada rama que el destino no tiene (se detiene en lo que ya tiene), crea cada `refs/heads/copia/...` con `Repository::create_ref` (solo crear: si ya existe en el mismo commit cuenta como "ya estaba", en otro commit no se toca) y la lee de vuelta. Límites: el crate no escribe reflog (no hay registro de la rama añadida en `git reflog`; el repositorio sigue siendo legible y `git fsck` limpio), no mueve ni borra refs, y el trabajo sin confirmar (`wip`) y las etiquetas no se traen a un destino reftable (el plan lo anota). Un `apply` suma una tabla al repositorio (`tables.list`); git la compacta en su siguiente escritura.
+
 El apply escribe cada proyecto en pasos (`init`, `mirror`, `head`, `origin`, `refs:<fuente>`, `wip:<fuente>`, o `snapshot` y
 `checkout`); cada paso se anota en la tabla `organize_journal` del índice antes (`started`) y después (`done` o `failed`),
 verifica las refs que escribió contra las de la fuente, y una nueva corrida salta los pasos hechos cuyo resultado sigue en
@@ -239,4 +241,4 @@ el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro dest
 
 ## 8. Dependencia de git (recuperación)
 
-La lectura de una carpeta con solo `objects/` (listar objetos, puntas, primer objeto que falta, copiar objetos) está en el crate `github` (`src/git/partial.rs`, rama `feat/partial-objects`, fila P1 de su `PORT-TRACK.md`), no en Sounding: `crates/organize` lo usa con una dependencia de ruta (`Cargo.toml` raíz, `github`) a `B:\platform\inovacc-shared\github-partial-objects`. Las refs y el checkout del destino usan el código de apply ya existente.
+La lectura de una carpeta con solo `objects/` (listar objetos, puntas, primer objeto que falta, copiar objetos) está en el crate `github` (`src/git/partial.rs`, rama `feat/partial-objects`, fila P1 de su `PORT-TRACK.md`), no en Sounding: `crates/organize` lo usa con una dependencia de ruta (`Cargo.toml` raíz, `github`) a `B:\platform\inovacc-shared\github-integ` (rama `integ/sounding` del crate: `feat/partial-objects` más la lectura y la creación de refs reftable, filas 10 y 11 de su `PORT-TRACK.md`). Las refs y el checkout del destino usan el código de apply ya existente.

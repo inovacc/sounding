@@ -23,7 +23,7 @@ use index::Index;
 use serde::Serialize;
 
 use crate::plan::{Action, AddKind, BranchAdd, Class, Item, is_inside};
-use crate::{OrganizeError, Plan, now_rfc3339, recover};
+use crate::{OrganizeError, Plan, now_rfc3339, recover, reftable};
 
 pub use std::ops::ControlFlow;
 
@@ -478,11 +478,12 @@ fn has_head(target: &Path) -> bool {
 }
 
 fn refs_exist(target: &Path, short_names: &[String]) -> bool {
-    git::open_repository(target).is_ok_and(|r| {
-        short_names
+    match git::open_repository(target) {
+        Ok(r) => short_names
             .iter()
-            .all(|n| r.find_reference(&format!("refs/heads/{n}")).is_ok())
-    })
+            .all(|n| r.find_reference(&format!("refs/heads/{n}")).is_ok()),
+        Err(_) => reftable::open(target).is_some_and(|r| reftable::refs_exist(&r, short_names)),
+    }
 }
 
 /// Local branches and tags of `src` as `(ref name, direct target, commit it peels to)`.
@@ -702,7 +703,16 @@ fn copy_files(source: &Path, target: &Path) -> Result<Stats, Stop> {
 /// Branches and stashes of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
-    let dst = git::open_repository(target)?;
+    let dst = match git::open_repository(target) {
+        Ok(dst) => dst,
+        Err(e) => {
+            // a target libgit2 cannot open because its refs are reftable: the `github` crate writes it
+            return match reftable::open(target) {
+                Some(repo) => import_refs_reftable(source, adds, &src, &repo),
+                None => Err(e.into()),
+            };
+        }
+    };
     let mut wanted = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
@@ -733,6 +743,47 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
     verify_refs(&dst, &ok, &mut stats)?;
     stats.detail = format!("{} refs de {source}", wanted.len());
     Ok(stats)
+}
+
+/// [`import_refs`] for a reftable target: the objects each branch needs are copied into its object store, each ref is
+/// created create-only (an existing one at the same commit counts as present) and read back. No reflog is written.
+fn import_refs_reftable(
+    source: &str,
+    adds: &[&BranchAdd],
+    src: &Repository,
+    dst: &github::git::repository::Repository,
+) -> Result<Stats, Stop> {
+    let mut wanted = Vec::new();
+    for add in adds {
+        let oid = match (&add.kind, &add.source_ref, &add.oid) {
+            (AddKind::Branch, Some(r), _) => src.find_reference(r)?.peel(ObjectType::Commit)?.id(),
+            (AddKind::Stash, _, Some(oid)) => {
+                let oid = Oid::from_str(oid)?;
+                src.find_commit(oid)?;
+                oid
+            }
+            _ => {
+                return Err(Stop::Failed(format!(
+                    "{}: el plan no dice de dónde sale",
+                    add.name
+                )));
+            }
+        };
+        wanted.push((format!("refs/heads/{}", add.name), oid));
+    }
+    let done = reftable::import(src, dst, &wanted)?;
+    Ok(Stats {
+        written: done.written,
+        present: done.present,
+        verified: done.verified,
+        conflicts: done.conflicts,
+        detail: format!(
+            "{} refs de {source} (destino reftable; {} objetos copiados, {} ya estaban; sin reflog)",
+            wanted.len(),
+            done.copied,
+            done.already
+        ),
+    })
 }
 
 fn sounding_signature() -> Result<Signature<'static>, Stop> {
