@@ -1211,3 +1211,54 @@ fn a_source_whose_head_names_a_missing_commit_checks_out_a_brought_branch() {
     );
     assert!(repo.workdir().expect("wd").join("side.txt").exists());
 }
+
+#[test]
+fn a_copy_branch_with_a_missing_object_is_named_and_its_uncommitted_work_is_kept_without_a_parent()
+{
+    let src = scratch("copyhole-src");
+    let dest = scratch("copyhole-dest");
+    let (_a, b) = two_copies(&src);
+    fs::write(b.join("dirty.txt"), "uncommitted\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // after the scan, the blob of the copy's own commit disappears: its branch can be read, its history cannot
+    let rb = Repository::open(&b).expect("open");
+    let own = rb
+        .head()
+        .expect("h")
+        .peel_to_tree()
+        .expect("t")
+        .get_name("own.txt")
+        .expect("own")
+        .id();
+    drop(rb);
+    remove_object(&b, own);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("/feature")),
+        "the incomplete branch is named: {:#?}",
+        out.projects[0].conflicts
+    );
+    let repo = Repository::open(&target).expect("open target");
+    let got = branches(&repo);
+    assert!(!got.iter().any(|n| n.ends_with("/feature")), "{got:?}");
+    let wip = got
+        .iter()
+        .find(|n| n.ends_with("/wip"))
+        .expect("wip branch");
+    let c = repo
+        .find_reference(&format!("refs/heads/{wip}"))
+        .expect("wip ref")
+        .peel_to_commit()
+        .expect("commit");
+    assert_eq!(c.parent_count(), 0, "kept without the incomplete history");
+    assert!(c.tree().expect("tree").get_name("dirty.txt").is_some());
+}

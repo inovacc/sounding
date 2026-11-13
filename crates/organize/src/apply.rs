@@ -1054,7 +1054,41 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
         .map(|(_, o)| *o)
         .chain(advances.iter().map(|(_, o)| *o))
         .collect();
-    pack(&src, &dst, &commits, &[])?;
+    match pack(&src, &dst, &commits, &[]) {
+        Ok(()) => {}
+        Err(Stop::Failed(e)) if is_missing_object(&e) => {
+            // BUG-8: one branch whose history is incomplete in the copy is named and left out; the rest still go,
+            // each packed on its own as `mirror` does (BUG-4).
+            let mut broken = std::collections::HashSet::new();
+            for oid in &commits {
+                match pack(&src, &dst, &[*oid], &[]) {
+                    Ok(()) => {}
+                    Err(Stop::Failed(e)) if is_missing_object(&e) => {
+                        broken.insert(*oid);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            for (name, oid) in &wanted {
+                if broken.contains(oid) {
+                    unreadable.push(format!(
+                        "{name}: la copia no tiene toda su historia; no se trae"
+                    ));
+                }
+            }
+            for (add, oid) in &advances {
+                if broken.contains(oid) {
+                    unreadable.push(format!(
+                        "refs/heads/{}: la copia no tiene toda su historia; no avanza",
+                        add.name
+                    ));
+                }
+            }
+            wanted.retain(|(_, o)| !broken.contains(o));
+            advances.retain(|(_, o)| !broken.contains(o));
+        }
+        Err(e) => return Err(e),
+    }
     let mut stats = Stats {
         conflicts: unreadable,
         ..Stats::default()
@@ -1238,7 +1272,15 @@ fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Sto
         // whole working tree, without a parent, so that nothing of it depends on the copy's history.
         return import_wip_without_head(source, add, &dst, workdir);
     };
-    pack(&src, &dst, &[head.id()], &[])?;
+    match pack(&src, &dst, &[head.id()], &[]) {
+        Ok(()) => {}
+        // BUG-8: the copy's HEAD exists but its history is incomplete: the work is kept as one commit of the whole
+        // working tree without a parent, as when the HEAD cannot be read at all.
+        Err(Stop::Failed(e)) if is_missing_object(&e) => {
+            return import_wip_without_head(source, add, &dst, workdir);
+        }
+        Err(e) => return Err(e),
+    }
     let mut tree_index = git2::Index::new()?;
     tree_index.read_tree(&head.tree()?)?;
     let mut opts = StatusOptions::new();
