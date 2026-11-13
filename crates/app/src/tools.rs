@@ -311,10 +311,12 @@ pub(crate) async fn run_as(
             if question.is_empty() {
                 return Err("Falta la pregunta (argumento question).".to_owned());
             }
-            let repo_id = if args["repository"].is_null() {
-                None
-            } else {
-                Some(resolve(app, args)?.id)
+            let repo_id = match &args["repository"] {
+                Value::Null => None,
+                // BUG-6: an id comes from the window's focus; when that repository has left the disk (moved, removed),
+                // the question is still answered, without a repository, instead of failing every turn.
+                Value::Number(_) => resolve(app, args).ok().map(|r| r.id),
+                _ => Some(resolve(app, args)?.id),
             };
             let (requested, fresh) = session_args(args)?;
             // R-14.71: an agent's commands continue one session, keyed by the identity the host proved; the turn
