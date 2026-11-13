@@ -1091,3 +1091,51 @@ fn a_source_with_a_missing_object_brings_its_complete_branches_and_names_the_bro
         "a brought branch is checked out"
     );
 }
+
+#[test]
+fn a_copy_branch_that_points_at_nothing_is_named_and_its_uncommitted_work_is_kept_without_a_parent()
+{
+    let src = scratch("unpeel-src");
+    let dest = scratch("unpeel-dest");
+    let (_a, b) = two_copies(&src);
+    fs::write(b.join("dirty.txt"), "uncommitted\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // after the scan, the copy's checked-out branch points at a commit that does not exist
+    fs::write(
+        b.join(".git").join("refs").join("heads").join("feature"),
+        "1111111111111111111111111111111111111111\n",
+    )
+    .expect("break ref");
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("refs/heads/feature")),
+        "the unreadable branch is named: {:#?}",
+        out.projects[0].conflicts
+    );
+    let repo = Repository::open(&target).expect("open target");
+    let got = branches(&repo);
+    assert!(!got.iter().any(|n| n.ends_with("/feature")), "{got:?}");
+    let wip = got
+        .iter()
+        .find(|n| n.ends_with("/wip"))
+        .expect("wip branch");
+    let c = repo
+        .find_reference(&format!("refs/heads/{wip}"))
+        .expect("wip ref")
+        .peel_to_commit()
+        .expect("commit");
+    assert_eq!(c.parent_count(), 0, "kept without the unreadable history");
+    let tree = c.tree().expect("tree");
+    for f in ["dirty.txt", "own.txt", "base.txt"] {
+        assert!(tree.get_name(f).is_some(), "{f} is in the kept work");
+    }
+}

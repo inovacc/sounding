@@ -942,10 +942,23 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
     };
     let mut wanted = Vec::new();
     let mut advances = Vec::new();
+    let mut unreadable = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
             (AddKind::Branch | AddKind::Advance, Some(r), _) => {
-                src.find_reference(r)?.peel(ObjectType::Commit)?.id()
+                // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
+                match src
+                    .find_reference(r)
+                    .and_then(|x| x.peel(ObjectType::Commit))
+                {
+                    Ok(c) => c.id(),
+                    Err(e) => {
+                        unreadable.push(format!(
+                            "{r}: no se puede leer en la fuente ({e}); no se trae"
+                        ));
+                        continue;
+                    }
+                }
             }
             (AddKind::Stash, _, Some(oid)) => {
                 let oid = Oid::from_str(oid)?;
@@ -971,7 +984,10 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
         .chain(advances.iter().map(|(_, o)| *o))
         .collect();
     pack(&src, &dst, &commits, &[])?;
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        conflicts: unreadable,
+        ..Stats::default()
+    };
     let mut ok = Vec::new();
     for (add, oid) in &advances {
         if let Some(name) = advance(&dst, add, *oid, &mut stats)? {
@@ -1080,10 +1096,23 @@ fn import_refs_reftable(
     dst: &github::git::repository::Repository,
 ) -> Result<Stats, Stop> {
     let mut wanted = Vec::new();
+    let mut unreadable = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
             (AddKind::Branch | AddKind::Advance, Some(r), _) => {
-                src.find_reference(r)?.peel(ObjectType::Commit)?.id()
+                // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
+                match src
+                    .find_reference(r)
+                    .and_then(|x| x.peel(ObjectType::Commit))
+                {
+                    Ok(c) => c.id(),
+                    Err(e) => {
+                        unreadable.push(format!(
+                            "{r}: no se puede leer en la fuente ({e}); no se trae"
+                        ));
+                        continue;
+                    }
+                }
             }
             (AddKind::Stash, _, Some(oid)) => {
                 let oid = Oid::from_str(oid)?;
@@ -1105,11 +1134,12 @@ fn import_refs_reftable(
         wanted.push((format!("refs/heads/{name}"), oid));
     }
     let done = reftable::import(src, dst, &wanted)?;
+    unreadable.extend(done.conflicts);
     Ok(Stats {
         written: done.written,
         present: done.present,
         verified: done.verified,
-        conflicts: done.conflicts,
+        conflicts: unreadable,
         detail: format!(
             "{} refs de {source} (destino reftable; {} objetos copiados, {} ya estaban; sin reflog)",
             wanted.len(),
@@ -1131,9 +1161,13 @@ fn sounding_signature() -> Result<Signature<'static>, Stop> {
 fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = git::open_repository(target)?;
-    let head = src.head()?.peel_to_commit()?;
-    pack(&src, &dst, &[head.id()], &[])?;
     let workdir = src.workdir().ok_or("la fuente no tiene árbol de trabajo")?;
+    let Ok(head) = src.head().and_then(|h| h.peel_to_commit()) else {
+        // The copy's HEAD cannot be read (BUG-3: its branch points at nothing): the work is kept as one commit of the
+        // whole working tree, without a parent, so that nothing of it depends on the copy's history.
+        return import_wip_without_head(source, add, &dst, workdir);
+    };
+    pack(&src, &dst, &[head.id()], &[])?;
     let mut tree_index = git2::Index::new()?;
     tree_index.read_tree(&head.tree()?)?;
     let mut opts = StatusOptions::new();
@@ -1201,6 +1235,37 @@ fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Sto
     };
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = format!("{files} archivos sobre {}", head.id());
+    Ok(stats)
+}
+
+/// [`import_wip`] for a copy whose HEAD cannot be read: the whole working tree as a commit without a parent.
+fn import_wip_without_head(
+    source: &str,
+    add: &BranchAdd,
+    dst: &Repository,
+    workdir: &Path,
+) -> Result<Stats, Stop> {
+    let mut files = 0usize;
+    let tree_id = tree_of(dst, workdir, &mut files)?.ok_or("la carpeta no tiene archivos")?;
+    let sig = sounding_signature()?;
+    let commit = dst.commit(
+        None,
+        &sig,
+        &sig,
+        &format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+        &dst.find_tree(tree_id)?,
+        &[],
+    )?;
+    let mut stats = Stats::default();
+    let name = format!("refs/heads/{}", add.name);
+    let wanted = if set_ref(dst, &name, commit, &mut stats)? {
+        vec![(name, commit)]
+    } else {
+        Vec::new()
+    };
+    verify_refs(dst, &wanted, &mut stats)?;
+    stats.detail =
+        format!("{files} archivos; el HEAD de la fuente no se puede leer, commit sin padre");
     Ok(stats)
 }
 
