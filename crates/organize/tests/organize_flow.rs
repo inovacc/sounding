@@ -1139,3 +1139,48 @@ fn a_copy_branch_that_points_at_nothing_is_named_and_its_uncommitted_work_is_kep
         assert!(tree.get_name(f).is_some(), "{f} is in the kept work");
     }
 }
+
+#[test]
+fn a_file_name_windows_refuses_stays_in_the_repository_and_the_rest_is_checked_out() {
+    let src = scratch("badname-src");
+    let dest = scratch("badname-dest");
+    let dir = src.join("badname");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    r.remote("origin", "https://github.com/Acme/Badname.git")
+        .expect("remote");
+    commit(&r, &dir, "good.txt", "fine\n", 1_000);
+    // a second commit whose tree also holds `bad.yml ` (trailing space): written as objects only, since Windows
+    // cannot hold that name on disk
+    let parent = r.head().expect("h").peel_to_commit().expect("c");
+    let mut tb = r.treebuilder(Some(&parent.tree().expect("t"))).expect("tb");
+    let blob = r.blob(b"refused\n").expect("blob");
+    tb.insert("bad.yml ", blob, 0o100_644).expect("insert");
+    let tree = r.find_tree(tb.write().expect("write")).expect("tree");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(2_000, 0)).expect("sig");
+    r.commit(Some("HEAD"), &sig, &sig, "bad name", &tree, &[&parent])
+        .expect("commit");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("bad.yml ")),
+        "the refused name is named: {:#?}",
+        out.projects[0].conflicts
+    );
+    assert!(target.join("good.txt").exists(), "the rest is checked out");
+    let repo = Repository::open(&target).expect("open");
+    let head_tree = repo.head().expect("h").peel_to_tree().expect("t");
+    assert!(
+        head_tree.get_name("bad.yml ").is_some(),
+        "the repository keeps the file"
+    );
+}

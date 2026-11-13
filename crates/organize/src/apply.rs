@@ -869,11 +869,74 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
 
 fn checkout(target: &Path) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
-    dst.checkout_head(Some(CheckoutBuilder::new().force()))?;
+    let Err(e) = dst.checkout_head(Some(CheckoutBuilder::new().force())) else {
+        return Ok(Stats {
+            detail: "árbol de trabajo de HEAD".to_owned(),
+            ..Stats::default()
+        });
+    };
+    if !e.message().contains("invalid path") {
+        return Err(e.into());
+    }
+    // BUG-2: a file whose name Windows refuses (a trailing space or dot, a reserved name, a forbidden character) stops
+    // libgit2's checkout. The repository keeps it; the working tree gets every other file and the project names it.
+    let tree = dst.head()?.peel_to_tree()?;
+    let mut valid = Vec::new();
+    let mut refused = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+        if entry.kind() == Some(ObjectType::Tree) {
+            return git2::TreeWalkResult::Ok;
+        }
+        let path = format!("{dir}{}", entry.name().unwrap_or(""));
+        if path.split('/').any(windows_refuses) {
+            refused.push(path);
+        } else {
+            valid.push(path);
+        }
+        git2::TreeWalkResult::Ok
+    })?;
+    let mut co = CheckoutBuilder::new();
+    co.force();
+    for p in &valid {
+        co.path(p);
+    }
+    dst.checkout_head(Some(&mut co))?;
     Ok(Stats {
-        detail: "árbol de trabajo de HEAD".to_owned(),
+        conflicts: refused
+            .iter()
+            .map(|p| format!("{p}: Windows no acepta este nombre; queda en el repositorio, no en el árbol de trabajo"))
+            .collect(),
+        detail: format!(
+            "árbol de trabajo de HEAD sin {} archivo(s) cuyo nombre Windows no acepta",
+            refused.len()
+        ),
         ..Stats::default()
     })
+}
+
+/// Whether Windows refuses `name` as one path component: a trailing space or dot, a reserved device name (with or
+/// without an extension), or a character it does not allow.
+fn windows_refuses(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if name.ends_with(' ') || name.ends_with('.') {
+        return true;
+    }
+    if name.chars().any(|c| c < ' ' || "<>:\"|?*\\".contains(c)) {
+        return true;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
 }
 
 /// Copies the files under `from` that `tree_of` put in the commit (no `.git`, none of the skipped folders, no
