@@ -51,9 +51,10 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("repository_states", Effect::ReadOnly),
     // Organizar slice 2: the plan reads the index and the destination and writes nothing.
     ("organize_plan", Effect::ReadOnly),
-    // Organizar slice 3: creates repositories and refs under the destination, outside Sounding's own index. It never
-    // writes a source. The destructive-class act the person approves: gate ACTIVE plus a grant.
-    ("organize_apply", Effect::Gated),
+    // Organizar slice 3: creates repositories and refs under the destination; it never overwrites an existing target
+    // and never writes a source. Operator, 2026-11-12: "remapear una organización con repositorios no es una tarea
+    // destructiva… el PIN no era necesario", so it runs like the read-only tools: no PIN, no grant.
+    ("organize_apply", Effect::ReadOnly),
     // Uploads paths and symbol signatures to api.inovacc.dev: it writes outside Sounding's own index.
     ("knowledge_index", Effect::Gated),
 ];
@@ -271,35 +272,20 @@ mod tests {
     }
 
     #[test]
-    fn organize_apply_writes_outside_the_index_so_it_needs_the_gate_and_a_grant() {
-        assert_eq!(effect_of("organize_apply"), Effect::Gated);
-        let ran = Cell::new(false);
+    fn organize_apply_is_not_destructive_so_it_runs_without_pin_or_grant() {
+        assert_eq!(effect_of("organize_apply"), Effect::ReadOnly);
         for state in [State::Uninitialized, State::PinEnrollment, State::Active] {
-            let out = guarded_with("organize_apply", &session(), state, false, || {
+            let ran = Cell::new(false);
+            guarded_with("organize_apply", &session(), state, false, || {
                 ran.set(true);
                 json!({})
             });
-            assert!(!ran.get(), "{state:?}");
-            assert!(
-                out["error"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("necesita el permiso")),
-                "{out}"
+            assert!(ran.get(), "{state:?}");
+            assert_eq!(
+                verdict("organize_apply", &session(), state, false),
+                Verdict::Run
             );
         }
-        assert_eq!(
-            verdict("organize_apply", &session(), State::Uninitialized, true),
-            Verdict::NeedsGate
-        );
-        assert_eq!(
-            verdict("organize_apply", &session(), State::Active, true),
-            Verdict::Run
-        );
-        guarded_with("organize_apply", &session(), State::Active, true, || {
-            ran.set(true);
-            json!({})
-        });
-        assert!(ran.get());
     }
 
     #[test]

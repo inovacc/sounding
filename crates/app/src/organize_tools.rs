@@ -2,8 +2,9 @@
 //! (slice 2) and `organize_apply` (slice 3). The decisions are `organize`'s and the scan is `cli::scan_into`'s pieces,
 //! the same ones `sounding scan`, `sounding duplicates`, `sounding states`, `sounding plan` and `sounding apply` run.
 //! The first four write only Sounding's own index and read repositories without modifying them, so
-//! `crate::effect::TOOLS` marks them read-only. `organize_apply` writes repositories under the destination, outside
-//! the index, so it is `Gated`: it runs only with the gate active and the person's grant. It never writes a source.
+//! `crate::effect::TOOLS` marks them read-only. `organize_apply` writes repositories under the destination only, never
+//! overwrites a target and never writes a source; it is not destructive (operator, 2026-11-12), so it runs without PIN
+//! or grant too.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -209,7 +210,7 @@ pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: 
         "recoverable": pick(&is(organize::Action::Recoverable)),
         "recoverable_total": count(&is(organize::Action::Recoverable)),
         "nested_outside_plan": plan.nested.len(),
-        "next": "organize_apply(dest) escribe el plan solo bajo el destino; necesita el permiso de la persona. Nunca escribe en las copias de origen.",
+        "next": "organize_apply(dest) escribe el plan solo bajo el destino, sin PIN ni permiso: no sobrescribe nada y nunca escribe en las copias de origen.",
     })
 }
 
