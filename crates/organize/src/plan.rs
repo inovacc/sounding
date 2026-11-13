@@ -543,6 +543,9 @@ struct DestRepo {
     heads: HashMap<String, Oid>,
     /// Every ref name.
     refs: HashSet<String>,
+    /// Every commit reachable from a local branch, walked once on first use (BUG-1: one walk per target instead of a
+    /// graph search per source branch and target tip).
+    reachable: std::cell::OnceCell<HashSet<Oid>>,
 }
 
 /// How the target's refs and objects are read: libgit2, or the `github` crate for a repository libgit2 cannot open
@@ -573,6 +576,7 @@ impl DestRepo {
             tips,
             heads: list.into_iter().collect(),
             refs: names.into_iter().collect(),
+            reachable: std::cell::OnceCell::new(),
         })
     }
 
@@ -607,6 +611,7 @@ impl DestRepo {
             tips,
             heads,
             refs,
+            reachable: std::cell::OnceCell::new(),
         })
     }
 
@@ -619,28 +624,53 @@ impl DestRepo {
 
     /// The commit is in the history of a local branch.
     fn represented(&self, oid: Oid) -> bool {
-        self.has_commit(oid)
-            && self.tips.iter().any(|&tip| match &self.backend {
-                Backend::Libgit(repo) => {
-                    tip == oid || repo.graph_descendant_of(tip, oid).unwrap_or(false)
-                }
-                Backend::Reftable(repo) => reftable::reaches(repo, tip, oid),
-            })
+        if !self.has_commit(oid) {
+            return false;
+        }
+        match &self.backend {
+            Backend::Libgit(repo) => self
+                .reachable
+                .get_or_init(|| reachable_from(repo, &self.tips))
+                .contains(&oid),
+            Backend::Reftable(repo) => self
+                .tips
+                .iter()
+                .any(|&tip| reftable::reaches(repo, tip, oid)),
+        }
     }
+}
+
+/// Every commit reachable from `tips`, in one revwalk. A commit the walk cannot read ends the walk there; what was
+/// reached so far is kept.
+fn reachable_from(repo: &Repository, tips: &[Oid]) -> HashSet<Oid> {
+    let mut seen = HashSet::new();
+    let Ok(mut walk) = repo.revwalk() else {
+        return seen;
+    };
+    for tip in tips {
+        let _ = walk.push(*tip);
+    }
+    for oid in walk {
+        match oid {
+            Ok(o) => {
+                seen.insert(o);
+            }
+            Err(_) => break,
+        }
+    }
+    seen
 }
 
 fn parse_oid(oid: &str) -> Option<Oid> {
     Oid::from_str(oid).ok()
 }
 
-fn branch_tip(index: &Index, row: &RepositoryRow, name: &str) -> Option<String> {
+fn branch_tip(row_refs: &[domain::RefInfo], row: &RepositoryRow, name: &str) -> Option<String> {
     let full = format!("refs/heads/{name}");
-    index
-        .refs(row.id)
-        .ok()?
-        .into_iter()
+    row_refs
+        .iter()
         .find(|r| r.name == full)
-        .and_then(|r| r.target)
+        .and_then(|r| r.target.clone())
         .or_else(|| {
             (name == "HEAD" || row.head_ref.as_deref() == Some(full.as_str()))
                 .then(|| row.head.clone())
@@ -661,8 +691,10 @@ fn copy_adds(
     let mut adds = Vec::new();
     let ref_exists =
         |name: &str| dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
+    // read once per copy, not once per branch (BUG-1)
+    let row_refs = index.refs(row.id).unwrap_or_default();
     for branch in &copy.branches {
-        let Some(oid) = branch_tip(index, row, &branch.name) else {
+        let Some(oid) = branch_tip(&row_refs, row, &branch.name) else {
             notes.push(format!(
                 "{}: la rama {} no tiene commit indexado: no se trae",
                 copy.root, branch.name
@@ -733,12 +765,16 @@ fn copy_adds(
         let existing: Vec<&str> = adds
             .iter()
             .map(|a| a.name.as_str())
-            .chain(dest.into_iter().flat_map(|d| {
-                d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))
-            }))
+            .chain(
+                dest.into_iter()
+                    .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
+            )
             .collect();
-        let collides =
-            |n: &str| existing.iter().any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")));
+        let collides = |n: &str| {
+            existing
+                .iter()
+                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+        };
         let name = (0..)
             .map(|i| match i {
                 0 => format!("copia/{}/wip", copy.slug),
@@ -789,7 +825,10 @@ fn canonical_adds(
         } else {
             short.to_owned()
         };
-        if own && dest.heads.contains_key(short) && !dest.refs.contains(&format!("refs/heads/{name}")) {
+        if own
+            && dest.heads.contains_key(short)
+            && !dest.refs.contains(&format!("refs/heads/{name}"))
+        {
             adds.push(BranchAdd {
                 name: short.to_owned(),
                 kind: AddKind::Advance,
@@ -866,16 +905,17 @@ fn project_item(
     }
     // Without an origin two repositories of one folder name are not one project unless they share history.
     let root_commit = c.key.strip_prefix("root:").map(str::to_owned);
-    let target = namer.pick(&opts.root_for(dest, &org).join(&org).join(&c.repo), |existing| {
-        match (
+    let target = namer.pick(
+        &opts.root_for(dest, &org).join(&org).join(&c.repo),
+        |existing| match (
             &root_commit,
             c.key.starts_with("github:") || !c.key.contains(':'),
         ) {
             (Some(commit), _) => parse_oid(commit)
                 .is_some_and(|o| DestRepo::open(existing).is_ok_and(|d| d.has_commit(o))),
             _ => true,
-        }
-    });
+        },
+    );
     item.target = Some(target.to_string_lossy().into_owned());
 
     let existing =
@@ -991,11 +1031,14 @@ fn recoverable_item(
         );
     }
     let key = item.key.clone();
-    let target = namer.pick(&opts.root_for(dest, &org).join(&org).join(&repo), |existing| {
-        unfinished_create(index, dest, &key)
-            || is_empty_dir(existing)
-            || recover::holds_all(existing, &rec.tips)
-    });
+    let target = namer.pick(
+        &opts.root_for(dest, &org).join(&org).join(&repo),
+        |existing| {
+            unfinished_create(index, dest, &key)
+                || is_empty_dir(existing)
+                || recover::holds_all(existing, &rec.tips)
+        },
+    );
     item.target = Some(target.to_string_lossy().into_owned());
     let done = target.exists()
         && !is_empty_dir(&target)
