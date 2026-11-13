@@ -37,8 +37,11 @@ pub(crate) fn object_id(oid: Oid, algo: HashAlgo) -> Result<ObjectId, String> {
     ObjectId::from_hex(&oid.to_string(), algo).map_err(|e| e.to_string())
 }
 
-/// `refs/heads/*` tips as `(name after refs/heads/, commit)` and every ref name (`refs/...`).
-pub(crate) fn refs(repo: &Repository) -> Result<(Vec<(String, Oid)>, Vec<String>), String> {
+/// `refs/heads/*` tips as `(name after refs/heads/, commit)`, and every ref name (`refs/...`).
+pub(crate) type Refs = (Vec<(String, Oid)>, Vec<String>);
+
+/// The refs of a reftable repository: see [`Refs`].
+pub(crate) fn refs(repo: &Repository) -> Result<Refs, String> {
     let mut heads = Vec::new();
     let mut names = Vec::new();
     for (name, id) in repo.refs.for_each_ref().map_err(|e| e.to_string())? {

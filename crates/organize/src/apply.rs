@@ -189,7 +189,12 @@ pub fn apply_part(
         .filter(|i| writes(i) && only.is_none_or(|o| selected(i, o)))
         .count();
     let run = index
-        .run_start(&plan.dest, part, i64::try_from(total).unwrap_or(i64::MAX), &now_rfc3339())
+        .run_start(
+            &plan.dest,
+            part,
+            i64::try_from(total).unwrap_or(i64::MAX),
+            &now_rfc3339(),
+        )
         .ok();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let out = std::thread::scope(|s| {
@@ -771,17 +776,61 @@ fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
         .filter(|(_, direct, c)| *c != Some(*direct))
         .map(|(_, direct, _)| *direct)
         .collect();
-    pack(&src, &dst, &commits, &objects)?;
     let mut stats = Stats::default();
     let mut wanted = Vec::new();
-    for (name, oid, _) in &refs {
-        if set_ref(&dst, name, *oid, &mut stats)? {
-            wanted.push((name.clone(), *oid));
+    let mut incomplete = 0;
+    match pack(&src, &dst, &commits, &objects) {
+        Ok(()) => {
+            for (name, oid, _) in &refs {
+                if set_ref(&dst, name, *oid, &mut stats)? {
+                    wanted.push((name.clone(), *oid));
+                }
+            }
         }
+        // A source with missing objects (BUG-4): bring each branch or tag whose history is complete, one at a time,
+        // and name the others; the source's whole set is not lost for one broken ref.
+        Err(Stop::Failed(e)) if is_missing_object(&e) => {
+            for (name, oid, commit) in &refs {
+                let one_commit: Vec<Oid> = commit.iter().copied().collect();
+                let one_object: Vec<Oid> = if *commit == Some(*oid) {
+                    Vec::new()
+                } else {
+                    vec![*oid]
+                };
+                match pack(&src, &dst, &one_commit, &one_object) {
+                    Ok(()) => {
+                        if set_ref(&dst, name, *oid, &mut stats)? {
+                            wanted.push((name.clone(), *oid));
+                        }
+                    }
+                    Err(Stop::Failed(e)) if is_missing_object(&e) => {
+                        incomplete += 1;
+                        stats.conflicts.push(format!(
+                            "{name}: la fuente no tiene toda su historia ({e}); no se trae"
+                        ));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Err(e) => return Err(e),
     }
     verify_refs(&dst, &wanted, &mut stats)?;
-    stats.detail = format!("{} ramas y etiquetas", refs.len());
+    stats.detail = if incomplete == 0 {
+        format!("{} ramas y etiquetas", refs.len())
+    } else {
+        format!(
+            "{} de {} ramas y etiquetas; {incomplete} con historia incompleta en la fuente",
+            refs.len() - incomplete,
+            refs.len()
+        )
+    };
     Ok(stats)
+}
+
+/// Whether a libgit2 error says an object the walk needed is absent from the source.
+fn is_missing_object(error: &str) -> bool {
+    error.contains("object not found")
 }
 
 fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats, Stop> {
@@ -791,7 +840,28 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
         None => {
             let src = git::open_repository(Path::new(source))?;
             let oid = src.head()?.peel_to_commit()?.id();
-            dst.set_head_detached(oid)?;
+            if dst.find_commit(oid).is_ok() {
+                dst.set_head_detached(oid)?;
+            } else {
+                // The source's HEAD was not brought (its history is incomplete, BUG-4): check out a branch that was.
+                let first = dst
+                    .references()?
+                    .flatten()
+                    .filter_map(|r| r.name().map(str::to_owned))
+                    .filter(|n| n.starts_with("refs/heads/"))
+                    .min();
+                match first {
+                    Some(name) => dst.set_head(&name)?,
+                    None => {
+                        return Ok(Stats {
+                            detail:
+                                "sin rama completa que mostrar; el árbol de trabajo queda vacío"
+                                    .to_owned(),
+                            ..Stats::default()
+                        });
+                    }
+                }
+            }
         }
     }
     checkout(target)
@@ -930,7 +1000,12 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
 /// only when `oid` descends from where it is, so nothing of the target is lost; a branch checked out in the target's
 /// working tree moves only with no uncommitted changes, and its files move with it. Otherwise `oid` goes to the
 /// fallback branch, create-only. Returns the ref written (to read it back), or `None` when nothing was written.
-fn advance(dst: &Repository, add: &BranchAdd, oid: Oid, stats: &mut Stats) -> Result<Option<String>, Stop> {
+fn advance(
+    dst: &Repository,
+    add: &BranchAdd,
+    oid: Oid,
+    stats: &mut Stats,
+) -> Result<Option<String>, Stop> {
     let name = format!("refs/heads/{}", add.name);
     let current = match dst.find_reference(&name) {
         Ok(r) => r.target(),
@@ -953,7 +1028,13 @@ fn advance(dst: &Repository, add: &BranchAdd, oid: Oid, stats: &mut Stats) -> Re
                 .and_then(|h| h.name().map(str::to_owned))
                 .is_some_and(|h| h == name);
         if !checked_out {
-            dst.reference_matching(&name, oid, true, current, "organizar: avance (fast-forward)")?;
+            dst.reference_matching(
+                &name,
+                oid,
+                true,
+                current,
+                "organizar: avance (fast-forward)",
+            )?;
             stats.written += 1;
             return Ok(Some(name));
         }
@@ -964,7 +1045,13 @@ fn advance(dst: &Repository, add: &BranchAdd, oid: Oid, stats: &mut Stats) -> Re
             let mut co = git2::build::CheckoutBuilder::new();
             co.safe();
             dst.checkout_tree(tree.as_object(), Some(&mut co))?;
-            dst.reference_matching(&name, oid, true, current, "organizar: avance (fast-forward)")?;
+            dst.reference_matching(
+                &name,
+                oid,
+                true,
+                current,
+                "organizar: avance (fast-forward)",
+            )?;
             stats.written += 1;
             return Ok(Some(name));
         }
@@ -973,10 +1060,14 @@ fn advance(dst: &Repository, add: &BranchAdd, oid: Oid, stats: &mut Stats) -> Re
         "las dos tienen commits propios (divergen)"
     };
     let Some(fallback) = add.fallback.as_ref().map(|f| format!("refs/heads/{f}")) else {
-        stats.conflicts.push(format!("{name}: {why}; sin rama de reserva, no se toca"));
+        stats
+            .conflicts
+            .push(format!("{name}: {why}; sin rama de reserva, no se toca"));
         return Ok(None);
     };
-    stats.conflicts.push(format!("{name}: {why}; queda como {fallback}"));
+    stats
+        .conflicts
+        .push(format!("{name}: {why}; queda como {fallback}"));
     Ok(set_ref(dst, &fallback, oid, stats)?.then_some(fallback))
 }
 
