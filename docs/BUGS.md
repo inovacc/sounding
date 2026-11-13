@@ -1,5 +1,5 @@
 # Bugs
-<!-- rev:003 (RFC 3339) 2026-11-13T16:46:46Z -->
+<!-- rev:004 (RFC 3339) 2026-11-13T16:49:19Z -->
 
 Defects to fix. Limitations accepted on purpose go in [`ISSUES.md`](ISSUES.md).
 
