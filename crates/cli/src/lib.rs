@@ -3,6 +3,8 @@
 //! git reader and the index. Every listing command reads from the SQLite index,
 //! not from the repository, so its output is what the index actually holds.
 
+pub mod almanac;
+
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use index::Index;
+pub use almanac::almanac_repos;
 use organize::{Project, Report, Verdict};
 
 #[derive(Parser)]
@@ -29,7 +32,13 @@ struct Cli {
 enum Cmd {
     /// Scan one repository, or every repository found under a folder.
     Scan {
-        path: PathBuf,
+        /// The folder to search; not used with `--from-almanac`.
+        #[arg(required_unless_present = "from_almanac", conflicts_with = "from_almanac")]
+        path: Option<PathBuf>,
+        /// Take the repositories from Almanac's index of this drive (`F`, `label:foo`): each one is scanned into the
+        /// index, one already in the index is skipped, so a stopped run resumes. Needs `almanac` on the PATH.
+        #[arg(long, value_name = "DRIVE")]
+        from_almanac: Option<String>,
         #[arg(long, default_value_t = 50_000)]
         max_commits: usize,
         /// How many folder levels to search for repositories; 0 means no limit.
@@ -64,6 +73,10 @@ enum Cmd {
         /// Only this project, as `<org>/<repo>`.
         #[arg(long)]
         only: Option<String>,
+        /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
+        /// destination path, so two parts never write the same target.
+        #[arg(long, value_parser = parse_shard)]
+        shard: Option<(u64, u64)>,
     },
     /// How many indexed repositories have an origin, have commits but no origin, are unborn or are linked
     /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
@@ -115,6 +128,17 @@ fn repo_id(idx: &Index, repo: &Path) -> Result<i64> {
     Ok(idx.repository_id(&root.to_string_lossy())?)
 }
 
+/// `--shard I/N`: part `I` (from 0) of `N`.
+fn parse_shard(s: &str) -> std::result::Result<(u64, u64), String> {
+    let (i, n) = s.split_once('/').ok_or("usa I/N, por ejemplo 0/4")?;
+    let i: u64 = i.trim().parse().map_err(|_| "I no es un número")?;
+    let n: u64 = n.trim().parse().map_err(|_| "N no es un número")?;
+    if n == 0 || i >= n {
+        return Err(format!("{i}/{n}: hace falta 0 <= I < N"));
+    }
+    Ok((i, n))
+}
+
 fn short(id: &str) -> &str {
     id.get(..10).unwrap_or(id)
 }
@@ -163,12 +187,51 @@ pub fn scan_into(
         found: roots.len(),
         ..ScanOutcome::default()
     };
-    for root in &roots {
-        let read = read_repo(root, limits);
-        store_read(idx, root, &read, &mut out)?;
-        report_read(root, &read, on_repo);
-    }
+    let mut stored = Ok(());
+    read_many(&roots, READERS, limits, &mut |_, root, read| {
+        if stored.is_ok() {
+            stored = store_read(idx, root, &read, &mut out);
+            report_read(root, &read, on_repo);
+        }
+    });
+    stored?;
     Ok(out)
+}
+
+/// Repositories read at once by [`read_many`]. Operator, 2026-11-13: "no sé por qué lo está haciendo secuencial";
+/// reading is git object IO per repository, independent between repositories, and only the index write is serial.
+pub const READERS: usize = 6;
+
+/// Reads `roots` with `threads` readers at once and hands each result to `on_read(done, root, read)` on the calling
+/// thread, in the order they finish (`done` counts the results handed so far, from 1). The index is never touched
+/// here, so the caller writes each result while the others are still being read.
+pub fn read_many(
+    roots: &[std::path::PathBuf],
+    threads: usize,
+    limits: git::ScanLimits,
+    on_read: &mut dyn FnMut(usize, &Path, Read),
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Read)>();
+    std::thread::scope(|s| {
+        for _ in 0..threads.clamp(1, roots.len().max(1)) {
+            let (tx, next) = (tx.clone(), &next);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(root) = roots.get(i) else { break };
+                    if tx.send((i, read_repo(root, limits))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (done, (i, read)) in rx.into_iter().enumerate() {
+            on_read(done + 1, &roots[i], read);
+        }
+    });
 }
 
 /// What reading one repository gave, before anything is written.
@@ -427,6 +490,46 @@ where
     }
 }
 
+/// `sounding scan --from-almanac <drive>`: scans each repository root Almanac lists into the index, skipping those the
+/// index already holds (a run that stopped resumes where it was).
+fn scan_from_almanac(idx: &mut Index, drive: &str, limits: git::ScanLimits, db: &Path) -> Result<()> {
+    let roots = almanac::almanac_repos(drive)?;
+    let known = almanac::known_roots(idx)?;
+    let mut out = ScanOutcome {
+        found: roots.len(),
+        ..ScanOutcome::default()
+    };
+    let mut skipped = 0usize;
+    let total = roots.len();
+    for (n, root) in roots.iter().enumerate() {
+        if almanac::is_known(&known, root) {
+            skipped += 1;
+            continue;
+        }
+        print!("[{}/{total}] ", n + 1);
+        let read = read_repo(root, limits);
+        store_read(idx, root, &read, &mut out)?;
+        match &read {
+            Read::Snapshot(snap) => println!("ok    {}  commits={}", root.display(), snap.commits.len()),
+            Read::Unreadable(u) => println!("skip  {}  {}  {}", root.display(), u.state.as_str(), u.detail),
+            Read::Failed(e) => println!("fail  {}  {e}", root.display()),
+        }
+    }
+    println!(
+        "{} repositories found by almanac on {drive}, {} indexed, {} unreadable (recorded), {} failed, {} already in the index, index {}",
+        out.found,
+        out.indexed,
+        out.unreadable,
+        out.failed.len(),
+        skipped,
+        db.display()
+    );
+    if out.found == 0 {
+        anyhow::bail!("almanac lists no git repository on {drive}");
+    }
+    Ok(())
+}
+
 fn execute(cli: Cli) -> Result<()> {
     let db = cli.db.unwrap_or_else(index::default_path);
     let mut idx = open_index(&db)?;
@@ -434,10 +537,15 @@ fn execute(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Scan {
             path,
+            from_almanac,
             max_commits,
             depth,
         } => {
             let limits = git::ScanLimits { max_commits };
+            if let Some(drive) = from_almanac {
+                return scan_from_almanac(&mut idx, &drive, limits, &db);
+            }
+            let path = path.context("indica una carpeta o --from-almanac <unidad>")?;
             let outcome = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
                 RepoEvent::Indexed(snap) => println!(
                     "ok    {}  head={}  commits={}{}  files={}  refs={}",
@@ -497,9 +605,14 @@ fn execute(cli: Cli) -> Result<()> {
                 anyhow::bail!("el destino no es aceptable");
             }
         }
-        Cmd::Apply { dest, only } => {
-            let plan = organize::plan(&idx, &dest)?;
-            let outcome = organize::apply(&idx, &plan, only.as_deref(), &mut |event| {
+        Cmd::Apply { dest, only, shard } => {
+            let mut plan = organize::plan(&idx, &dest)?;
+            let (part, parts) = shard.unwrap_or((0, 1));
+            if parts > 1 {
+                plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
+            }
+            let label = format!("{}/{parts}", part + 1);
+            let outcome = organize::apply_part(&idx, &plan, only.as_deref(), &label, &mut |event| {
                 match event {
                     organize::Event::Project { key } => println!("proyecto {key}"),
                     organize::Event::Step { step, skipped, .. } => {
@@ -632,6 +745,14 @@ mod tests {
     use git2::{Repository, Signature, Time};
 
     use super::*;
+
+    #[test]
+    fn shard_takes_i_of_n_from_zero() {
+        assert_eq!(parse_shard("1/4"), Ok((1, 4)));
+        assert!(parse_shard("4/4").is_err());
+        assert!(parse_shard("0/0").is_err());
+        assert!(parse_shard("x").is_err());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sounding-cli-{name}-{}", std::process::id()));

@@ -27,12 +27,17 @@ function inline(text: string) {
   });
 }
 
+/** Conversations saved before 2026-11-13 carry "contexto actualizado" lines; they are dropped when read back. */
+function withoutContextNotes(items: Item[]): Item[] {
+  return items.filter((t) => !(t.role === "activity" && "content" in t && typeof t.content === "string" && t.content.includes("contexto actualizado")));
+}
+
 export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation }: { agentSteps?: AgentStep[]; agentHandlers?: StepHandlers; onNewConversation?: () => void; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
   type ChatItem = Item;
   const [conversationId, setConversationId] = useState(() => sessionStorage.getItem("sounding.lumi.conversation-id") ?? "0");
   const conversationKey = `sounding.lumi.conversation.${conversationId}`;
   const [turns, setTurns] = useState<ChatItem[]>(() => {
-    try { return JSON.parse(localStorage.getItem(conversationKey) ?? "[]") as ChatItem[]; } catch { return []; }
+    try { return withoutContextNotes(JSON.parse(localStorage.getItem(conversationKey) ?? "[]") as ChatItem[]); } catch { return []; }
   });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -51,7 +56,6 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   const [cmdIndex, setCmdIndex] = useState(0);
   const [listClosed, setListClosed] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
-  const lastContext = useRef<string | null>(null);
   // An agent session is a conversation in this same list (Lumi spec 13 section 4): its steps enter as they arrive.
   const seenSteps = useRef(new Set<AgentStep>());
   const steps = agentSteps ?? [];
@@ -66,16 +70,8 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     setError(null);
     onPromptPrefilled?.();
   }, [prefillPrompt, onPromptPrefilled]);
-  useEffect(() => {
-    const context = `${currentView}|${repoId ?? "none"}`;
-    if (lastContext.current !== null && lastContext.current !== context) {
-      const [oldView] = lastContext.current.split("|");
-      const name = repoId === null ? "sin repositorio" : `repositorio #${repoId}`;
-      const movement = oldView === currentView ? `contexto actualizado: ${currentView}` : `contexto actualizado: ${oldView} → ${currentView}`;
-      setTurns((items) => [...items, { role: "activity", content: `Lumi · ${movement} · ${name}`, at: Date.now() }]);
-    }
-    lastContext.current = context;
-  }, [currentView, repoId]);
+  // Operator, 2026-11-13: moving between tabs or repositories is not news for the conversation; the header above the
+  // chat already names the repository and the commit Lumi reads, so no "contexto actualizado" line is added.
   useEffect(() => { localStorage.setItem(conversationKey, JSON.stringify(turns.filter((t) => t.role !== "agent_step").slice(-200))); }, [conversationKey, turns]);
   useEffect(() => {
     const startNew = () => { setTurns([]); };
@@ -257,7 +253,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
             <button key={item.id} className="btn btn-sm t-body-sm lumi-history-item" type="button" onClick={() => {
               sessionStorage.setItem("sounding.lumi.conversation-id", item.id);
               setConversationId(item.id);
-              try { setTurns(JSON.parse(localStorage.getItem(`sounding.lumi.conversation.${item.id}`) ?? "[]") as ChatItem[]); } catch { setTurns([]); }
+              try { setTurns(withoutContextNotes(JSON.parse(localStorage.getItem(`sounding.lumi.conversation.${item.id}`) ?? "[]") as ChatItem[])); } catch { setTurns([]); }
               setHistoryItems(null);
             }}>
               <span>{item.preview}</span><span className="muted">{item.count} mensajes</span>

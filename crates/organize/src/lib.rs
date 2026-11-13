@@ -13,7 +13,9 @@ mod report;
 mod slug;
 mod states;
 
-pub use apply::{ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply};
+pub use apply::{
+    ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply, apply_part, shard_of, split,
+};
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
 pub use plan::{
@@ -69,10 +71,91 @@ fn history_of(index: &Index, row: &index::RepositoryRow) -> Result<History, Inde
 }
 
 pub(crate) fn now_rfc3339() -> String {
-    let secs = std::time::SystemTime::now()
+    rfc3339_utc(now_secs())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    rfc3339_utc(secs)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A run whose heartbeat is older than this, and that has no end, was stopped from outside (killed, crashed).
+const RUN_SILENCE_SECS: i64 = 90;
+/// How far back a finished run still shows.
+const RUN_SHOWN_SECS: i64 = 6 * 3600;
+
+/// One apply run (or part `I/N`) for the progress view.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RunView {
+    pub dest: String,
+    pub part: String,
+    pub total: i64,
+    pub done: i64,
+    pub failed: i64,
+    pub project: Option<String>,
+    pub step: Option<String>,
+    pub started_at: String,
+    pub updated_at: String,
+    /// `running`, `finished`, or `stopped` (no end recorded and no heartbeat for over a minute and a half).
+    pub state: &'static str,
+}
+
+/// Every apply running on this index, from whichever process, plus the ones that ended in the last hours.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Progress {
+    pub runs: Vec<RunView>,
+    /// Over the running ones: projects through, of how many, how many failed, and the percentage through.
+    pub running: usize,
+    pub done: i64,
+    pub total: i64,
+    pub failed: i64,
+    pub percent: u32,
+}
+
+/// The progress of every apply on this index (`organize_runs`).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn progress(index: &Index) -> Result<Progress, OrganizeError> {
+    let now = now_secs();
+    let alive_since = rfc3339_utc(now - RUN_SILENCE_SECS);
+    let rows = index.runs(&rfc3339_utc(now - RUN_SHOWN_SECS), 64)?;
+    let runs: Vec<RunView> = rows
+        .into_iter()
+        .map(|r| RunView {
+            state: match &r.finished_at {
+                Some(_) => "finished",
+                None if r.updated_at >= alive_since => "running",
+                None => "stopped",
+            },
+            dest: r.dest,
+            part: r.part,
+            total: r.total,
+            done: r.done,
+            failed: r.failed,
+            project: r.project,
+            step: r.step,
+            started_at: r.started_at,
+            updated_at: r.updated_at,
+        })
+        .collect();
+    let live = || runs.iter().filter(|r| r.state == "running");
+    let done = live().map(|r| r.done).sum::<i64>();
+    let total = live().map(|r| r.total).sum::<i64>();
+    let percent = if total > 0 {
+        u32::try_from(done.saturating_mul(100) / total).unwrap_or(100)
+    } else {
+        0
+    };
+    Ok(Progress {
+        running: live().count(),
+        done,
+        total,
+        failed: live().map(|r| r.failed).sum(),
+        percent,
+        runs,
+    })
 }
 
 /// `secs` since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`.

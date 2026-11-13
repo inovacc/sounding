@@ -306,11 +306,12 @@ struct Paired {
     token_sha256: String,
 }
 
+/// Asks for the person's attention without taking it: the taskbar button flashes until the window is used. Operator,
+/// 2026-11-13: the window jumping in front on every session message (build notices included) interrupted their work,
+/// so nothing an agent sends may raise or focus the window.
 pub(crate) fn bring_forward(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
     }
 }
 

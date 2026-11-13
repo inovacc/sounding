@@ -180,6 +180,32 @@ CREATE TABLE organize_journal (
     PRIMARY KEY (dest, project, step)
 );
 ",
+    // Organizar: one row per running apply (a part `I/N` of a parallel run, or `1/1`), so the window shows any apply,
+    // whoever started it (the command line or Lumi): how many of its projects are through, and where it is now.
+    // updated_at is a heartbeat; a row whose heartbeat stopped without finished_at is an apply that was killed.
+    r"
+CREATE TABLE organize_runs (
+    id          INTEGER PRIMARY KEY,
+    dest        TEXT NOT NULL,
+    part        TEXT NOT NULL,
+    total       INTEGER NOT NULL,
+    done        INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0,
+    project     TEXT,
+    step        TEXT,
+    started_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    finished_at TEXT
+);
+",
+    // Organizar: the person's own organizations live under a root of their choosing instead of the destination
+    // (operator, 2026-11-13: B:\platform for inovacc, inovacc-core, inovacc-shared, storytold, dyammarcano).
+    r"
+CREATE TABLE organize_homes (
+    org  TEXT PRIMARY KEY COLLATE NOCASE,
+    root TEXT NOT NULL
+);
+",
 ];
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
@@ -255,6 +281,22 @@ pub struct UnreadableRow {
     pub state: domain::UnreadableState,
     pub detail: String,
     pub objects: u64,
+}
+
+/// One apply run (or one part `I/N` of a parallel run), as `organize_runs` records it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RunRow {
+    pub id: i64,
+    pub dest: String,
+    pub part: String,
+    pub total: i64,
+    pub done: i64,
+    pub failed: i64,
+    pub project: Option<String>,
+    pub step: Option<String>,
+    pub started_at: String,
+    pub updated_at: String,
+    pub finished_at: Option<String>,
 }
 
 /// One step of Organizar's apply, as the journal records it.
@@ -1176,6 +1218,134 @@ impl Index {
                 error: r.get(5)?,
                 started_at: r.get(6)?,
                 finished_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The organizations that live under a root of their own (`org`, `root`), by organization.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn homes(&self) -> Result<Vec<(String, String)>, IndexError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT org, root FROM organize_homes ORDER BY org")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Puts each of `orgs` under `root` (replacing the root an organization had); an empty `root` removes them.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn set_homes(&self, root: &str, orgs: &[String]) -> Result<(), IndexError> {
+        for org in orgs {
+            if root.is_empty() {
+                self.conn
+                    .execute("DELETE FROM organize_homes WHERE org = ?1", [org])?;
+            } else {
+                self.conn.execute(
+                    "INSERT INTO organize_homes (org, root) VALUES (?1, ?2)
+                     ON CONFLICT(org) DO UPDATE SET root = excluded.root",
+                    params![org, root],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The file this index lives in; `None` in memory.
+    pub fn path(&self) -> Option<String> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Records the start of an apply run (or a part `I/N` of one) with the projects it will write; its id.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn run_start(&self, dest: &str, part: &str, total: i64, now: &str) -> Result<i64, IndexError> {
+        self.conn.execute(
+            "INSERT INTO organize_runs (dest, part, total, started_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![dest, part, total, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Where run `id` is now: the project and step it is on (`step` empty between steps). Also a heartbeat.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn run_at(&self, id: i64, project: &str, step: &str, now: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "UPDATE organize_runs SET project = ?2, step = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, project, step, now],
+        )?;
+        Ok(())
+    }
+
+    /// One project of run `id` ended, done or failed.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn run_project_end(&self, id: i64, failed: bool, now: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "UPDATE organize_runs SET done = done + 1, failed = failed + ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, i64::from(failed), now],
+        )?;
+        Ok(())
+    }
+
+    /// The heartbeat of run `id`: it is still alive, even inside one long step.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn run_beat(&self, id: i64, now: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "UPDATE organize_runs SET updated_at = ?2 WHERE id = ?1 AND finished_at IS NULL",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Run `id` ended (finished, stopped or failed before its end).
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn run_finish(&self, id: i64, now: &str) -> Result<(), IndexError> {
+        self.conn.execute(
+            "UPDATE organize_runs SET finished_at = ?2, updated_at = ?2, step = NULL WHERE id = ?1",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    /// The runs that are not finished plus those that finished at or after `since`, newest first, at most `limit`.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn runs(&self, since: &str, limit: i64) -> Result<Vec<RunRow>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, dest, part, total, done, failed, project, step, started_at, updated_at, finished_at
+             FROM organize_runs WHERE finished_at IS NULL OR finished_at >= ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since, limit], |r| {
+            Ok(RunRow {
+                id: r.get(0)?,
+                dest: r.get(1)?,
+                part: r.get(2)?,
+                total: r.get(3)?,
+                done: r.get(4)?,
+                failed: r.get(5)?,
+                project: r.get(6)?,
+                step: r.get(7)?,
+                started_at: r.get(8)?,
+                updated_at: r.get(9)?,
+                finished_at: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

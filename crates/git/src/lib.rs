@@ -253,8 +253,13 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     let mut stack = vec![(root, 0usize)];
     while let Some((dir, depth)) = stack.pop() {
         if dir.join(".git").exists() {
-            found.push(dir);
-            continue;
+            found.push(dir.clone());
+            // The folder the person chose is searched even when it is a repository itself: B:\platform is the
+            // documents repository and holds <org>\<repo> clones below it (operator, 2026-11-13). A repository found
+            // further down is a leaf, as before.
+            if depth > 0 {
+                continue;
+            }
         }
         if depth >= max_depth {
             continue;
@@ -264,7 +269,11 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
         };
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() && !ft.is_symlink() && !is_skipped(&entry.file_name()) {
+            if ft.is_dir()
+                && !ft.is_symlink()
+                && !is_skipped(&entry.file_name())
+                && !entry.file_name().eq_ignore_ascii_case(".git")
+            {
                 stack.push((entry.path(), depth + 1));
             }
         }
@@ -980,6 +989,27 @@ mod tests {
             "no limit; junk folders skipped"
         );
         assert_eq!(shown(1), ["top"], "depth still limits when it is asked to");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_chosen_folder_that_is_a_repository_is_searched_below_and_a_found_one_is_not() {
+        let dir = scratch("discover-root-repo");
+        for rel in [".git", "org/one/.git", "org/one/vendor/inner/.git", "org/two/.git"] {
+            fs::create_dir_all(dir.join(rel)).expect("mkdir");
+        }
+        let root = canonical_root(&dir).expect("root");
+        let found: Vec<String> = discover(&dir, usize::MAX)
+            .expect("discover")
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .expect("inside")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        assert_eq!(found, ["", "org/one", "org/two"]);
         let _ = fs::remove_dir_all(dir);
     }
 

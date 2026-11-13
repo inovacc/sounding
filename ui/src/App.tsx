@@ -12,6 +12,7 @@ import { FindingsView, MetricsView } from "./Insights";
 import { EffortView } from "./EffortView";
 import { TabGuard } from "./TabGuard";
 import { OrganizeView } from "./OrganizeView";
+import { OrganizeProgress } from "./OrganizeProgress";
 import { projectsUnder, suggestionText, type DuplicatesReport } from "./organize";
 import { KnowledgeView } from "./KnowledgeView";
 import { AgentSession, type AgentStep, type PairedAgent, type ScopeGrant, type SessionGrant, type StepHandlers } from "./AgentSession";
@@ -25,6 +26,44 @@ import { invoke } from "@tauri-apps/api/core";
 // The accent stays the App collection's provisional one until it has its own mode.
 const APP = { name: "Sounding", initial: "S" };
 const PAGE = 200;
+/** Organizar's destination, the source of truth the repository list is built around. */
+const CANON_DEST = "D:\\repos";
+// Operator, 2026-11-13: the person's own organizations live in B:\platform\<org>\<repo>, canonical like D:\repos.
+const OWN_ROOT = "B:\\platform";
+const OWN_ORGS = ["inovacc", "inovacc-core", "inovacc-shared", "dyammarcano"];
+// B:\platform counts only for the person's own organizations; in both roots only <root>\<org>\<repo> itself.
+// D:\repos\_origen holds source folders moved in to be converted (operator, 2026-11-13): copies, never canonical.
+function isCanon(r: RepositoryRow): boolean {
+  const parts = r.root.toLowerCase().split("\\");
+  if (parts.length !== 4) return false;
+  const base = `${parts[0]}\\${parts[1]}`;
+  if (base === CANON_DEST.toLowerCase()) return !parts[2].startsWith("_");
+  return base === OWN_ROOT.toLowerCase() && OWN_ORGS.includes(parts[2]);
+}
+/** One project however many folders hold it: its origin, else its first commit. */
+function projectKey(r: RepositoryRow): string | null {
+  return r.origin_key ?? (r.root_commit ? `root:${r.root_commit}` : null);
+}
+/** Operator, 2026-11-13 ("repos repetidos en más de un lugar"): one row per project, the canonical folder first
+ * (else the one with most commits), the other folders as its copies. */
+function oneRowPerProject(rows: RepositoryRow[]): { rows: RepositoryRow[]; copies: Map<number, RepositoryRow[]> } {
+  const byKey = new Map<string, RepositoryRow[]>();
+  const alone: RepositoryRow[] = [];
+  for (const r of rows) {
+    const k = projectKey(r);
+    if (k) byKey.set(k, [...(byKey.get(k) ?? []), r]);
+    else alone.push(r);
+  }
+  const copies = new Map<number, RepositoryRow[]>();
+  const firsts: RepositoryRow[] = [...alone];
+  for (const same of byKey.values()) {
+    same.sort((a, b) => Number(isCanon(b)) - Number(isCanon(a)) || b.commits - a.commits || a.root.localeCompare(b.root, "es"));
+    const [first, ...rest] = same;
+    firsts.push(first);
+    if (rest.length > 0) copies.set(first.id, rest);
+  }
+  return { rows: firsts, copies };
+}
 const FILES_SHOWN = 2000;
 const THEME_KEY = "sounding.theme";
 const REPO_GROUPS_KEY = "sounding.repo-groups-collapsed";
@@ -157,6 +196,61 @@ export function App() {
   // "Nueva conversación" and Lumi's /new command (H-081) start the same empty conversation.
   const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setAgentSteps([]); setLumiConversation((n) => n + 1); };
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
+  // Operator, 2026-11-13: D:\repos is the source of truth, so the list shows it first: one entry per project under
+  // D:\repos\<org>\<repo>, with the source folders it was organized from listed under it as copies. A source with no
+  // entry in D:\repos yet is listed apart as pending. Copies match their entry by origin, else by first commit.
+  const canonical = useMemo(() => {
+    // D:\repos\_origen holds source folders moved in to be converted (operator, 2026-11-13): copies, never canonical.
+    const canon = (repos ?? []).filter(isCanon);
+    const byKey = new Map<string, RepositoryRow>();
+    for (const r of canon) {
+      const k = projectKey(r);
+      if (k && !byKey.has(k)) byKey.set(k, r);
+    }
+    const copies = new Map<number, RepositoryRow[]>();
+    const pending: RepositoryRow[] = [];
+    for (const r of repos ?? []) {
+      if (isCanon(r)) continue;
+      const k = projectKey(r);
+      const home = k ? byKey.get(k) : undefined;
+      if (home) copies.set(home.id, [...(copies.get(home.id) ?? []), r]);
+      else pending.push(r);
+    }
+    const orgs = new Map<string, RepositoryRow[]>();
+    for (const r of canon) {
+      const org = repoName(repoParent(r.root));
+      orgs.set(org, [...(orgs.get(org) ?? []), r]);
+    }
+    const groups = [...orgs.entries()]
+      .map(([org, rows]) => ({ org, repos: rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es")) }))
+      .sort((a, b) => a.org.localeCompare(b.org, "es"));
+    // A project with no entry in a canonical root yet still shows once, its other folders as copies.
+    const loose = oneRowPerProject(pending);
+    loose.copies.forEach((v, k) => copies.set(k, v));
+    loose.rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es"));
+    return { groups, copies, pending: loose.rows, count: canon.length };
+  }, [repos]);
+  const [openCopies, setOpenCopies] = useState<Record<number, boolean>>({});
+  /** The "ver copias" toggle and, when open, the project's other folders. */
+  const copiesOf = (r: RepositoryRow, copies: RepositoryRow[]) => {
+    if (copies.length === 0) return null;
+    const open = openCopies[r.id] ?? false;
+    return (
+      <>
+        <button type="button" className="repo-copies-toggle t-body-sm muted" aria-expanded={open} onClick={() => setOpenCopies((s) => ({ ...s, [r.id]: !open }))}>
+          {open ? "ocultar las otras carpetas" : `${copies.length === 1 ? "1 carpeta más" : `${copies.length} carpetas más`} con este proyecto`}
+        </button>
+        {open && copies.map((c) => (
+          <button key={c.id} type="button" className={`repo-row repo-copy${c.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(c.id)} title={c.root}>
+            <span className="repo-text">
+              <span className="t-body-sm name">{c.root}</span>
+              <span className="t-body-sm muted">copia · {c.head ? `${branchName(c.head_ref)} · ${c.commits} commits` : "(sin commits)"}</span>
+            </span>
+          </button>
+        ))}
+      </>
+    );
+  };
   const repoGroups = useMemo(() => {
     const grouped = new Map<string, { parent: string; repos: RepositoryRow[] }>();
     for (const repo of repos ?? []) {
@@ -188,10 +282,18 @@ export function App() {
       group.repos.push(repo);
       groups.set(key, group);
     }
+    const copies = new Map<number, RepositoryRow[]>();
     const organizations = [...groups.entries()]
-      .map(([key, group]) => ({ key, ...group, repos: group.repos.sort((a, b) => (githubRemoteByRepo.get(a.id)?.name ?? "").localeCompare(githubRemoteByRepo.get(b.id)?.name ?? "", "es")) }))
+      .map(([key, group]) => {
+        const one = oneRowPerProject(group.repos);
+        one.copies.forEach((v, k) => copies.set(k, v));
+        return { key, owner: group.owner, repos: one.rows.sort((a, b) => (githubRemoteByRepo.get(a.id)?.name ?? "").localeCompare(githubRemoteByRepo.get(b.id)?.name ?? "", "es")) };
+      })
       .sort((a, b) => a.owner.localeCompare(b.owner, "es"));
-    return { organizations, withoutRemote };
+    const loose = oneRowPerProject(withoutRemote);
+    loose.copies.forEach((v, k) => copies.set(k, v));
+    loose.rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es"));
+    return { organizations, withoutRemote: loose.rows, copies };
   }, [repos, githubRemoteByRepo]);
   // An external agent's session (MCP through Lumi): its steps, and whether the window follows its reads.
   const [agentSteps, setAgentSteps] = useState<AgentStep[]>([]);
@@ -397,6 +499,17 @@ export function App() {
     }
   }, []);
 
+  /** After Organizar added repositories to the index (Almanac): the list and the duplicates report are read again. */
+  const refreshAfterIndexing = useCallback(async () => {
+    await loadRepos();
+    try {
+      setOrganizeReport(await api.duplicatesReport());
+      setOrganizeError(null);
+    } catch (e) {
+      setOrganizeError(errorText(e));
+    }
+  }, [loadRepos]);
+
   const runSearch = useCallback(() => {
     const q = query.trim();
     if (!q) {
@@ -599,6 +712,7 @@ export function App() {
         </button>
         <WindowControls />
       </header>
+      <OrganizeProgress />
 
       <div className="body">
         <nav className={`repos${repoSidebarCollapsed ? " collapsed" : ""}`} aria-label="Repositorios">
@@ -664,7 +778,68 @@ export function App() {
             <div className="t-body-sm muted empty">El índice está vacío. Pulsa «Añadir carpeta» y elige una carpeta con repositorios git; se leen sin modificarlos.</div>
           )}
           <div className="repo-list">
-            {repoView === "repositories" ? repoGroups.map((group) => {
+            {repoView === "repositories" && repos && repos.length > 0 && canonical.count === 0 && (
+              <div className="t-body-sm muted empty">{CANON_DEST} todavía no está en el índice: añádelo con «Añadir carpeta» (o pídeselo a Lumi) y la lista se ordena por él, con cada carpeta de origen debajo de su repositorio.</div>
+            )}
+            {repoView === "repositories" && canonical.count > 0 ? (
+              <>
+                {canonical.groups.map((group) => {
+                  const groupKey = `canon:${group.org}`;
+                  const collapsed = collapsedGroups[groupKey] ?? false;
+                  return (
+                    <section className="repo-group" key={groupKey}>
+                      <button className="repo-group-toggle" type="button" aria-expanded={!collapsed} title={repoParent(group.repos[0].root)} onClick={() => setCollapsedGroups((state) => ({ ...state, [groupKey]: !collapsed }))}>
+                        <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true"><ChevronDownIcon size={14} /></span>
+                        <span className="repo-group-name">{group.org}</span>
+                        <span className="repo-group-count">{group.repos.length}</span>
+                      </button>
+                      {!collapsed && group.repos.map((r) => {
+                        const [label, kind] = repoStatus(r);
+                        const copies = canonical.copies.get(r.id) ?? [];
+                        return (
+                          <div key={r.id}>
+                            <button type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
+                              <span className="repo-text">
+                                <span className="t-button name">{repoName(r.root)}</span>
+                                <span className="t-body-sm muted">
+                                  {r.head ? `${branchName(r.head_ref)} · ${r.commits}${r.commits_truncated ? "+" : ""} commits` : "(sin commits)"}
+                                  {copies.length > 0 ? ` · ${copies.length} ${copies.length === 1 ? "copia" : "copias"}` : ""}
+                                </span>
+                              </span>
+                              <Badge kind={kind}>{label}</Badge>
+                            </button>
+                            {copiesOf(r, copies)}
+                          </div>
+                        );
+                      })}
+                    </section>
+                  );
+                })}
+                {canonical.pending.length > 0 && (() => {
+                  const collapsed = collapsedGroups["canon:pending"] ?? true;
+                  return (
+                    <section className="repo-group" key="canon:pending">
+                      <button className="repo-group-toggle" type="button" aria-expanded={!collapsed} title={`Carpetas de origen sin repositorio en ${CANON_DEST} todavía`} onClick={() => setCollapsedGroups((state) => ({ ...state, "canon:pending": !collapsed }))}>
+                        <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true"><ChevronDownIcon size={14} /></span>
+                        <span className="repo-group-name">Pendiente: fuera de {CANON_DEST}</span>
+                        <span className="repo-group-count">{canonical.pending.length}</span>
+                      </button>
+                      {!collapsed && canonical.pending.map((r) => (
+                        <div key={r.id}>
+                          <button type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
+                            <span className="repo-text">
+                              <span className="t-button name">{repoName(r.root)}</span>
+                              <span className="t-body-sm muted">{r.root}</span>
+                            </span>
+                          </button>
+                          {copiesOf(r, canonical.copies.get(r.id) ?? [])}
+                        </div>
+                      ))}
+                    </section>
+                  );
+                })()}
+              </>
+            ) : repoView === "repositories" ? repoGroups.map((group) => {
               const collapsed = collapsedGroups[group.key] ?? false;
               return (
                 <section className="repo-group" key={group.key}>
@@ -719,13 +894,16 @@ export function App() {
                         const [label, kind] = repoStatus(r);
                         const remoteName = githubRemoteByRepo.get(r.id)?.name ?? repoName(r.root);
                         return (
-                          <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={`${githubRemoteByRepo.get(r.id)?.owner}/${remoteName}\n${r.root}`}>
-                            <span className="repo-text">
-                              <span className="t-button name">{remoteName}</span>
-                              <span className="t-body-sm muted">{r.root}</span>
-                            </span>
-                            <Badge kind={kind}>{label}</Badge>
-                          </button>
+                          <div key={r.id}>
+                            <button type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={`${githubRemoteByRepo.get(r.id)?.owner}/${remoteName}\n${r.root}`}>
+                              <span className="repo-text">
+                                <span className="t-button name">{remoteName}</span>
+                                <span className="t-body-sm muted">{r.root}</span>
+                              </span>
+                              <Badge kind={kind}>{label}</Badge>
+                            </button>
+                            {copiesOf(r, organizationGroups.copies.get(r.id) ?? [])}
+                          </div>
                         );
                       })}
                     </section>
@@ -744,10 +922,13 @@ export function App() {
                       {!collapsed && organizationGroups.withoutRemote.map((r) => {
                         const [label, kind] = repoStatus(r);
                         return (
-                          <button key={r.id} type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
-                            <span className="repo-text"><span className="t-button name">{repoName(r.root)}</span><span className="t-body-sm muted">{r.root}</span></span>
-                            <Badge kind={kind}>{label}</Badge>
-                          </button>
+                          <div key={r.id}>
+                            <button type="button" className={`repo-row${r.id === repoId ? " selected" : ""}`} onClick={() => setRepoId(r.id)} title={r.root}>
+                              <span className="repo-text"><span className="t-button name">{repoName(r.root)}</span><span className="t-body-sm muted">{r.root}</span></span>
+                              <Badge kind={kind}>{label}</Badge>
+                            </button>
+                            {copiesOf(r, organizationGroups.copies.get(r.id) ?? [])}
+                          </div>
                         );
                       })}
                     </section>
@@ -762,7 +943,7 @@ export function App() {
 
         <main className="workbench">
           {organizeOpen ? (
-            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} />
+            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} onIndexed={refreshAfterIndexing} />
           ) : (
             <>
               {suggestion && (

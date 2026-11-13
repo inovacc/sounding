@@ -1,7 +1,41 @@
 // Typed wrappers over the Tauri commands in crates/app/src/main.rs. The shapes
 // mirror the serde output of the Rust types field for field.
 import { invoke } from "@tauri-apps/api/core";
-import type { DuplicatesReport } from "./organize";
+import type { AlmanacAnswer, ApplyOutcome, DuplicatesReport, OrganizePlan } from "./organize";
+
+/** One Organizar apply run (or part `I/N` of a parallel one), from whichever process started it. */
+export type OrganizeRun = {
+  dest: string;
+  part: string;
+  total: number;
+  done: number;
+  failed: number;
+  project: string | null;
+  step: string | null;
+  started_at: string;
+  updated_at: string;
+  state: "running" | "finished" | "stopped";
+};
+
+/** Every apply on the index; the totals are over the running ones. */
+export type Activity = {
+  id: number;
+  label: string;
+  done: number;
+  total: number;
+  current: string | null;
+  started: number;
+  failed: boolean;
+};
+
+export type OrganizeProgress = {
+  runs: OrganizeRun[];
+  running: number;
+  done: number;
+  total: number;
+  failed: number;
+  percent: number;
+};
 
 export interface RepositoryRow {
   id: number;
@@ -12,6 +46,10 @@ export interface RepositoryRow {
   files: number;
   commits_truncated: boolean;
   scanned_at: number;
+  /** The project identity of `origin` (no credentials); null without a usable origin. */
+  origin_key: string | null;
+  /** The oldest parentless commit reachable from HEAD; null when it could not be told. */
+  root_commit: string | null;
 }
 
 /** A request that left for the platform, as its upload row keeps it: sizes, a digest and codes, never the body. */
@@ -351,6 +389,11 @@ export const api = {
   search: (query: string) => invoke<SearchResult>("search", { query }),
   scanFolder: (path: string) => invoke<ScanReport>("scan_folder", { path }),
   duplicatesReport: () => invoke<DuplicatesReport>("duplicates_report"),
+  organizePlan: (dest: string) => invoke<OrganizePlan>("organize_plan", { dest }),
+  organizeApply: (dest: string) => invoke<ApplyOutcome>("organize_apply", { dest }),
+  organizeProgress: () => invoke<OrganizeProgress>("organize_progress"),
+  activity: () => invoke<Activity[]>("activity"),
+  almanacAdd: (drive: string) => invoke<AlmanacAnswer>("almanac_add", { drive }),
   rescan: (repoIds: number[]) => invoke<ScanReport>("rescan_repositories", { repoIds }),
   removeRepository: (repoId: number) => invoke<boolean>("remove_repository", { repoId }),
 };

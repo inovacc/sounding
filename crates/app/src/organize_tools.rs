@@ -49,14 +49,20 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
         found: roots.len(),
         ..cli::ScanOutcome::default()
     };
-    for root in &roots {
-        let read = cli::read_repo(root, git::ScanLimits::default());
-        let stored = locked(index, |idx| {
-            cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
-        });
-        if let Err(error) = stored {
-            return json!({ "error": error, "found": outcome.found, "indexed": outcome.indexed });
+    let busy = crate::activity::start(format!("Indexando {path} ({} a la vez)", cli::READERS));
+    let total = roots.len() as u64;
+    busy.progress(0, total, None);
+    let mut stored: Result<(), String> = Ok(());
+    cli::read_many(&roots, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
+        if stored.is_ok() {
+            stored = locked(index, |idx| {
+                cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
+            });
         }
+        busy.progress(done as u64, total, Some(&root.to_string_lossy()));
+    });
+    if let Err(error) = stored {
+        return json!({ "error": error, "found": outcome.found, "indexed": outcome.indexed });
     }
     let errors: Vec<Value> = outcome
         .failed
@@ -73,6 +79,77 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
         "errors_total": outcome.failed.len(),
         "errors_truncated": outcome.failed.len() > MAX_ERRORS,
         "next": "Llama a repository_states para ver cuáles quedaron sin poder leer y por qué, y a duplicates_report para las copias repetidas.",
+    })
+}
+
+/// Indexes the repositories Almanac lists on `drive` (the code `sounding scan --from-almanac` runs): each root not yet
+/// in the index is read and stored, the index lock taken per repository. `on_progress(done, total)` is called after
+/// each one. A drive with `almanac` missing from the PATH answers with an `error` that says so.
+pub(crate) fn add_from_almanac(
+    index: &Mutex<Index>,
+    drive: &str,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Value {
+    let drive = drive.trim();
+    if drive.is_empty() {
+        return json!({ "error": "Indica la unidad, por ejemplo F." });
+    }
+    let roots = match cli::almanac_repos(drive) {
+        Ok(roots) => roots,
+        Err(e) => return json!({ "error": format!("{e:#}") }),
+    };
+    let known = match locked(index, |idx| {
+        cli::almanac::known_roots(idx).map_err(|e| format!("{e:#}"))
+    }) {
+        Ok(known) => known,
+        Err(error) => return json!({ "error": error }),
+    };
+    let total = roots.len();
+    let mut outcome = cli::ScanOutcome {
+        found: total,
+        ..cli::ScanOutcome::default()
+    };
+    let fresh: Vec<_> = roots
+        .iter()
+        .filter(|r| !cli::almanac::is_known(&known, r))
+        .cloned()
+        .collect();
+    let already = total - fresh.len();
+    let busy = crate::activity::start(format!(
+        "Indexando lo que Almanac conoce en {drive}: ({} a la vez)",
+        cli::READERS
+    ));
+    busy.progress(already as u64, total as u64, None);
+    on_progress(already, total);
+    let mut stored: Result<(), String> = Ok(());
+    cli::read_many(&fresh, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
+        if stored.is_ok() {
+            stored = locked(index, |idx| {
+                cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
+            });
+        }
+        busy.progress((already + done) as u64, total as u64, Some(&root.to_string_lossy()));
+        on_progress(already + done, total);
+    });
+    if let Err(error) = stored {
+        return json!({ "error": error, "found": total, "indexed": outcome.indexed });
+    }
+    let errors: Vec<Value> = outcome
+        .failed
+        .iter()
+        .take(MAX_ERRORS)
+        .map(|(root, error)| json!({ "repository": root, "error": error }))
+        .collect();
+    json!({
+        "drive": drive,
+        "found": total,
+        "indexed": outcome.indexed,
+        "unreadable_recorded": outcome.unreadable,
+        "failed": outcome.failed.len(),
+        "already_in_index": already,
+        "errors": errors,
+        "errors_truncated": outcome.failed.len() > MAX_ERRORS,
+        "next": "Llama a repository_states, duplicates_report y organize_plan para seguir con Organizar.",
     })
 }
 
@@ -214,20 +291,136 @@ pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: 
     })
 }
 
-/// Applies the plan under `dest` (optionally one project, `org/repo`). Writes repositories outside the index, so
-/// the caller runs it only through the gate (`crate::effect`). Sources are never written.
+/// Puts the person's own organizations under a root of their own (operator, 2026-11-13: B:\platform): Organizar then
+/// writes those organizations' projects there instead of under the destination. An empty `root` removes them.
+pub(crate) fn organize_set_home(
+    index: &Mutex<Index>,
+    own_path: Option<&str>,
+    root: &str,
+    orgs: &[String],
+) -> Value {
+    let root = root.trim();
+    if !root.is_empty() && !std::path::Path::new(root).is_dir() {
+        return json!({ "error": format!("{root} no es una carpeta") });
+    }
+    match with_index(index, own_path, |idx| {
+        idx.set_homes(root, orgs).map_err(|e| crate::report(&e))?;
+        idx.homes().map_err(|e| crate::report(&e))
+    }) {
+        Ok(homes) => json!({
+            "homes": homes.into_iter().map(|(org, root)| json!({ "org": org, "root": root })).collect::<Vec<_>>(),
+            "next": "Añade la carpeta al índice con add_folder para que sus repositorios cuenten; el próximo organize_plan pone esas organizaciones bajo su raíz.",
+        }),
+        Err(error) => json!({ "error": error }),
+    }
+}
+
+/// Parts an apply runs in at once when the caller does not say.
+const DEFAULT_PARTS: u64 = 4;
+const MAX_PARTS: u64 = 8;
+
+/// Every apply on the index and how far each is: what the window's progress bar shows, from any process.
+pub(crate) fn organize_progress(index: &Mutex<Index>, own_path: Option<&str>) -> Value {
+    match with_index(index, own_path, |idx| {
+        organize::progress(idx).map_err(|e| crate::report(&e))
+    }) {
+        Ok(p) => json!(p),
+        Err(error) => json!({ "error": error }),
+    }
+}
+
+/// Starts the plan's apply under `dest` in `parts` processes' worth of threads at once (split by destination path,
+/// so no two write the same target) and returns at once; `organize_progress` and the window's bar follow it. With
+/// no file-backed index (tests) it runs here and returns the outcome. Writes repositories outside the index, only
+/// under `dest`; sources are never written.
 pub(crate) fn organize_apply(
     index: &Mutex<Index>,
     own_path: Option<&str>,
     dest: &str,
     only: Option<&str>,
+    parts: Option<u64>,
 ) -> Value {
     let dest = dest.trim();
     if dest.is_empty() {
         return json!({ "error": "Indica la carpeta destino, por ejemplo D:\\repos." });
     }
     let only = only.map(str::trim).filter(|o| !o.is_empty());
-    let outcome = with_index(index, own_path, |idx| {
+    let Some(path) = own_path else {
+        return organize_apply_here(index, dest, only);
+    };
+    let parts = if only.is_some() {
+        1
+    } else {
+        parts.unwrap_or(DEFAULT_PARTS).clamp(1, MAX_PARTS)
+    };
+    let running = match with_index(index, own_path, |idx| {
+        organize::progress(idx).map_err(|e| crate::report(&e))
+    }) {
+        Ok(p) => p
+            .runs
+            .iter()
+            .filter(|r| r.state == "running" && r.dest.eq_ignore_ascii_case(dest))
+            .count(),
+        Err(error) => return json!({ "error": error }),
+    };
+    if running > 0 {
+        return json!({
+            "error": format!("Ya hay {running} parte(s) aplicando en {dest}; su avance está en organize_progress y en la barra de la ventana."),
+        });
+    }
+    let (path, dest_owned, only_owned) = (path.to_owned(), dest.to_owned(), only.map(str::to_owned));
+    std::thread::spawn(move || {
+        let busy = crate::activity::start(format!("Organizar: calculando el plan para {dest_owned}"));
+        let idx = match Index::open(Path::new(&path)) {
+            Ok(idx) => idx,
+            Err(e) => {
+                crate::activity::failed(format!("Organizar no pudo abrir el índice: {}", crate::report(&e)));
+                return;
+            }
+        };
+        let plan = match organize::plan(&idx, Path::new(&dest_owned)) {
+            Ok(plan) => plan,
+            Err(e) => {
+                crate::activity::failed(format!("Organizar no pudo calcular el plan: {}", crate::report(&e)));
+                return;
+            }
+        };
+        drop(idx);
+        if let Some(why) = &plan.refused {
+            crate::activity::failed(format!("Organizar se negó: {why}"));
+            return;
+        }
+        // From here the parts record their own runs, which the progress bar shows.
+        drop(busy);
+        let pieces = organize::split(&plan, parts);
+        std::thread::scope(|s| {
+            for (i, piece) in pieces.iter().enumerate() {
+                let (path, only) = (&path, only_owned.as_deref());
+                s.spawn(move || {
+                    if let Ok(own) = Index::open(Path::new(path)) {
+                        let _ = organize::apply_part(
+                            &own,
+                            piece,
+                            only,
+                            &format!("{}/{parts}", i + 1),
+                            &mut |_| organize::ControlFlow::Continue(()),
+                        );
+                    }
+                });
+            }
+        });
+    });
+    json!({
+        "started": true,
+        "dest": dest,
+        "parts": parts,
+        "next": "Corre en segundo plano: organize_progress dice cuántos proyectos van, de cuántos, y en qué proyecto y paso está cada parte; la ventana lo muestra en su barra de progreso.",
+    })
+}
+
+/// The apply in this thread, to its end (no file-backed index to share with other threads).
+fn organize_apply_here(index: &Mutex<Index>, dest: &str, only: Option<&str>) -> Value {
+    let outcome = with_index(index, None, |idx| {
         let plan = organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))?;
         organize::apply(idx, &plan, only, &mut |_| {
             organize::ControlFlow::Continue(())
@@ -421,7 +614,7 @@ mod tests {
         let dest = scratch("apply-dest");
         let index = Mutex::new(Index::open_in_memory().expect("index"));
         add_folder(&index, &dir.to_string_lossy(), None);
-        let out = organize_apply(&index, None, &dest.to_string_lossy(), None);
+        let out = organize_apply(&index, None, &dest.to_string_lossy(), None, None);
         assert_eq!(out["failed"], 0, "{out}");
         assert!(out["done"].as_u64().unwrap_or(0) >= 1, "{out}");
         let _ = fs::remove_dir_all(dir);

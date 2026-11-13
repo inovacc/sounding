@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod agent_chat;
 mod agents;
 mod audit;
@@ -38,7 +39,7 @@ use std::sync::Mutex;
 use domain::{CommitDiff, CommitInfo, FileEntry, WorktreeDiff};
 use index::{CommitHit, FileHit, Index, RepositoryRow};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     pub(crate) index: Mutex<Index>,
@@ -154,7 +155,13 @@ fn upload_rows(state: State<'_, AppState>, limit: i64) -> Result<Vec<index::Uplo
 
 #[tauri::command]
 fn list_repositories(state: State<'_, AppState>) -> Result<Vec<RepositoryRow>, String> {
-    with_index(&state, Index::repositories)
+    // A folder moved or removed since it was indexed is not listed: its repository, if it still exists, is listed
+    // where it is now (operator, 2026-11-13: D:\Github and the mirror moved under D:\repos\_origen).
+    let rows = with_index(&state, Index::repositories)?;
+    Ok(rows
+        .into_iter()
+        .filter(|r| Path::new(&r.root).exists())
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -298,13 +305,14 @@ struct ScanReport {
 /// index, replacing an earlier record of the same root.
 async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<ScanReport, String> {
     let snaps = tauri::async_runtime::spawn_blocking(move || {
-        roots
-            .into_iter()
-            .map(|root| {
-                let read = cli::read_repo(&root, git::ScanLimits::default());
-                (root, read)
-            })
-            .collect::<Vec<_>>()
+        let busy = activity::start(format!("Leyendo los repositorios del índice ({} a la vez)", cli::READERS));
+        let total = roots.len() as u64;
+        let mut snaps = Vec::with_capacity(roots.len());
+        cli::read_many(&roots, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
+            busy.progress(done as u64, total, Some(&root.to_string_lossy()));
+            snaps.push((root.to_path_buf(), read));
+        });
+        snaps
     })
     .await
     .map_err(|e| report(&e))?;
@@ -357,6 +365,135 @@ fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, Str
         .lock()
         .map_err(|_| "index lock poisoned".to_owned())?;
     organize_view::report_for(&idx)
+}
+
+/// One Organizar run at a time: a plan applied twice at once would race on the same targets.
+static ORGANIZE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Releases [`ORGANIZE_BUSY`] when the run ends, however it ends.
+struct OrganizeBusy;
+
+impl OrganizeBusy {
+    fn take() -> Result<Self, String> {
+        use std::sync::atomic::Ordering;
+        ORGANIZE_BUSY
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "Ya hay un plan aplicándose; espera a que termine.".to_owned())
+    }
+}
+
+impl Drop for OrganizeBusy {
+    fn drop(&mut self) {
+        ORGANIZE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The destination plan: where each indexed project goes under `dest`. The decisions are `organize::plan`'s, the same
+/// ones `sounding plan` and Lumi's `organize_plan` print. Reads the index and the destination; writes nothing. Runs on
+/// a connection of its own so the window's stays free.
+#[tauri::command]
+async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organize::Plan, String> {
+    let dest = dest.trim().to_owned();
+    if dest.is_empty() {
+        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+    }
+    let db = state.index_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
+        organize::plan(&idx, Path::new(&dest)).map_err(|e| report(&e))
+    })
+    .await
+    .map_err(|e| report(&e))?
+}
+
+/// Applies the plan under `dest`: what `sounding apply` and Lumi's `organize_apply` run. It creates repositories and
+/// refs only under the destination, never overwrites and never writes a source, so it is not destructive and takes no
+/// PIN (operator, 2026-11-12). Progress goes out as `organize-apply` events: `{ kind: "project", key, n, total }`
+/// before each project that writes and `{ kind: "step", key, step, skipped }` for each of its steps.
+#[tauri::command]
+async fn organize_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dest: String,
+) -> Result<organize::Outcome, String> {
+    let dest = dest.trim().to_owned();
+    if dest.is_empty() {
+        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+    }
+    let busy = OrganizeBusy::take()?;
+    let db = state.index_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _busy = busy;
+        let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
+        let plan = organize::plan(&idx, Path::new(&dest)).map_err(|e| report(&e))?;
+        let total = plan
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.action,
+                    organize::Action::Create | organize::Action::AddBranches
+                ) || (i.action == organize::Action::Recoverable && i.target.is_some())
+            })
+            .count();
+        let mut n = 0usize;
+        organize::apply(&idx, &plan, None, &mut |event| {
+            let payload = match event {
+                organize::Event::Project { key } => {
+                    n += 1;
+                    serde_json::json!({ "kind": "project", "key": key, "n": n, "total": total })
+                }
+                organize::Event::Step { project, step, skipped } => {
+                    serde_json::json!({ "kind": "step", "key": project, "step": step, "skipped": skipped })
+                }
+            };
+            let _ = app.emit("organize-apply", payload);
+            organize::ControlFlow::Continue(())
+        })
+        .map_err(|e| report(&e))
+    })
+    .await
+    .map_err(|e| report(&e))?
+}
+
+/// What the window is doing right now (an index walk, a Lumi turn for a session, an Organizar plan), for the
+/// activity line; operator, 2026-11-13.
+#[tauri::command]
+fn activity() -> Vec<activity::Activity> {
+    activity::current()
+}
+
+/// Every Organizar apply on this index and how far each is, whoever started it (this window, Lumi or the command
+/// line): the rows of `organize_runs`. The progress bar polls it. Reads the index on a connection of its own.
+#[tauri::command]
+async fn organize_progress(state: State<'_, AppState>) -> Result<organize::Progress, String> {
+    let db = state.index_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
+        organize::progress(&idx).map_err(|e| report(&e))
+    })
+    .await
+    .map_err(|e| report(&e))?
+}
+
+/// Indexes the repositories Almanac lists on `drive` (what `sounding scan --from-almanac` runs). Progress goes out as
+/// `organize-almanac` events `{ done, total }`. An `error` in the answer says why nothing was added, for instance that
+/// `almanac` is not on the PATH.
+#[tauri::command]
+async fn almanac_add(app: AppHandle, drive: String) -> Result<serde_json::Value, String> {
+    let handle = app;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
+        organize_tools::add_from_almanac(&state.index, &drive, &mut |done, total| {
+            let _ = handle.emit(
+                "organize-almanac",
+                serde_json::json!({ "done": done, "total": total }),
+            );
+        })
+    })
+    .await
+    .map_err(|e| report(&e))
 }
 
 /// Reads the given indexed repositories again; an empty list means all of them.
@@ -1177,6 +1314,11 @@ fn main() {
             search,
             scan_folder,
             duplicates_report,
+            organize_plan,
+            organize_apply,
+            organize_progress,
+            activity,
+            almanac_add,
             rescan_repositories,
             remove_repository,
             lumi_status,

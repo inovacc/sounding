@@ -410,6 +410,16 @@ pub(crate) fn is_granted(session: &str) -> bool {
         .any(|g| g.session == session && g.until > now)
 }
 
+/// The build-semaphore notices sessions on this machine broadcast to every inbox (`BUILD?`, `BUILD-START`, `BUILD-END`,
+/// `BUILDING`). Sounding never compiles, so they are dropped: no turn for Lumi, no bubble in the chat. Operator,
+/// 2026-11-13: the chat filled with them and Lumi spent turns answering them.
+fn is_build_notice(text: &str) -> bool {
+    let t = text.trim_start();
+    ["BUILD?", "BUILD-START", "BUILD-END", "BUILDING"]
+        .iter()
+        .any(|p| t.starts_with(p))
+}
+
 fn inbound(app: &AppHandle, frame: &Value) {
     if frame["type"] == "control" {
         let action = frame["action"].as_str().unwrap_or("");
@@ -430,6 +440,9 @@ fn inbound(app: &AppHandle, frame: &Value) {
     let Some(m) = parse_message(frame) else {
         return;
     };
+    if is_build_notice(&m.text) {
+        return;
+    }
     let message = if m.id.is_empty() {
         crate::agents::ulid()
     } else {
@@ -488,6 +501,7 @@ fn inbound(app: &AppHandle, frame: &Value) {
 
 /// Carries out a granted session's order and sends the answer back to it.
 async fn act(app: AppHandle, s: Session, text: String, message: String) {
+    let _busy = crate::activity::start(format!("Lumi atiende un mensaje de la sesión {}", s.name));
     let reply = if crate::selfcheck::is_order(&text) {
         let progress = |done: usize, total: usize, current: &str| {
             step(
@@ -788,6 +802,16 @@ pub(crate) fn own_inbox() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_notices_are_dropped_and_other_messages_are_not() {
+        assert!(is_build_notice("BUILD? amber wants to compile amber 83-A -j2."));
+        assert!(is_build_notice("  BUILD-START hubblr x -j1"));
+        assert!(is_build_notice("BUILD-END docket cli exit=0"));
+        assert!(is_build_notice("BUILDING sounding since 07:00"));
+        assert!(!is_build_notice("organize_apply D:\\repos"));
+        assert!(!is_build_notice("the BUILD? word later in a sentence"));
+    }
 
     #[test]
     fn a_wrapped_message_gives_its_sender_and_text() {

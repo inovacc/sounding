@@ -105,6 +105,10 @@ pub enum AddKind {
     Wip,
     /// A commit tip recovered from a source with objects and no refs: `recuperado/<12 characters of the id>`.
     Recovered,
+    /// Operator, 2026-11-13, for the person's own organizations: the target's existing branch `name` moves forward to
+    /// the source's commit when that commit descends from it (fast-forward, nothing of the target is lost); when the
+    /// two diverged, the source's commit becomes the `fallback` branch instead and the target's branch is not touched.
+    Advance,
 }
 
 /// A ref the target must get.
@@ -120,6 +124,9 @@ pub struct BranchAdd {
     pub source_ref: Option<String>,
     /// The commit as the index knew it; apply reads the source again.
     pub oid: Option<String>,
+    /// For [`AddKind::Advance`]: the branch the commit gets when it does not descend from the target's branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// A copy of the project other than the canonical one.
@@ -178,13 +185,27 @@ pub struct Plan {
 pub struct PlanOptions {
     /// The folder under the destination for repositories with no usable origin.
     pub owner: String,
+    /// Organizations that live under a root of their own instead of the destination (`org`, `root`); empty means
+    /// "read them from the index" (operator, 2026-11-13: B:\platform for the person's own organizations).
+    pub homes: Vec<(String, PathBuf)>,
 }
 
 impl Default for PlanOptions {
     fn default() -> Self {
         Self {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
+            homes: Vec::new(),
         }
+    }
+}
+
+impl PlanOptions {
+    /// The folder that holds `org`'s repositories: its own root when it has one, else the destination.
+    fn root_for<'a>(&'a self, dest: &'a Path, org: &str) -> &'a Path {
+        self.homes
+            .iter()
+            .find(|(o, _)| o.eq_ignore_ascii_case(org))
+            .map_or(dest, |(_, r)| r.as_path())
     }
 }
 
@@ -201,7 +222,27 @@ pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan, OrganizeError> {
-    let rows = index.repositories()?;
+    // A folder that is no longer on disk (moved or removed since it was indexed) is not a source: nothing can be read
+    // from it. Operator, 2026-11-13: D:\Github and Downloads\mirror were moved under D:\repos\_origen and indexed there.
+    let rows: Vec<_> = index
+        .repositories()?
+        .into_iter()
+        .filter(|r| Path::new(&r.root).exists())
+        .collect();
+    let loaded;
+    let opts = if opts.homes.is_empty() {
+        loaded = PlanOptions {
+            owner: opts.owner.clone(),
+            homes: index
+                .homes()?
+                .into_iter()
+                .map(|(o, r)| (o, PathBuf::from(r)))
+                .collect(),
+        };
+        &loaded
+    } else {
+        opts
+    };
     let mut plan = Plan {
         generated_at: now_rfc3339(),
         dest: dest.to_string_lossy().into_owned(),
@@ -293,7 +334,11 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         ));
     }
 
-    for u in index.unreadable()? {
+    for u in index
+        .unreadable()?
+        .into_iter()
+        .filter(|u| Path::new(&u.root).exists())
+    {
         items.push(match u.state {
             UnreadableState::Empty | UnreadableState::BrokenLock => {
                 if has_files(Path::new(&u.root)) {
@@ -610,6 +655,7 @@ fn copy_adds(
     copy: &Copy,
     row: &RepositoryRow,
     dest: Option<&DestRepo>,
+    own: bool,
     notes: &mut Vec<String>,
 ) -> Vec<BranchAdd> {
     let mut adds = Vec::new();
@@ -624,6 +670,23 @@ fn copy_adds(
             continue;
         };
         let name = format!("copia/{}/{}", copy.slug, branch.name);
+        // One of the person's own organizations: a branch the target already has moves forward when it can.
+        if own
+            && let Some(d) = dest
+            && d.heads.contains_key(&branch.name)
+            && !parse_oid(&oid).is_some_and(|o| d.represented(o))
+            && !ref_exists(&name)
+        {
+            adds.push(BranchAdd {
+                name: branch.name.clone(),
+                kind: AddKind::Advance,
+                fallback: Some(name),
+                source: copy.root.clone(),
+                source_ref: Some(format!("refs/heads/{}", branch.name)),
+                oid: Some(oid),
+            });
+            continue;
+        }
         if let Some(d) = dest
             && (parse_oid(&oid).is_some_and(|o| d.represented(o)) || ref_exists(&name))
         {
@@ -635,6 +698,7 @@ fn copy_adds(
         adds.push(BranchAdd {
             name,
             kind: AddKind::Branch,
+            fallback: None,
             source: copy.root.clone(),
             source_ref: Some(format!("refs/heads/{}", branch.name)),
             oid: Some(oid),
@@ -650,6 +714,7 @@ fn copy_adds(
                 adds.push(BranchAdd {
                     name,
                     kind: AddKind::Stash,
+                    fallback: None,
                     source: copy.root.clone(),
                     source_ref: None,
                     oid: Some(stash.oid),
@@ -663,11 +728,29 @@ fn copy_adds(
             copy.root
         ));
     } else if row.dirty_count.is_some_and(|n| n > 0) {
-        let name = format!("copia/{}/wip", copy.slug);
+        // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
+        // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
+        let existing: Vec<&str> = adds
+            .iter()
+            .map(|a| a.name.as_str())
+            .chain(dest.into_iter().flat_map(|d| {
+                d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))
+            }))
+            .collect();
+        let collides =
+            |n: &str| existing.iter().any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")));
+        let name = (0..)
+            .map(|i| match i {
+                0 => format!("copia/{}/wip", copy.slug),
+                i => format!("copia/{}/wip-{i}", copy.slug),
+            })
+            .find(|n| !collides(n))
+            .unwrap_or_default();
         if !ref_exists(&name) {
             adds.push(BranchAdd {
                 name,
                 kind: AddKind::Wip,
+                fallback: None,
                 source: copy.root.clone(),
                 source_ref: None,
                 oid: None,
@@ -683,6 +766,7 @@ fn canonical_adds(
     index: &Index,
     row: &RepositoryRow,
     dest: &DestRepo,
+    own: bool,
     notes: &mut Vec<String>,
 ) -> Vec<BranchAdd> {
     let slug = slug(&row.root, None);
@@ -705,6 +789,17 @@ fn canonical_adds(
         } else {
             short.to_owned()
         };
+        if own && dest.heads.contains_key(short) && !dest.refs.contains(&format!("refs/heads/{name}")) {
+            adds.push(BranchAdd {
+                name: short.to_owned(),
+                kind: AddKind::Advance,
+                fallback: Some(name),
+                source: row.root.clone(),
+                source_ref: Some(r.name.clone()),
+                oid: Some(oid),
+            });
+            continue;
+        }
         if dest.refs.contains(&format!("refs/heads/{name}")) {
             notes.push(format!("{name} ya existe con otro destino: no se toca"));
             continue;
@@ -712,6 +807,7 @@ fn canonical_adds(
         adds.push(BranchAdd {
             name,
             kind: AddKind::Branch,
+            fallback: None,
             source: row.root.clone(),
             source_ref: Some(r.name.clone()),
             oid: Some(oid),
@@ -729,6 +825,8 @@ fn project_item(
 ) -> Item {
     let row = c.canonical;
     let org = c.org.clone().unwrap_or_else(|| opts.owner.clone());
+    // The person's own organizations (a root of their own): their branches move forward instead of only gaining copies.
+    let own = opts.root_for(dest, &org) != dest;
     let mut item = Item {
         key: c.key.clone(),
         org: Some(org.clone()),
@@ -768,7 +866,7 @@ fn project_item(
     }
     // Without an origin two repositories of one folder name are not one project unless they share history.
     let root_commit = c.key.strip_prefix("root:").map(str::to_owned);
-    let target = namer.pick(&dest.join(&org).join(&c.repo), |existing| {
+    let target = namer.pick(&opts.root_for(dest, &org).join(&org).join(&c.repo), |existing| {
         match (
             &root_commit,
             c.key.starts_with("github:") || !c.key.contains(':'),
@@ -801,7 +899,7 @@ fn project_item(
     let mut notes = Vec::new();
     let mut adds = Vec::new();
     if let Some(d) = &existing {
-        adds.extend(canonical_adds(index, row, d, &mut notes));
+        adds.extend(canonical_adds(index, row, d, own, &mut notes));
     }
     for k in &c.copies {
         if k.verdict == Verdict::Redundant {
@@ -820,6 +918,7 @@ fn project_item(
             k,
             &copy_row,
             existing.as_ref(),
+            own,
             &mut notes,
         ));
     }
@@ -892,7 +991,7 @@ fn recoverable_item(
         );
     }
     let key = item.key.clone();
-    let target = namer.pick(&dest.join(&org).join(&repo), |existing| {
+    let target = namer.pick(&opts.root_for(dest, &org).join(&org).join(&repo), |existing| {
         unfinished_create(index, dest, &key)
             || is_empty_dir(existing)
             || recover::holds_all(existing, &rec.tips)
@@ -922,6 +1021,7 @@ fn recoverable_item(
         item.branches.push(BranchAdd {
             name: recover::branch_name(&t.oid),
             kind: AddKind::Recovered,
+            fallback: None,
             source: root.to_owned(),
             source_ref: None,
             oid: Some(t.oid.to_hex()),
@@ -981,7 +1081,7 @@ fn no_history_item(
             format!("el nombre {org}/{repo} no es una carpeta segura"),
         );
     }
-    let target = namer.pick(&dest.join(&org).join(&repo), |_| true);
+    let target = namer.pick(&opts.root_for(dest, &org).join(&org).join(&repo), |_| true);
     item.target = Some(target.to_string_lossy().into_owned());
     if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &item.key) {
         match DestRepo::open(&target) {
@@ -1019,6 +1119,17 @@ mod tests {
         for good in ["omni", "my repo", "a-b_c.d"] {
             assert!(safe_component(good), "{good:?}");
         }
+    }
+
+    #[test]
+    fn an_organization_with_a_home_goes_there_and_the_rest_to_the_destination() {
+        let opts = PlanOptions {
+            owner: OWNER_WITHOUT_ORIGIN.to_owned(),
+            homes: vec![("inovacc".to_owned(), PathBuf::from(r"B:\platform"))],
+        };
+        let dest = Path::new(r"D:\repos");
+        assert_eq!(opts.root_for(dest, "InovAcc"), Path::new(r"B:\platform"));
+        assert_eq!(opts.root_for(dest, "tauri-apps"), dest);
     }
 
     #[test]

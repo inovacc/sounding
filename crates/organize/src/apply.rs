@@ -132,6 +132,112 @@ pub fn apply(
     only: Option<&str>,
     on_event: &mut dyn FnMut(&Event<'_>) -> Flow<()>,
 ) -> Result<Outcome, OrganizeError> {
+    apply_part(index, plan, only, "1/1", on_event)
+}
+
+/// What apply writes for `item`: `crear`, `añadir ramas`, and a `recuperable` that has a target.
+pub(crate) fn writes(item: &Item) -> bool {
+    matches!(item.action, Action::Create | Action::AddBranches)
+        || (item.action == Action::Recoverable && item.target.is_some())
+}
+
+/// The part of `parts` a plan item belongs to: FNV-1a over its destination path (its key when it has none),
+/// lowercased and forward-slashed, so every process agrees and one target always lands in one part.
+pub fn shard_of(item: &Item, parts: u64) -> u64 {
+    let text = item.target.as_deref().unwrap_or(&item.key);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.replace('\\', "/").to_lowercase().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h % parts.max(1)
+}
+
+/// `plan` cut into `parts` plans by destination path ([`shard_of`]): applied at the same time, no two write the
+/// same target.
+pub fn split(plan: &Plan, parts: u64) -> Vec<Plan> {
+    (0..parts.max(1))
+        .map(|p| {
+            let mut part = plan.clone();
+            part.items.retain(|i| shard_of(i, parts) == p);
+            part
+        })
+        .collect()
+}
+
+/// How often a run says it is alive while a long step runs.
+const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// [`apply`] as part `part` (`I/N`, or `1/1`) of a run: the run is recorded in the index (`organize_runs`) with the
+/// projects it will write, where it is, and a heartbeat, so any window on the same index shows its progress.
+///
+/// # Errors
+/// As [`apply`].
+pub fn apply_part(
+    index: &Index,
+    plan: &Plan,
+    only: Option<&str>,
+    part: &str,
+    on_event: &mut dyn FnMut(&Event<'_>) -> Flow<()>,
+) -> Result<Outcome, OrganizeError> {
+    if plan.refused.is_some() {
+        return apply_tracked(index, plan, only, None, on_event);
+    }
+    let total = plan
+        .items
+        .iter()
+        .filter(|i| writes(i) && only.is_none_or(|o| selected(i, o)))
+        .count();
+    let run = index
+        .run_start(&plan.dest, part, i64::try_from(total).unwrap_or(i64::MAX), &now_rfc3339())
+        .ok();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let out = std::thread::scope(|s| {
+        if let (Some(id), Some(path)) = (run, index.path()) {
+            let stop = &stop;
+            s.spawn(move || {
+                let Ok(own) = Index::open(Path::new(&path)) else {
+                    return;
+                };
+                let mut waited = std::time::Duration::ZERO;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    waited += std::time::Duration::from_millis(250);
+                    if waited >= HEARTBEAT {
+                        waited = std::time::Duration::ZERO;
+                        let _ = own.run_beat(id, &now_rfc3339());
+                    }
+                }
+            });
+        }
+        let out = apply_tracked(index, plan, only, run, on_event);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    });
+    if let Some(id) = run {
+        let _ = index.run_finish(id, &now_rfc3339());
+    }
+    out
+}
+
+fn apply_tracked(
+    index: &Index,
+    plan: &Plan,
+    only: Option<&str>,
+    run_id: Option<i64>,
+    on_event: &mut dyn FnMut(&Event<'_>) -> Flow<()>,
+) -> Result<Outcome, OrganizeError> {
+    // Progress is recorded best effort: a run that cannot write its row still applies.
+    let on_event = &mut |event: &Event<'_>| {
+        if let Some(id) = run_id {
+            let (project, step) = match event {
+                Event::Project { key } => (*key, ""),
+                Event::Step { project, step, .. } => (*project, *step),
+            };
+            let _ = index.run_at(id, project, step, &now_rfc3339());
+        }
+        on_event(event)
+    };
     if let Some(why) = &plan.refused {
         return Err(OrganizeError::Refused(why.clone()));
     }
@@ -175,9 +281,7 @@ pub fn apply(
             error: None,
             reason: None,
         };
-        let writes = matches!(item.action, Action::Create | Action::AddBranches)
-            || (item.action == Action::Recoverable && item.target.is_some());
-        if !writes {
+        if !writes(item) {
             r.reason = Some(item.reason.clone());
             out.projects.push(r);
             continue;
@@ -208,6 +312,11 @@ pub fn apply(
             }
         }
         let stop = r.status == ProjectStatus::Cancelled;
+        if let Some(id) = run_id
+            && !stop
+        {
+            let _ = index.run_project_end(id, r.status == ProjectStatus::Failed, &now_rfc3339());
+        }
         out.projects.push(r);
         if stop {
             break;
@@ -282,9 +391,20 @@ impl Run<'_, '_> {
     fn item(&mut self) -> Result<(), Stop> {
         let item = self.item;
         let target = PathBuf::from(item.target.as_deref().ok_or("el plan no da destino")?);
-        let rel = target.strip_prefix(self.dest).map_err(|_| {
-            Stop::Failed(format!("{} no está dentro del destino", target.display()))
-        })?;
+        // A target lies under the destination, or under the root of one of the person's own organizations
+        // (operator, 2026-11-13: B:\platform); the same safe-path check holds for both.
+        let homes = self.index.homes()?;
+        let rel = target
+            .strip_prefix(self.dest)
+            .ok()
+            .or_else(|| {
+                homes
+                    .iter()
+                    .find_map(|(_, root)| target.strip_prefix(Path::new(root)).ok())
+            })
+            .ok_or_else(|| {
+                Stop::Failed(format!("{} no está dentro del destino", target.display()))
+            })?;
         if rel
             .components()
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
@@ -314,10 +434,9 @@ impl Run<'_, '_> {
                 .filter(|a| a.kind != AddKind::Wip)
                 .collect();
             if !refs.is_empty() {
-                let names: Vec<String> = refs.iter().map(|a| a.name.clone()).collect();
                 self.step(
                     &format!("refs:{source}"),
-                    || refs_exist(&target, &names),
+                    || adds_present(&target, &refs),
                     || import_refs(source, &refs, &target),
                 )?;
             }
@@ -483,6 +602,36 @@ impl Run<'_, '_> {
 
 fn has_head(target: &Path) -> bool {
     git::open_repository(target).is_ok_and(|r| r.head().is_ok())
+}
+
+/// Whether every add of a step is already in the target: a new ref by its name; an [`AddKind::Advance`] by the branch
+/// being at the planned commit or its fallback branch existing.
+fn adds_present(target: &Path, adds: &[&BranchAdd]) -> bool {
+    let plain: Vec<String> = adds
+        .iter()
+        .filter(|a| a.kind != AddKind::Advance)
+        .map(|a| a.name.clone())
+        .collect();
+    if !refs_exist(target, &plain) {
+        return false;
+    }
+    if adds.iter().all(|a| a.kind != AddKind::Advance) {
+        return true;
+    }
+    let Ok(r) = git::open_repository(target) else {
+        return false;
+    };
+    adds.iter().filter(|a| a.kind == AddKind::Advance).all(|a| {
+        let at = r
+            .find_reference(&format!("refs/heads/{}", a.name))
+            .ok()
+            .and_then(|b| b.target())
+            .map(|o| o.to_string());
+        (at.is_some() && at == a.oid)
+            || a.fallback
+                .as_ref()
+                .is_some_and(|f| r.find_reference(&format!("refs/heads/{f}")).is_ok())
+    })
 }
 
 fn refs_exist(target: &Path, short_names: &[String]) -> bool {
@@ -722,9 +871,12 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
         }
     };
     let mut wanted = Vec::new();
+    let mut advances = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch, Some(r), _) => src.find_reference(r)?.peel(ObjectType::Commit)?.id(),
+            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+                src.find_reference(r)?.peel(ObjectType::Commit)?.id()
+            }
             (AddKind::Stash, _, Some(oid)) => {
                 let oid = Oid::from_str(oid)?;
                 src.find_commit(oid)?;
@@ -737,20 +889,95 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                 )));
             }
         };
-        wanted.push((format!("refs/heads/{}", add.name), oid));
+        if add.kind == AddKind::Advance {
+            advances.push((*add, oid));
+        } else {
+            wanted.push((format!("refs/heads/{}", add.name), oid));
+        }
     }
-    let commits: Vec<Oid> = wanted.iter().map(|(_, o)| *o).collect();
+    let commits: Vec<Oid> = wanted
+        .iter()
+        .map(|(_, o)| *o)
+        .chain(advances.iter().map(|(_, o)| *o))
+        .collect();
     pack(&src, &dst, &commits, &[])?;
     let mut stats = Stats::default();
     let mut ok = Vec::new();
+    for (add, oid) in &advances {
+        if let Some(name) = advance(&dst, add, *oid, &mut stats)? {
+            ok.push((name, *oid));
+        }
+    }
     for (name, oid) in &wanted {
         if set_ref(&dst, name, *oid, &mut stats)? {
             ok.push((name.clone(), *oid));
         }
     }
     verify_refs(&dst, &ok, &mut stats)?;
-    stats.detail = format!("{} refs de {source}", wanted.len());
+    stats.detail = if advances.is_empty() {
+        format!("{} refs de {source}", wanted.len())
+    } else {
+        format!(
+            "{} refs de {source}, {} ramas propias revisadas para avanzar",
+            wanted.len(),
+            advances.len()
+        )
+    };
     Ok(stats)
+}
+
+/// [`AddKind::Advance`] on a files-backed target. Operator, 2026-11-13: the person's own branch moves forward to `oid`
+/// only when `oid` descends from where it is, so nothing of the target is lost; a branch checked out in the target's
+/// working tree moves only with no uncommitted changes, and its files move with it. Otherwise `oid` goes to the
+/// fallback branch, create-only. Returns the ref written (to read it back), or `None` when nothing was written.
+fn advance(dst: &Repository, add: &BranchAdd, oid: Oid, stats: &mut Stats) -> Result<Option<String>, Stop> {
+    let name = format!("refs/heads/{}", add.name);
+    let current = match dst.find_reference(&name) {
+        Ok(r) => r.target(),
+        Err(e) if e.code() == ErrorCode::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let Some(current) = current else {
+        // the branch is gone since the plan: creating it loses nothing
+        return Ok(set_ref(dst, &name, oid, stats)?.then_some(name));
+    };
+    if current == oid || dst.graph_descendant_of(current, oid)? {
+        stats.present += 1;
+        return Ok(None);
+    }
+    let why = if dst.graph_descendant_of(oid, current)? {
+        let checked_out = !dst.is_bare()
+            && dst
+                .head()
+                .ok()
+                .and_then(|h| h.name().map(str::to_owned))
+                .is_some_and(|h| h == name);
+        if !checked_out {
+            dst.reference_matching(&name, oid, true, current, "organizar: avance (fast-forward)")?;
+            stats.written += 1;
+            return Ok(Some(name));
+        }
+        let mut opts = git2::StatusOptions::new();
+        opts.include_untracked(false).include_ignored(false);
+        if dst.statuses(Some(&mut opts))?.is_empty() {
+            let tree = dst.find_commit(oid)?.tree()?;
+            let mut co = git2::build::CheckoutBuilder::new();
+            co.safe();
+            dst.checkout_tree(tree.as_object(), Some(&mut co))?;
+            dst.reference_matching(&name, oid, true, current, "organizar: avance (fast-forward)")?;
+            stats.written += 1;
+            return Ok(Some(name));
+        }
+        "está abierta en el destino con cambios sin confirmar"
+    } else {
+        "las dos tienen commits propios (divergen)"
+    };
+    let Some(fallback) = add.fallback.as_ref().map(|f| format!("refs/heads/{f}")) else {
+        stats.conflicts.push(format!("{name}: {why}; sin rama de reserva, no se toca"));
+        return Ok(None);
+    };
+    stats.conflicts.push(format!("{name}: {why}; queda como {fallback}"));
+    Ok(set_ref(dst, &fallback, oid, stats)?.then_some(fallback))
 }
 
 /// [`import_refs`] for a reftable target: the objects each branch needs are copied into its object store, each ref is
@@ -764,7 +991,9 @@ fn import_refs_reftable(
     let mut wanted = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch, Some(r), _) => src.find_reference(r)?.peel(ObjectType::Commit)?.id(),
+            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+                src.find_reference(r)?.peel(ObjectType::Commit)?.id()
+            }
             (AddKind::Stash, _, Some(oid)) => {
                 let oid = Oid::from_str(oid)?;
                 src.find_commit(oid)?;
@@ -777,7 +1006,12 @@ fn import_refs_reftable(
                 )));
             }
         };
-        wanted.push((format!("refs/heads/{}", add.name), oid));
+        // a reftable target has no move-forward write yet: an own branch's commit goes to its fallback branch
+        let name = match (&add.kind, &add.fallback) {
+            (AddKind::Advance, Some(f)) => f,
+            _ => &add.name,
+        };
+        wanted.push((format!("refs/heads/{name}"), oid));
     }
     let done = reftable::import(src, dst, &wanted)?;
     Ok(Stats {
@@ -888,11 +1122,13 @@ fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid
     for entry in entries {
         let ft = entry.file_type()?;
         let name = entry.file_name();
-        if ft.is_symlink() {
+        // `.git` is never content, as a folder or as the file a submodule or worktree leaves (a git tree refuses
+        // the name; journal 2026-11-13: issrc, etcher, gpt-code-clippy failed on it)
+        if ft.is_symlink() || name.eq_ignore_ascii_case(".git") {
             continue;
         }
         if ft.is_dir() {
-            if name == ".git" || git::is_skipped(&name) {
+            if git::is_skipped(&name) {
                 continue;
             }
             if let Some(sub) = tree_of(dst, &entry.path(), files)? {

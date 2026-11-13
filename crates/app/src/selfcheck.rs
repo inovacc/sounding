@@ -49,6 +49,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
     ("ventana:duplicates_report", "Organizar: copias repetidas"),
+    ("ventana:organize_plan", "Organizar: plan"),
+    ("ventana:organize_apply", "Organizar: aplicar"),
+    ("ventana:organize_progress", "Organizar: barra de avance"),
+    ("ventana:almanac_add", "Organizar: añadir desde Almanac"),
     ("ventana:rescan_repositories", "Actualizar"),
     ("ventana:remove_repository", "Quitar repositorio"),
     ("ventana:repository_insights", "Métricas y Hallazgos"),
@@ -155,10 +159,12 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Lumi: herramienta propia",
     ),
     ("lumi:add_folder", "Lumi: herramienta propia"),
+    ("lumi:add_from_almanac", "Lumi: herramienta propia"),
     ("lumi:duplicates_report", "Lumi: herramienta propia"),
     ("lumi:repository_states", "Lumi: herramienta propia"),
     ("lumi:organize_plan", "Lumi: herramienta propia"),
     ("lumi:organize_apply", "Lumi: herramienta propia"),
+    ("lumi:organize_progress", "Lumi: herramienta propia"),
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
     ("lumi:knowledge_index", "Lumi: herramienta propia"),
     ("lumi:knowledge_search", "Lumi: herramienta propia"),
@@ -187,8 +193,12 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "ventana:rescan_repositories"
         | "ventana:remove_repository"
         | "cli:scan"
-        | "lumi:add_folder" => "escribe en el índice",
-        "cli:apply" | "lumi:organize_apply" => {
+        | "lumi:add_folder"
+        | "lumi:add_from_almanac"
+        | "ventana:almanac_add" => "escribe en el índice",
+        "ventana:organize_plan" => "calcula el plan contra un destino elegido por la persona; lo ejercita lumi:organize_plan",
+        "ventana:organize_progress" => "lee las mismas filas que lumi:organize_progress, que lo ejercita",
+        "cli:apply" | "lumi:organize_apply" | "ventana:organize_apply" => {
             "crea repositorios bajo el destino, fuera del índice: solo con el permiso de la persona"
         }
         "ventana:knowledge_generate" => {
@@ -1269,6 +1279,11 @@ pub(crate) async fn run(
                         Err(_) => fail("la salida no es JSON".to_owned()),
                     },
                     Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "lumi:organize_progress" => match lumi_tool(app, &rows, r.id, "organize_progress", json!({})).await {
+                    Ok((v, ..)) if v["runs"].is_array() => pass(format!("{} partes corriendo, {} %", v["running"], v["percent"])),
+                    Ok((v, ..)) => fail(format!("respuesta inesperada: {v}")),
+                    Err(e) => fail(e),
                 },
                 "lumi:duplicates_report" => match lumi_tool(app, &rows, r.id, "duplicates_report", json!({})).await {
                     Ok((v, ..)) if v["projects"].is_array() && v["not_built"].is_string() => pass(format!("{} proyectos con copias repetidas", v["projects_total"])),

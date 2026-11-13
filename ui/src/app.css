@@ -431,6 +431,10 @@ p { margin: 0; }
 .org-role { width: 96px; flex: none; }
 .org-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .org-copy { display: flex; flex-direction: column; }
+.org-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.org-field { width: 240px; max-width: 100%; }
+.org-counts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.org-counts-pad { padding: var(--space-3) var(--space-4); }
 .org-reasons { margin: 0; padding: 0 var(--space-4) var(--space-2) calc(96px + var(--space-4) + var(--space-3)); }
 
 /* An agent session in Lumi's message list (spec 13 section 4, "Messages"): the agent's bubble on the left with its
@@ -442,3 +446,33 @@ p { margin: 0; }
 .agent-bubble-label { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-1); white-space: normal; }
 .agent-step.host-card { align-self: stretch; border: 1px dashed var(--border-border); }
 .lumi-msg.activity.active { border-color: var(--app-accent); }
+
+/* Organizar progress bar under the top bar: any apply running on this index, from any process. */
+.organize-progress { flex: none; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--surface-panel); border-bottom: 1px solid var(--border-border); color: var(--content-text); }
+.organize-progress-error { color: var(--danger-hover-fg); }
+.organize-progress-head { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.organize-progress-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.organize-progress-toggle { flex: none; color: var(--content-muted); }
+.organize-progress-pulse { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: organize-pulse 1.2s ease-in-out infinite; }
+@keyframes organize-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+.organize-progress-bar { height: 4px; border-radius: 2px; background: var(--border-border); overflow: hidden; }
+.organize-progress-fill { height: 100%; background: var(--accent); transition: width .4s ease; }
+.organize-runs { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.organize-run { display: grid; grid-template-columns: 5.5em 11em minmax(0, 1fr); gap: var(--space-3); color: var(--content-muted); }
+.organize-run-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.organize-run-running .organize-run-where { color: var(--content-text); }
+.organize-run-stopped .organize-run-where { color: var(--danger-hover-fg); }
+.repo-copies-toggle { display: block; width: 100%; padding: 0 var(--space-4) var(--space-2) calc(var(--space-4) + 12px); background: none; border: 0; text-align: left; cursor: pointer; font: inherit; }
+.repo-copies-toggle:hover { color: var(--content-text); }
+.repo-copy { padding-left: calc(var(--space-4) + 12px); }
+.repo-copy .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Activity line under the top bar (operator, 2026-11-13): what runs now, or "Nada en ejecución". */
+.activity-lines { display: flex; flex-direction: column; border-bottom: 1px solid var(--border, rgba(127,127,127,.25)); }
+.activity-line { display: flex; align-items: center; gap: 8px; padding: 4px 12px; min-width: 0; flex-wrap: wrap; }
+.activity-idle { border-bottom: 1px solid var(--border, rgba(127,127,127,.25)); }
+.activity-label { font-weight: 600; }
+.activity-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 200px; }
+.activity-bar { position: relative; display: block; flex: 0 0 160px; height: 4px; border-radius: 2px; background: rgba(127,127,127,.25); overflow: hidden; }
+.activity-bar .organize-progress-fill { position: absolute; inset: 0 auto 0 0; height: 100%; }
+.activity-failed .activity-label { color: var(--err, #d9534f); font-weight: 600; }

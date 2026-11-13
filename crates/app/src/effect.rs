@@ -47,6 +47,9 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     // Organizar slice 1. add_folder discovers and indexes the repositories under a folder with the code `sounding
     // scan` runs: it reads them without modifying them and writes only Sounding's own index.
     ("add_folder", Effect::ReadOnly),
+    // Same class as add_folder: the repositories come from Almanac's index instead of a walk, and only Sounding's own
+    // index is written.
+    ("add_from_almanac", Effect::ReadOnly),
     ("duplicates_report", Effect::ReadOnly),
     ("repository_states", Effect::ReadOnly),
     // Organizar slice 2: the plan reads the index and the destination and writes nothing.
@@ -55,6 +58,9 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     // and never writes a source. Operator, 2026-11-12: "remapear una organización con repositorios no es una tarea
     // destructiva… el PIN no era necesario", so it runs like the read-only tools: no PIN, no grant.
     ("organize_apply", Effect::ReadOnly),
+    // Reads the apply runs recorded in the index.
+    ("organize_progress", Effect::ReadOnly),
+    ("organize_set_home", Effect::ReadOnly),
     // Uploads paths and symbol signatures to api.inovacc.dev: it writes outside Sounding's own index.
     ("knowledge_index", Effect::Gated),
 ];
@@ -258,6 +264,7 @@ mod tests {
     fn the_organizar_tools_are_read_only_so_a_session_needs_no_pin_for_them() {
         for tool in [
             "add_folder",
+            "add_from_almanac",
             "duplicates_report",
             "repository_states",
             "organize_plan",

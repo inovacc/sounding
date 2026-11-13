@@ -1,6 +1,7 @@
-// Organizar, read-only (docs/ORGANIZE.md): per project, the canonical copy and each other copy with its verdict and
-// reasons; the repositories no project could take and the nested ones are listed apart. Nothing here writes.
+// Organizar (docs/ORGANIZE.md): per project, the canonical copy and each other copy with its verdict and
+// reasons; the repositories no project could take and the nested ones are listed apart. Below it, Almanac as a source and the plan with its Aplicar button (OrganizePlan.tsx).
 import type { ReactNode } from "react";
+import { AlmanacSource, PlanSection } from "./OrganizePlan";
 import { verdictLabel, type DuplicatesReport, type OrganizeCopy, type OrganizeProject, type Verdict } from "./organize";
 
 const KIND: Record<Verdict, "success" | "warning" | "neutral"> = { redundante: "success", aporta: "warning", desconocido: "neutral" };
@@ -53,7 +54,7 @@ function ProjectBlock({ p }: { p: OrganizeProject }) {
   );
 }
 
-export function OrganizeView({ report, error, onClose }: { report: DuplicatesReport | null; error: string | null; onClose: () => void }) {
+export function OrganizeView({ report, error, onClose, onIndexed }: { report: DuplicatesReport | null; error: string | null; onClose: () => void; onIndexed: () => void }) {
   return (
     <div className="results" aria-label="Organizar">
       <div className="results-head">
@@ -63,7 +64,7 @@ export function OrganizeView({ report, error, onClose }: { report: DuplicatesRep
         </button>
       </div>
       <div className="t-body-sm muted org-note" role="note">
-        Esto es solo una lectura: no se escribe, mueve ni borra nada, ni en el índice ni en tus carpetas. Elegir un destino y aplicar llegará en un paso posterior.
+        El informe de copias es una lectura. Más abajo, Aplicar crea repositorios bajo el destino que elijas: no sobrescribe nada y nunca escribe, mueve ni borra tus carpetas de origen.
       </div>
       {error && <div className="t-body-sm err pad">No se pudo leer el informe: {error}</div>}
       {!report && !error && <div className="t-body-sm muted pad">Leyendo el índice…</div>}
@@ -90,6 +91,8 @@ export function OrganizeView({ report, error, onClose }: { report: DuplicatesRep
           ))}
         </>
       )}
+      <AlmanacSource onIndexed={onIndexed} />
+      <PlanSection />
     </div>
   );
 }

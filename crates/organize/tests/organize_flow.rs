@@ -101,6 +101,30 @@ fn dot_git_snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+fn a_split_plan_puts_each_item_in_one_part_and_each_part_records_its_run() {
+    let src = scratch("runs-src");
+    let dest = scratch("runs-dest");
+    two_copies(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let parts = organize::split(&p, 3);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts.iter().map(|x| x.items.len()).sum::<usize>(), p.items.len());
+    let mut upper = p.items[0].clone();
+    upper.target = upper.target.map(|t| t.to_uppercase().replace('\\', "/"));
+    assert_eq!(organize::shard_of(&upper, 3), organize::shard_of(&p.items[0], 3));
+
+    for (i, part) in parts.iter().enumerate() {
+        organize::apply_part(&idx, part, None, &format!("{}/3", i + 1), &mut no_events).expect("apply");
+    }
+    let runs = idx.runs("", 10).expect("runs");
+    assert_eq!(runs.len(), 3, "{runs:#?}");
+    assert!(runs.iter().all(|r| r.finished_at.is_some() && r.done == r.total && r.failed == 0), "{runs:#?}");
+    assert_eq!(runs.iter().map(|r| r.total).sum::<i64>(), 1, "{runs:#?}");
+}
+
+#[test]
 fn a_normal_repository_with_a_differing_copy_gives_a_branch_and_leaves_the_sources_untouched() {
     let src = scratch("normal-src");
     let dest = scratch("normal-dest");
@@ -851,4 +875,120 @@ fn a_recoverable_item_carries_owner_and_folder_so_only_matches_it() {
     let out = apply(&idx, &p, Some("dyammarcano/whisperX"), &mut no_events).expect("apply");
     assert_eq!(out.projects.len(), 1, "{out:#?}");
     assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+}
+
+/// Operator, 2026-11-13: in the person's own organizations a branch the target already has moves forward when the
+/// source only adds commits on top of it, and is never moved when the two diverged (the source's commit then becomes
+/// a copia/ branch).
+fn own_target(home: &Path, extra: bool) -> (PathBuf, git2::Oid) {
+    let target = home.join("Acme").join("Widget");
+    fs::create_dir_all(&target).expect("mkdir");
+    let r = Repository::init(&target).expect("init");
+    commit(&r, &target, "base.txt", "1\n", 1_000);
+    let mut at = commit(&r, &target, "a1.txt", "x\n", 2_000);
+    if extra {
+        at = commit(&r, &target, "mine.txt", "only here\n", 2_700);
+    }
+    (target, at)
+}
+
+fn own_case(name: &str, extra: bool) -> (Repository, git2::Oid, git2::Oid, String) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let home = scratch(&format!("{name}-home"));
+    let (a, _) = two_copies(&src);
+    let a_tip = Repository::open(&a).expect("a").head().expect("h").target().expect("t");
+    let (target, before) = own_target(&home, extra);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    idx.set_homes(&home.to_string_lossy(), &["Acme".to_owned()]).expect("homes");
+    let p = plan(&idx, &dest).expect("plan");
+    let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
+    // the plan writes the organization as its key spells it (lower case); Windows paths compare without case
+    assert_eq!(
+        item.target.as_deref().map(str::to_lowercase),
+        Some(target.to_string_lossy().to_lowercase()),
+        "{item:#?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let head = Repository::open(&target).expect("open").head().expect("h").shorthand().unwrap_or("").to_owned();
+    (Repository::open(&target).expect("open"), before, a_tip, head)
+}
+
+#[test]
+fn an_own_branch_moves_forward_when_the_source_only_adds_commits() {
+    let (repo, _, a_tip, head) = own_case("own-ff", false);
+    let at = repo.find_reference(&format!("refs/heads/{head}")).expect("b").target();
+    assert_eq!(at, Some(a_tip), "the checked-out branch moved to the source's tip");
+    assert!(repo.workdir().expect("wd").join("a2.txt").exists(), "its files moved with it");
+    assert!(
+        !branches(&repo).iter().any(|b| b.starts_with("copia/") && b.ends_with(&format!("/{head}"))),
+        "{:?}",
+        branches(&repo)
+    );
+}
+
+#[test]
+fn an_own_branch_that_diverged_is_not_touched_and_the_source_commit_becomes_a_copy_branch() {
+    let (repo, before, a_tip, head) = own_case("own-div", true);
+    let at = repo.find_reference(&format!("refs/heads/{head}")).expect("b").target();
+    assert_eq!(at, Some(before), "the person's branch stays where it was");
+    assert!(repo.workdir().expect("wd").join("mine.txt").exists());
+    let copy = branches(&repo)
+        .into_iter()
+        .find(|b| b.starts_with("copia/") && b.ends_with(&format!("/{head}")))
+        .expect("a copia/ branch for the source's commit");
+    assert_eq!(
+        repo.find_reference(&format!("refs/heads/{copy}")).expect("c").target(),
+        Some(a_tip)
+    );
+}
+
+/// Journal 2026-11-13 (auditor, api-fixes): a copy with a branch `wip/...` and uncommitted work cannot get the branch
+/// `copia/<slug>/wip` (git keeps refs as paths), so the uncommitted work goes to the first free `wip-N`.
+#[test]
+fn uncommitted_work_beside_a_wip_branch_gets_a_free_name_and_applies() {
+    let src = scratch("wip-name-src");
+    let dest = scratch("wip-name-dest");
+    let (_, b) = two_copies(&src);
+    let rb = Repository::open(&b).expect("open");
+    let head = rb.head().expect("h").peel_to_commit().expect("c");
+    rb.branch("wip/old", &head, false).expect("branch");
+    fs::write(b.join("own.txt"), "changed, not committed\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let wip: Vec<&str> = p.items[0]
+        .branches
+        .iter()
+        .filter(|a| a.kind == organize::AddKind::Wip)
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(wip.len(), 1, "{:#?}", p.items[0]);
+    assert!(wip[0].ends_with("/wip-1"), "{wip:?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+}
+
+/// Journal 2026-11-13 (issrc, etcher): code without history that holds a `.git` file (a submodule's or worktree's)
+/// becomes a repository; the `.git` file is not content.
+#[test]
+fn code_without_history_holding_a_git_file_becomes_a_repository() {
+    let src = scratch("gitfile-src");
+    let dest = scratch("gitfile-dest");
+    let code = src.join("tool");
+    fs::create_dir_all(code.join(".git")).expect("empty .git");
+    fs::create_dir_all(code.join("vendor").join("sub")).expect("mkdir");
+    fs::write(code.join("main.txt"), "x\n").expect("write");
+    fs::write(code.join("vendor").join("sub").join(".git"), "gitdir: ../../.git/modules/sub\n").expect("gitfile");
+    fs::write(code.join("vendor").join("sub").join("lib.txt"), "y\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects.iter().all(|r| r.status == ProjectStatus::Done),
+        "{out:#?}"
+    );
 }
