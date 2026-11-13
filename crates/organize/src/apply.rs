@@ -142,6 +142,14 @@ pub fn apply(
             item.source
         )));
     }
+    if let Some(o) = only
+        && !plan.items.iter().any(|i| selected(i, o))
+    {
+        return Err(OrganizeError::Refused(format!(
+            "ningún proyecto del plan coincide con «{}»: usa <org>/<repo>, la clave o la ruta del destino",
+            o.trim()
+        )));
+    }
     fs::create_dir_all(&dest)?;
     index.register_destination(&plan.dest, &now_rfc3339())?;
     let mut out = Outcome {

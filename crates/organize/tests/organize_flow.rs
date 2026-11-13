@@ -816,3 +816,39 @@ fn a_reftable_destination_gets_the_missing_branch_and_git_agrees() {
     assert_eq!(out2.projects[0].refs_written, 0);
     assert_eq!(tables(&target), tables_after, "no table was added");
 }
+
+#[test]
+fn apply_only_that_matches_nothing_is_an_error_and_writes_nothing() {
+    let src = scratch("only-none-src");
+    let dest = scratch("only-none-dest");
+    two_copies(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let err = apply(&idx, &p, Some("nadie/nada"), &mut no_events).expect_err("no match");
+    assert!(err.to_string().contains("nadie/nada"), "{err}");
+    assert!(!dest.join("acme").exists(), "nothing was written");
+    // A name that does match still works.
+    let ok = apply(&idx, &p, Some("Acme/Widget"), &mut no_events).expect("apply");
+    assert_eq!(ok.projects[0].status, ProjectStatus::Done, "{ok:#?}");
+}
+
+#[test]
+fn a_recoverable_item_carries_owner_and_folder_so_only_matches_it() {
+    let src = scratch("only-rec-src");
+    let dest = scratch("only-rec-dest");
+    let dir = src.join("whisperX");
+    let (repo, _) = chain(&dir);
+    strip_to_objects(&repo, &dir, Storage::Loose);
+    drop(repo);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Recoverable, "{item:#?}");
+    assert_eq!(item.org.as_deref(), Some("dyammarcano"));
+    assert_eq!(item.repo.as_deref(), Some("whisperX"));
+    let out = apply(&idx, &p, Some("dyammarcano/whisperX"), &mut no_events).expect("apply");
+    assert_eq!(out.projects.len(), 1, "{out:#?}");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+}

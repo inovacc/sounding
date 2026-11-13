@@ -319,6 +319,8 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                     ),
                 );
                 item.action = Action::Recoverable;
+                item.org = Some(opts.owner.clone());
+                item.repo = Some(folder_name(&u.root).to_owned());
                 item
             }
             UnreadableState::BrokenGitfile => left_out(&u.root, Class::BrokenGitfile, &u.detail),
@@ -859,6 +861,10 @@ fn recoverable_item(
 ) -> Item {
     let mut item = left_out(root, Class::Recoverable, "");
     item.action = Action::Recoverable;
+    // Owner and folder name are known before the objects are read, so `apply --only <owner>/<folder>` finds this
+    // item even when it turns out to hold nothing to write.
+    item.org = Some(opts.owner.clone());
+    item.repo = Some(folder_name(root).to_owned());
     let rec = match recover::analyse(Path::new(root)) {
         Ok(r) => r,
         Err(e) => {
