@@ -1184,3 +1184,30 @@ fn a_file_name_windows_refuses_stays_in_the_repository_and_the_rest_is_checked_o
         "the repository keeps the file"
     );
 }
+
+#[test]
+fn a_source_whose_head_names_a_missing_commit_checks_out_a_brought_branch() {
+    let src = scratch("missing-tip-src");
+    let dest = scratch("missing-tip-dest");
+    let dir = src.join("broken");
+    let (r, c) = chain(&dir);
+    r.remote("origin", "https://github.com/Acme/BrokenTip.git")
+        .expect("remote");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // the default branch's own tip disappears: the source's HEAD cannot be peeled at all
+    remove_object(&dir, c[2]);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let repo = Repository::open(&target).expect("open target");
+    assert_eq!(
+        repo.head().expect("head").name(),
+        Some("refs/heads/side"),
+        "HEAD is a brought branch"
+    );
+    assert!(repo.workdir().expect("wd").join("side.txt").exists());
+}

@@ -835,12 +835,20 @@ fn is_missing_object(error: &str) -> bool {
 
 fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
-    match head_ref.filter(|r| dst.find_reference(r).is_ok()) {
+    let complete = |r: &str| {
+        dst.find_reference(r)
+            .and_then(|x| x.peel(ObjectType::Commit))
+            .is_ok()
+    };
+    match head_ref.filter(|r| complete(r)) {
         Some(name) => dst.set_head(name)?,
         None => {
             let src = git::open_repository(Path::new(source))?;
-            let oid = src.head()?.peel_to_commit()?.id();
-            if dst.find_commit(oid).is_ok() {
+            // The source's HEAD may itself name a commit it does not have (BUG-4): then it is not brought either.
+            let oid = src.head().and_then(|h| h.peel_to_commit()).map(|c| c.id());
+            if let Ok(oid) = oid
+                && dst.find_commit(oid).is_ok()
+            {
                 dst.set_head_detached(oid)?;
             } else {
                 // The source's HEAD was not brought (its history is incomplete, BUG-4): check out a branch that was.
@@ -848,7 +856,7 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
                     .references()?
                     .flatten()
                     .filter_map(|r| r.name().map(str::to_owned))
-                    .filter(|n| n.starts_with("refs/heads/"))
+                    .filter(|n| n.starts_with("refs/heads/") && complete(n))
                     .min();
                 match first {
                     Some(name) => dst.set_head(&name)?,
