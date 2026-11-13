@@ -1262,3 +1262,49 @@ fn a_copy_branch_with_a_missing_object_is_named_and_its_uncommitted_work_is_kept
     assert_eq!(c.parent_count(), 0, "kept without the incomplete history");
     assert!(c.tree().expect("tree").get_name("dirty.txt").is_some());
 }
+
+#[test]
+fn a_copy_whose_head_the_target_already_has_but_misses_its_tree_keeps_its_work_without_a_parent() {
+    let src = scratch("headhole-src");
+    let dest = scratch("headhole-dest");
+    let (_a, b) = two_copies(&src);
+    // the copy's HEAD goes back to the base commit, which the canonical copy also has
+    let rb = Repository::open(&b).expect("open");
+    let base = rb
+        .find_reference("refs/heads/feature")
+        .expect("feature")
+        .peel_to_commit()
+        .expect("c")
+        .parent(0)
+        .expect("base");
+    rb.set_head_detached(base.id()).expect("detach");
+    rb.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("checkout");
+    // its tree object disappears: the HEAD commit can be read, what it points at cannot
+    let blob = base.tree_id();
+    drop(base);
+    drop(rb);
+    fs::write(b.join("dirty.txt"), "uncommitted\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    remove_object(&b, blob);
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let repo = Repository::open(&target).expect("open target");
+    let got = branches(&repo);
+    let wip = got
+        .iter()
+        .find(|n| n.ends_with("/wip"))
+        .expect("wip branch");
+    let c = repo
+        .find_reference(&format!("refs/heads/{wip}"))
+        .expect("wip ref")
+        .peel_to_commit()
+        .expect("commit");
+    assert_eq!(c.parent_count(), 0);
+    assert!(c.tree().expect("tree").get_name("dirty.txt").is_some());
+}

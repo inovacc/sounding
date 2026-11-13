@@ -1264,6 +1264,21 @@ fn sounding_signature() -> Result<Signature<'static>, Stop> {
 /// The uncommitted work of a copy as a commit over its HEAD, written only into the target's object database. The
 /// copy's working tree is read, never touched.
 fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
+    match import_wip_over_head(source, add, target) {
+        // BUG-8: an object the copy's HEAD needs is missing (in its tree, its index or its history), even when the
+        // target already had the HEAD commit and nothing was packed: the work is kept as one parentless commit of the
+        // whole working tree.
+        Err(Stop::Failed(e)) if is_missing_object(&e) => {
+            let src = git::open_repository(Path::new(source))?;
+            let dst = git::open_repository(target)?;
+            let workdir = src.workdir().ok_or("la fuente no tiene árbol de trabajo")?;
+            import_wip_without_head(source, add, &dst, workdir)
+        }
+        other => other,
+    }
+}
+
+fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = git::open_repository(target)?;
     let workdir = src.workdir().ok_or("la fuente no tiene árbol de trabajo")?;
