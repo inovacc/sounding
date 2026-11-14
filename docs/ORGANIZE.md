@@ -1,222 +1,256 @@
-# Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:011 (RFC 3339) 2026-11-14T10:32:53Z -->
+# Organizar: map a disk, group repeated repositories and consolidate them
+<!-- rev:012 (RFC 3339) 2026-11-14T10:41:07Z -->
 
-Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
-`organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
-carpeta con guion bajo en el destino (R-1, R-2, R-11) y un solo archivo SQLite para todos los metadatos (R-12, R-19, R-20). El plan
-por slices está en [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md); la decisión que permite escribir en el
-árbol destino es [`adr/0002-organize-writes-only-its-own-destination-tree.md`](adr/0002-organize-writes-only-its-own-destination-tree.md).
+Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
+and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
+are built since 2026-11-12; the window (slice 4) is missing. Two operator decisions (2026-11-12) amend the original text:
+no underscore-prefixed folder in the destination (R-1, R-2, R-11) and one SQLite file for all metadata (R-12, R-19, R-20).
+The slice plan is in [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md); the decision that allows writing into
+the destination tree is [`adr/0002-organize-writes-only-its-own-destination-tree.md`](adr/0002-organize-writes-only-its-own-destination-tree.md).
 
-## 1. Qué hace para la persona
+The words Sounding prints stay in Spanish, in backticks, because they are the product's output: plan actions (`crear`,
+`añadir ramas`, `ya está`, `recuperable`, `omitir`, `conflicto`), classes (`sin_historia`, `historia_incompleta`, …),
+release states (`en el destino`, `falta`, …), verdicts (`redundante`, `aporta`, `desconocido`), the branch prefixes
+`copia/` and `recuperado/`, and the `wip:` commit message. Each is glossed in English where it first appears.
 
-La persona tiene un disco con cientos de repositorios git, muchos clonados dos o tres veces para hacer una modificación
-leve, y quiere terminar con **una carpeta por organización y un repositorio por proyecto**, sin perder ningún commit ni
-ningún cambio sin confirmar que quedó en alguna copia.
+## 1. What it does for the person
+
+The person has a disk with hundreds of git repositories, many cloned two or three times to make a small change, and
+wants to end with **one folder per organization and one repository per project**, without losing any commit or any
+uncommitted change left in some copy.
 
 Sounding:
 
-1. **Mapea** el disco (o las carpetas ya añadidas) y lee de cada repositorio su `origin`, su HEAD, sus ramas, sus
-   stashes y si tiene cambios sin confirmar.
-2. **Agrupa** los repositorios que son el mismo proyecto y dice, de cada copia, qué tiene que las otras no tienen.
-3. **Propone** un árbol `<destino>/<org>/<repo>` y, por grupo, cuál copia es la canónica y qué ramas aportará cada otra
-   copia.
-4. **Aplica** el plan si la persona lo pide: crea el árbol, trae a cada repositorio consolidado las ramas de todas sus
-   copias (`copia/<ruta>/<rama>`), convierte en commit los cambios sin confirmar de cada copia, y registra en el índice de
-   Sounding el informe con lo que ya es seguro borrar (R-19). **Nunca borra, nunca hace push, nunca escribe en las copias.**
-5. La persona fusiona las ramas `copia/*` con sus herramientas y borra las copias a mano.
+1. **Maps** the disk (or the folders already added) and reads from each repository its `origin`, its HEAD, its
+   branches, its stashes and whether it has uncommitted changes.
+2. **Groups** the repositories that are the same project and says, for each copy, what it has that the others do not.
+3. **Proposes** a tree `<destination>/<org>/<repo>` and, per group, which copy is canonical and which branches each
+   other copy will contribute.
+4. **Applies** the plan if the person asks: creates the tree, brings into each consolidated repository the branches of
+   all its copies (`copia/<path>/<branch>`), turns each copy's uncommitted changes into a commit, and records in
+   Sounding's index the report with what is already safe to delete (R-19). **It never deletes, never pushes, never
+   writes into the copies.**
+5. The person merges the `copia/*` branches with their own tools and deletes the copies by hand.
 
-Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B:\.scripts\00-A_scan_git_repos.go` y
-`01-A_report_duplicates.go`): 721 repositorios, 109 organizaciones, 60 proyectos con más de un clone, 149 sin `origin`,
-353 con cambios sin confirmar. La causa mayor son tres copias del mismo portátil antiguo (`B:\projects\laptop\`,
+Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `B:\.scripts\00-A_scan_git_repos.go` and
+`01-A_report_duplicates.go`): 721 repositories, 109 organizations, 60 projects with more than one clone, 149 without
+`origin`, 353 with uncommitted changes. The main cause is three copies of the same old laptop (`B:\projects\laptop\`,
 `B:\projects\others\Shared Drive_2\laptop\`, `B:\projects\projects\`).
 
-## 2. Vocabulario
+## 2. Vocabulary
 
-| Término | Significado |
+| Term | Meaning |
 |---|---|
-| **Repositorio** | Una carpeta con `.git` (directorio o archivo) que el índice conoce. |
-| **Proyecto** | El conjunto de repositorios que son el mismo trabajo. Clave: `origin` normalizado; sin `origin`, el id del primer commit de la historia (commit raíz). |
-| **Copia** | Cada repositorio de un proyecto. |
-| **Canónica** | La copia que se convierte en el repositorio consolidado. |
-| **Aporte** | Lo que una copia tiene y la canónica no: commits propios por rama, stashes, cambios sin confirmar. |
-| **Anidado** | Repositorio cuyo root está dentro del árbol de trabajo de otro repositorio indexado (submódulo, dependencia vendorizada, worktree enlazado). |
-| **Destino** | La carpeta que la persona elige para el árbol consolidado. Única zona de escritura (ADR-0002). |
+| **Repository** | A folder with `.git` (directory or file) that the index knows. |
+| **Project** | The set of repositories that are the same work. Key: normalized `origin`; without `origin`, the id of the first commit of the history (root commit). |
+| **Copy** | Each repository of a project. |
+| **Canonical** | The copy that becomes the consolidated repository. |
+| **Contribution** | What a copy has and the canonical does not: own commits per branch, stashes, uncommitted changes. |
+| **Nested** | A repository whose root is inside the working tree of another indexed repository that tracks it (R-3): a submodule, a vendored dependency, a linked worktree. |
+| **Destination** | The folder the person chooses for the consolidated tree. The only write zone (ADR-0002). |
 
-## 3. Reglas
+## 3. Rules
 
-### 3.1 Identidad de proyecto
+### 3.1 Project identity
 
-- R-1 `origin` normalizado: minúsculas en host y owner, sin `.git` final, sin barra final, sin credenciales; `ssh://git@host/`,
-  `git@host:` y `https://host/` se consideran iguales (`crates/domain/src/origin.rs`, `normalize_origin`). Todo host se
-  trata como GitHub: la org es el owner (primer segmento de la ruta) y el repo el último, sea `github.com` u otro host
-  (`codeberg.org`, un Gitea local `127.0.0.1:3000`, …). La clave del proyecto conserva el host (`github:inovacc/omni`,
-  `codeberg.org:owner/repo`), así que dos hosts nunca se fusionan. La clave va en minúsculas, también el nombre del repo
-  (el destino es Windows y no distingue mayúsculas); la carpeta del repo conserva la grafía de la canónica. Un `origin`
-  sin host y owner (una ruta local) no da clave y se trata como sin `origin`. No existe carpeta `_otros`.
-- R-2 Sin `origin`: la clave es el commit raíz (el commit sin padres alcanzable desde HEAD; con varios, el más antiguo).
-  Un repositorio sin `origin` cuyo commit raíz es el de un proyecto CON `origin` entra a ese proyecto como una copia más
-  (no es un caso de fork, R-4). Si su commit raíz coincide con el de proyectos de `origin` distinto, no se elige uno y se
-  informa como *sin clasificar*. Los que no coinciden con ningún proyecto con `origin` se agrupan entre sí por commit
-  raíz (clave `root:<commit>`). Si la historia está truncada por el límite de scan (`commits_truncated`,
-  `crates/index/src/lib.rs:33`) o es un clon superficial, el repositorio no se agrupa y se informa como *sin clasificar*.
-- R-3 Un repositorio anidado nunca entra en un grupo ni en el plan. Se lista aparte como anidado, con su padre.
-  Anidado es el que el padre rastrea: un submódulo o una copia cuyos archivos están en el índice del padre. Uno dentro
-  de la carpeta de otro que el padre no rastrea es un proyecto propio (2026-11-14: `B:\platform` es un repositorio y
-  guarda 1552 clones `<org>\<repo>` que no rastrea). Si el padre no se puede leer, queda anidado. El escaneo busca
-  también dentro de cada repositorio que encuentra, sin límite de profundidad por omisión.
-- R-4 Dos repositorios con `origin` distinto pero el mismo commit raíz se informan como *posible fork* y no se agrupan. Solo cuenta para dos `origin` distintos: un
-  repositorio sin `origin` con ese commit raíz no es un fork, se une al proyecto (R-2).
+- R-1 Normalized `origin`: lowercase host and owner, no trailing `.git`, no trailing slash, no credentials;
+  `ssh://git@host/`, `git@host:` and `https://host/` are treated as equal (`crates/domain/src/origin.rs`,
+  `normalize_origin`). Every host is treated like GitHub: the org is the owner (first path segment) and the repo the
+  last segment, whether the host is `github.com` or another one (`codeberg.org`, a local Gitea `127.0.0.1:3000`, …). The
+  project key keeps the host (`github:inovacc/omni`, `codeberg.org:owner/repo`), so two hosts never merge. The key is
+  lowercase, the repo name too (the destination is Windows and case-insensitive); the repo folder keeps the canonical's
+  spelling. An `origin` without host and owner (a local path) gives no key and is treated as having no `origin`. There
+  is no `_otros` folder.
+- R-2 Without `origin`: the key is the root commit (the parentless commit reachable from HEAD; with several, the
+  oldest). A repository without `origin` whose root commit is that of a project WITH `origin` joins that project as one
+  more copy (it is not a fork case, R-4). If its root commit matches projects with different `origin`s, none is chosen
+  and it is reported as *unclassified*. Those that match no project with `origin` are grouped among themselves by root
+  commit (key `root:<commit>`). If the history is truncated by the scan limit (`commits_truncated`,
+  `crates/index/src/lib.rs`) or the clone is shallow, the repository is not grouped and is reported as *unclassified*.
+- R-3 A nested repository never enters a group or the plan. It is listed apart as nested, with its parent. Nested is a
+  repository the parent tracks: a submodule, or a copy whose files are in the parent's index. A repository inside
+  another's folder that the parent does not track is a project of its own (2026-11-14: `B:\platform` is a repository
+  and holds 1552 `<org>\<repo>` clones it does not track). If the parent cannot be read, the repository stays nested. The
+  scan also searches inside every repository it finds, with no depth limit by default.
+- R-4 Two repositories with different `origin`s but the same root commit are reported as a *possible fork* and are not
+  grouped. This applies only to two different `origin`s: a repository without `origin` with that root commit is not a
+  fork, it joins the project (R-2).
 
-### 3.2 Aporte de cada copia
+### 3.2 Each copy's contribution
 
-- R-5 Por cada rama local de la copia: los commits alcanzables desde ella que no son alcanzables desde ninguna rama de
-  la canónica. Se calcula con los commits indexados (`commits.oid`, `commits.parents`); si alguna de las dos historias
-  está truncada, el aporte se marca *desconocido* y la copia no se considera redundante. Con la historia
-  truncada, el conteo es un mínimo («al menos N commits propios») y, sin ninguno probado, desconocido. El índice guarda los
-  commits alcanzables desde HEAD: un commit que solo una rama no-HEAD de la canónica alcanza no se reconoce, así que el
-  conteo puede sobrar pero nunca faltar, y *redundante* solo se dice cuando cada rama de la copia está dentro de la canónica.
-- R-6 Cambios sin confirmar: lo que hoy devuelve `sounding status` (`crates/cli/src/lib.rs:216`), incluidos los
-  archivos no rastreados y excluido lo ignorado. Cuenta y lista de rutas, más una **huella** (`dirty_hash`, R-20): el
-  hash de las rutas relativas ordenadas con la clase de cambio y el hash de contenido de cada archivo, igual en dos
-  copias exactamente cuando tienen los mismos cambios, en cualquier máquina y bajo cualquier raíz; nula si el árbol
-  está limpio o no se pudo leer.
-- R-7 Stashes: cada entrada de `refs/stash` con su mensaje y el id de su commit; dos stashes son el mismo cuando el id
-  coincide.
-- R-8 Una copia es **redundante** cuando su aporte es cero en todo: ninguna rama con commits propios, y su HEAD es
-  alcanzable desde alguna rama de la canónica. Los cambios sin confirmar y los stashes cuentan como aporte solo si la
-  canónica (o una copia ya contada) no los tiene idénticos: cambios sin confirmar son idénticos cuando tienen el mismo
-  HEAD y la misma huella (R-6); un stash, cuando tiene el mismo id. Una copia con cambios sin confirmar y sin huella,
-  frente a una canónica que también los tiene, es *desconocida*, nunca *redundante*.
+- R-5 For each local branch of the copy: the commits reachable from it that are not reachable from any branch of the
+  canonical. It is computed from the indexed commits (`commits.oid`, `commits.parents`); if either history is
+  truncated, the contribution is marked *unknown* and the copy is not considered redundant. With a truncated history,
+  the count is a minimum ("at least N own commits") and, with none proven, unknown. The index keeps the commits
+  reachable from HEAD: a commit that only a non-HEAD branch of the canonical reaches is not recognized, so the count may
+  be too high but never too low, and *redundant* is only said when every branch of the copy is inside the canonical.
+- R-6 Uncommitted changes: what `sounding status` returns today (`crates/cli/src/lib.rs`), including untracked files
+  and excluding ignored ones. A count and a list of paths, plus a **fingerprint** (`dirty_hash`, R-20): the hash of the
+  sorted relative paths with the change class and the content hash of each file. It is equal in two copies exactly when
+  they have the same changes, on any machine and under any root; null if the tree is clean or could not be read.
+- R-7 Stashes: each entry of `refs/stash` with its message and the id of its commit; two stashes are the same when the
+  id matches.
+- R-8 A copy is **redundant** when its contribution is zero in everything: no branch with own commits, and its HEAD is
+  reachable from some branch of the canonical. Uncommitted changes and stashes count as a contribution only if the
+  canonical (or a copy already counted) does not have them identical: uncommitted changes are identical when they have
+  the same HEAD and the same fingerprint (R-6); a stash, when it has the same id. A copy with uncommitted changes and no
+  fingerprint, against a canonical that also has uncommitted changes, is *unknown*, never *redundant*.
 
-### 3.3 Elección de la canónica
+### 3.3 Choosing the canonical
 
-- R-9 La canónica es la copia cuyas ramas alcanzan al mayor número de commits del grupo; en empate, la que tiene el
-  HEAD más reciente por fecha de committer; en nuevo empate, la ruta más corta.
-- R-10 La persona puede fijar otra canónica en el plan antes de aplicar.
+- R-9 The canonical is the copy whose branches reach the largest number of the group's commits; on a tie, the one with
+  the most recent HEAD by committer date; on a further tie, the shortest path.
+- R-10 The person can set another canonical in the plan before applying.
 
-### 3.4 Árbol destino
+### 3.4 Destination tree
 
-- R-11 `<destino>/<org>/<repo>`, con `org` el owner de `origin` y `repo` su nombre (R-1: también para otro host). Sin
-  `origin` (tras agrupar por commit raíz, R-2): `<destino>/<propietario>/<nombre-de-carpeta>`, con `<propietario>` la cuenta
-  de la persona, que entra por una opción del plan: el operador eligió su cuenta `cuenta-propia` para estos (2026-11-12) y el
-  código no la fija. El índice los registra como sin remoto (`origin` nulo). El destino no tiene carpetas con guion bajo.
-  Colisión de nombre: sufijo `-2`, `-3`.
-- R-12 El destino se rechaza si está dentro de un repositorio indexado o si una fuente está dentro de él. **Enmienda
-  (2026-11-12):** un destino que ya contiene repositorios (p. ej. `D:\repos`, importado antes por scripts) se acepta aunque no
-  esté registrado: R-23 impide sobrescribir nada y cada carpeta existente se compara con la fuente (§3.8). El destino se
-  registra en el índice al aplicar (R-20).
-- R-13 El repositorio consolidado nace como clone local de la canónica con **todas** sus ramas locales (no solo HEAD),
-  sus tags, y `origin` igual al `origin` de la canónica. No se configura ningún upstream de push.
+- R-11 `<destination>/<org>/<repo>`, with `org` the owner in `origin` and `repo` its name (R-1: also for another host).
+  Without `origin` (after grouping by root commit, R-2): `<destination>/<owner>/<folder-name>`, with `<owner>` the
+  person's account, which comes in through a plan option: the operator chose their account `cuenta-propia` for these
+  (2026-11-12) and the code does not hard-code it. The index records them as having no remote (`origin` null). The
+  destination has no underscore-prefixed folders. Name collision: suffix `-2`, `-3`.
+- R-12 The destination is refused if it is inside an indexed repository or if a source is inside it. **Amendment
+  (2026-11-12):** a destination that already holds repositories (e.g. `D:\repos`, imported earlier by scripts) is
+  accepted even if it is not registered: R-23 prevents overwriting anything, and each existing folder is compared with
+  the source (§3.8). The destination is registered in the index on apply (R-20).
+- R-13 The consolidated repository is born as a local clone of the canonical with **all** its local branches (not only
+  HEAD), its tags, and `origin` equal to the canonical's `origin`. No push upstream is configured.
 
-### 3.5 Ramas de las copias
+### 3.5 Branches of the copies
 
-- R-14 Cada rama local `<rama>` de una copia no canónica entra como `copia/<slug>/<rama>`, donde `<slug>` es la ruta
-  de la copia relativa a la raíz del disco, en minúsculas, separadores y espacios a `-`, sin caracteres fuera de
-  `[a-z0-9._-]`, máximo 60 caracteres (p. ej. `B:\projects\laptop\projects\omni` → `projects-laptop-projects-omni`).
-  **Decidido (2026-11-12, el operador no eligió `1`, `2`, `3`): el slug.** Conserva de dónde salió cada rama y acaba en
-  el nombre de la carpeta de la copia. En un destino ya existente, una rama de la canónica que falta entra con su
-  propio nombre; si el nombre lo ocupa otra historia, como `copia/<slug-de-la-canónica>/<rama>`.
-- R-15 Cada stash entra como `copia/<slug>/stash-<n>` apuntando al commit del stash.
-- R-16 Si la copia tiene cambios sin confirmar, se construye un commit `wip: cambios sin confirmar en <ruta>` cuyo
-  árbol es el árbol de trabajo de la copia (archivos rastreados modificados y no rastreados no ignorados), con padre el
-  HEAD de la copia, autor y committer `Sounding Organizar <organizar@sounding.local>`, fecha de aplicación. Entra como
-  `copia/<slug>/wip`. El árbol de trabajo de la copia se lee; nunca se escribe ni se le hace `git add`.
-- R-17 Las ramas de la canónica conservan su nombre. Un `copia/<slug>/<rama>` cuyo target ya es alcanzable desde una
-  rama de la canónica se crea igualmente (es barato y deja constancia), marcado *redundante* en el informe.
-- R-18 Idempotencia: una ref ya existente con el mismo target se omite; con target distinto, no se toca y se informa.
+- R-14 Each local branch `<branch>` of a non-canonical copy enters as `copia/<slug>/<branch>` (`copia` = copy), where
+  `<slug>` is the copy's path relative to the disk root, lowercase, separators and spaces turned into `-`, no characters
+  outside `[a-z0-9._-]`, at most 60 characters (e.g. `B:\projects\laptop\projects\omni` →
+  `projects-laptop-projects-omni`). **Decided (2026-11-12; the operator did not choose `1`, `2`, `3`): the slug.** It
+  keeps where each branch came from and ends in the name of the copy's folder. In an existing destination, a missing
+  branch of the canonical enters under its own name; if another history holds that name, as
+  `copia/<canonical-slug>/<branch>`.
+- R-15 Each stash enters as `copia/<slug>/stash-<n>`, pointing at the stash commit.
+- R-16 If the copy has uncommitted changes, a commit `wip: cambios sin confirmar en <ruta>` ("uncommitted changes in
+  <path>") is built. Its tree is the copy's working tree (modified tracked files and untracked files that are not
+  ignored), its parent is the copy's HEAD, its author and committer are `Sounding Organizar <organizar@sounding.local>`,
+  and its date is the date of application. It enters as `copia/<slug>/wip`. The copy's working tree is read; it is
+  never written to, and nothing in it is `git add`-ed.
+- R-17 The canonical's branches keep their names. A `copia/<slug>/<branch>` whose target is already reachable from a
+  branch of the canonical is created anyway (it is cheap and leaves a record), marked *redundant* in the report.
+- R-18 Idempotence: an existing ref with the same target is skipped; one with a different target is not touched and is
+  reported.
 
-### 3.6 Informe de aplicación
+### 3.6 Application report
 
-- R-19 El informe de aplicación es una tabla del índice de Sounding (`%LOCALAPPDATA%\Sounding\index.sqlite`), no un
-  archivo del destino: el diario de cada corrida con fecha, raíces de scan, por proyecto la canónica y cada copia con sus
-  ramas importadas y su aporte, la lista **"ya representadas en el destino, seguras de borrar"** (las copias redundantes
-  y las que aportaron todo sin aporte *desconocido*), los anidados dejados en su sitio, los posibles forks, los sin
-  clasificar y los errores. Su código es del slice 3.
-- R-20 El destino queda registrado en el índice como propio de Sounding (tabla del índice: versión del formato, fecha,
-  raíces y, por repositorio consolidado, la canónica y el hash del árbol de trabajo de cada copia cuyo wip se construyó,
-  para R-18 y para rehacer el wip solo si cambió). No se escribe en el destino ningún archivo marcador ni informe: un
-  solo archivo SQLite guarda todos los metadatos (operador, 2026-11-12). Su código es del slice 3.
+- R-19 The application report is a table in Sounding's index (`%LOCALAPPDATA%\Sounding\index.sqlite`), not a file in
+  the destination. It holds the journal of each run with its date and scan roots; per project, the canonical and each
+  copy with its imported branches and its contribution; the list **"already represented in the destination, safe to
+  delete"** (the redundant copies and those that contributed everything with no *unknown* contribution); the nested
+  repositories left in place; the possible forks; the unclassified; and the errors. Its code belongs to slice 3.
+- R-20 The destination is registered in the index as Sounding's own (an index table: format version, date, roots and,
+  per consolidated repository, the canonical and the working-tree hash of each copy whose wip was built, for R-18 and to
+  rebuild the wip only if it changed). No marker or report file is written into the destination: one SQLite file holds
+  all the metadata (operator, 2026-11-12). Its code belongs to slice 3.
 
-### 3.8 Clases de origen y acciones del plan (2026-11-12)
+### 3.8 Source classes and plan actions (2026-11-12)
 
-`organize::plan` da a cada proyecto una acción (`crear`, `añadir ramas`, `ya está`, `recuperable`, `omitir`, `conflicto`), una
-clase y un motivo. Medidas en `F:` el 2026-11-12:
+`organize::plan` gives each project an action (`crear` = create, `añadir ramas` = add branches, `ya está` = already
+there, `recuperable` = recoverable, `omitir` = skip, `conflicto` = conflict), a class and a reason. Measured on `F:` on
+2026-11-12:
 
-| Clase | Qué es | Acción |
+| Class | What it is | Action |
 |---|---|---|
-| `normal` | historia, con o sin `origin` | `crear` si el destino no existe: espejo de la canónica (todas sus ramas y etiquetas, HEAD, `origin` sin credenciales) más, de cada copia que aporta (no redundante), sus ramas con commits propios, sus stashes como `copia/<slug>/stash-<n>` y sus cambios sin confirmar como `copia/<slug>/wip` (R-14 a R-16). Los cambios sin confirmar de la canónica no se traen: la canónica nunca figura como segura de borrar |
-| `sin_historia` | un `.git` sin objetos o vacío, o un repositorio sin commits, con archivos en el árbol | `crear` bajo `<propietario>/<carpeta>` (o `<org>/<repo>` si hay `origin`): un solo commit inicial en `main` con el árbol de trabajo menos `.git` y la tabla `SKIPPED_DIRS` |
-| `recuperable` | `.git` con objetos y sin HEAD, refs ni config (`partial_recoverable`) | con al menos un commit, `recuperable` aplicable: destino `<propietario>/<carpeta>` (propietario sin `origin`, R-11); `apply` copia **todos** los objetos de la fuente al destino (también los commits de historia incompleta) y crea una rama `recuperado/<12 caracteres del commit>` por cada punta cuya historia completa (padres, árboles y blobs) está presente; HEAD sigue a la punta completa más nueva. Una punta con historia incompleta no tiene rama y el plan la nombra (`historia incompleta: falta <oid>`). Sin ningún commit, no se aplica y el plan da el motivo. `broken_refs` sigue sin recuperarse |
-| `nada` | sin historia y sin archivos | `omitir` |
-| `gitfile_roto`, `worktree_enlazado`, `desconocido` | gitfile hacia un gitdir ausente (worktrees de agentes), worktree enlazado, estado no clasificado | `omitir`, con el motivo |
+| `normal` | history, with or without `origin` | `crear` if the destination does not exist: a mirror of the canonical (all its branches and tags, HEAD, `origin` without credentials) plus, from each copy that contributes (not redundant), its branches with own commits, its stashes as `copia/<slug>/stash-<n>` and its uncommitted changes as `copia/<slug>/wip` (R-14 to R-16). The canonical's uncommitted changes are not brought: the canonical never appears as safe to delete |
+| `sin_historia` (no history) | a `.git` without objects or empty, or a repository without commits, with files in the tree | `crear` under `<owner>/<folder>` (or `<org>/<repo>` if there is an `origin`): a single initial commit on `main` with the working tree minus `.git` and the `SKIPPED_DIRS` table |
+| `recuperable` | a `.git` with objects and without HEAD, refs or config (`partial_recoverable`) | with at least one commit, an applicable `recuperable`: destination `<owner>/<folder>` (the owner for repositories without `origin`, R-11); `apply` copies **all** the source's objects into the destination (the commits with incomplete history too) and creates a branch `recuperado/<first 12 characters of the commit>` (`recuperado` = recovered) for each tip whose complete history (parents, trees and blobs) is present; HEAD follows the newest complete tip. A tip with incomplete history gets no branch, and the plan names it (`historia incompleta: falta <oid>`, "incomplete history: missing <oid>"). Without any commit, nothing is applied and the plan gives the reason. `broken_refs` is still not recovered |
+| `historia_incompleta` (incomplete history) | a source whose mirror an earlier apply refused, after the last scan, because none of its branches or tags has its complete history in the source | `omitir`, with the reason, until the source is scanned again; release reports it as `desconocido` |
+| `nada` (nothing) | no history and no files | `omitir` |
+| `gitfile_roto`, `worktree_enlazado`, `desconocido` (broken gitfile, linked worktree, unknown) | a gitfile pointing at a missing gitdir (agent worktrees), a linked worktree, an unclassified state | `omitir`, with the reason |
 
-Destino existente (R-23): si la carpeta de destino existe, nunca se sobrescribe. Se abre y se compara: de cada rama de las
-fuentes, si su commit ya es alcanzable desde una rama local del destino no se hace nada; si no, se añade como rama. Sin
-ramas que añadir, `ya está`; con ramas, `añadir ramas`; si no se puede leer, `conflicto`. Sin `origin`, una carpeta
-existente del mismo nombre solo es el mismo proyecto si contiene su commit raíz; si no, el destino lleva `-2`, `-3`. Un
-repositorio sin commit raíz conocido (historia truncada) no se agrupa y es su propio proyecto (`ruta:<raíz>`).
+Existing destination (R-23): if the destination folder exists, it is never overwritten. It is opened and compared: for
+each branch of the sources, if its commit is already reachable from a local branch of the destination nothing is done;
+otherwise it is added as a branch. With no branches to add, `ya está`; with branches, `añadir ramas`; if it cannot be
+read, `conflicto`. Without `origin`, an existing folder with the same name is the same project only if it holds the
+project's root commit; otherwise the destination takes `-2`, `-3`. A repository without a known root commit (truncated
+history) is not grouped and is its own project (`ruta:<root>`).
 
-Destino reftable (2026-11-12): un destino cuyas refs están en `extensions.refstorage = reftable` no lo abre libgit2. `plan` lo detecta de forma explícita (libgit2 falla y el crate `github` lo abre como reftable; cualquier otro fallo sigue siendo `conflicto` con el mensaje de libgit2) y lo lee con el crate: las ramas y los nombres de ref con su `RefStore`, `has_commit` con su `odb` y `represented` con su `commit_reach` (`in_merge_bases`). La lógica del plan es la misma que con libgit2 (`DestRepo` con dos lectores). `apply` (`añadir ramas`) copia al almacén de objetos del destino, con el crate, los objetos alcanzables desde la punta de cada rama que el destino no tiene (se detiene en lo que ya tiene), crea cada `refs/heads/copia/...` con `Repository::create_ref` (solo crear: si ya existe en el mismo commit cuenta como "ya estaba", en otro commit no se toca) y la lee de vuelta. Límites: el crate no escribe reflog (no hay registro de la rama añadida en `git reflog`; el repositorio sigue siendo legible y `git fsck` limpio), no mueve ni borra refs, y el trabajo sin confirmar (`wip`) y las etiquetas no se traen a un destino reftable (el plan lo anota). Un `apply` suma una tabla al repositorio (`tables.list`); git la compacta en su siguiente escritura.
+The plan reads the apply journal: a `wip` that an apply found to have no real changes over HEAD, and the refs that an
+apply could not bring because their history is incomplete in the source (`unbringable`), are not planned again until
+the copy is scanned again; release reports such a repository as `desconocido`.
 
-El apply escribe cada proyecto en pasos (`init`, `mirror`, `head`, `origin`, `refs:<fuente>`, `wip:<fuente>`, o `snapshot` y
-`checkout`); cada paso se anota en la tabla `organize_journal` del índice antes (`started`) y después (`done` o `failed`),
-verifica las refs que escribió contra las de la fuente, y una nueva corrida salta los pasos hechos cuyo resultado sigue en
-el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro destino no se toca y se informa como conflicto.
+Reftable destination (2026-11-12): libgit2 does not open a destination whose refs are stored with
+`extensions.refstorage = reftable`. `plan` detects it explicitly (libgit2 fails and the `github` crate opens it as
+reftable; any other failure stays `conflicto` with libgit2's message) and reads it with the crate: the branches and ref
+names with its `RefStore`, `has_commit` with its `odb`, and `represented` with its `commit_reach` (`in_merge_bases`).
+The plan logic is the same as with libgit2 (`DestRepo` with two readers). `apply` (`añadir ramas`) uses the crate to copy
+into the destination's object store the objects reachable from each branch tip that the destination lacks (it stops at
+what it already has), creates each `refs/heads/copia/...` with `Repository::create_ref` (create only: if the ref already
+exists at the same commit it counts as "already there"; at another commit it is not touched) and reads it back. Limits:
+the crate writes no reflog (`git reflog` shows no record of the added branch; the repository stays readable and
+`git fsck` is clean), it does not move or delete refs, and uncommitted work (`wip`) and tags are not brought into a
+reftable destination (the plan notes it). Each `apply` adds one table to the repository (`tables.list`); git compacts it
+on its next write.
 
-### 3.9 Liberar una carpeta de origen (2026-11-14)
+Apply writes each project in steps (`init`, `mirror`, `head`, `origin`, `refs:<source>`, `wip:<source>`, or `snapshot`
+and `checkout`). Each step is recorded in the index's `organize_journal` table before it runs (`started`) and after it
+(`done` or `failed`); apply verifies the refs it wrote against the source's, and a new run skips the done steps whose
+result is still in the destination. A failure stops only that project. A ref that exists with another target is not
+touched and is reported as a conflict.
 
-Operador, 2026-11-14: decidir si una carpeta de origen se puede borrar «tiene que ser una lógica del propio Sounding».
-`organize::release(índice, plan, carpeta)` responde, sin borrar nada, si borrar la carpeta perdería algo:
+### 3.9 Releasing a source folder (2026-11-14)
 
-- Cada repositorio bajo la carpeta (del plan, del índice y de las carpetas ilegibles) recibe un estado: `en el destino`
-  (el plan lo da por `ya está`, o en `añadir ramas` ninguna ref a añadir sale de él), `falta` (`crear`, `conflicto`,
-  `recuperable` con destino, o las refs suyas que el plan aún tiene que escribir, nombradas), `nada que guardar` (clase
-  `nada`) o `desconocido` (ilegible, fuera del plan). Un worktree enlazado está `en el destino` si no tiene cambios sin
-  confirmar (sus ramas viven en el repositorio principal) y `falta` si los tiene: Organizar no los trae.
-- Un recorrido de la carpeta nombra las carpetas con `.git` que el índice no tiene y cuenta los archivos que están fuera de
-  todo repositorio (con una muestra de rutas).
-- De cada repositorio se nombran las entradas que git ignora (compilados, `.env`): no las guarda ningún repositorio, así
-  que borrar la carpeta las pierde. No impiden el veredicto; se muestran para que la persona decida.
+Operator, 2026-11-14 (translated): deciding whether a source folder can be deleted "has to be logic of Sounding itself".
+`organize::release(index, plan, folder)` answers, without deleting anything, whether deleting the folder would lose
+something:
 
-`releasable` es verdadero solo si todos los repositorios están `en el destino` o en `nada que guardar`, no hay carpetas con
-`.git` fuera del índice, ni archivos fuera de repositorios, ni carpetas ilegibles. Borrar sigue siendo decisión de la
-persona (R-23).
+- Each repository under the folder (from the plan, the index and the unreadable folders) gets a state:
+  `en el destino` (in the destination: the plan gives it `ya está`, or in `añadir ramas` no ref left to add comes from
+  it), `falta` (missing: `crear`, `conflicto`, `recuperable` with a destination, or refs of its own that the plan still
+  has to write, named), `nada que guardar` (nothing to keep: class `nada`) or `desconocido` (unknown: unreadable,
+  outside the plan, or with refs an apply could not bring). A linked worktree is `en el destino` if it has no
+  uncommitted changes (its branches live in the main repository) and `falta` if it has them: Organizar does not bring
+  them.
+- A walk of the folder names the folders with `.git` that the index does not have (bare repositories included) and
+  counts the files outside every repository (with a sample of paths).
+- For each repository, the entries git ignores are named (build output, `.env`): no repository keeps them, so deleting
+  the folder loses them. They do not block the verdict; they are shown so the person can decide.
 
-### 3.10 Unir copias en un repositorio existente (2026-11-14)
+`releasable` is true only if every repository is `en el destino` or `nada que guardar`, and there are no `.git` folders
+outside the index, no files outside repositories and no unreadable folders. Deleting remains the person's decision
+(R-23).
 
-Operador, 2026-11-14: «trae todo aquí B:\platform\inovacc\lensr». Copias de un proyecto que la agrupación separa (otro
-`origin`, otro commit raíz) se unen por decisión de la persona: `organize::join(índice, destino, fuentes)` hace un plan de un
-solo ítem `añadir ramas` que trae de cada fuente sus ramas locales como `copia/<slug>/<rama>`, sus stashes y su trabajo sin
-confirmar, con las mismas reglas que una copia de un proyecto (3.5); lo que el destino ya tiene no se trae, sus ramas no se
-tocan y las etiquetas no se traen. Una fuente fuera del índice o un destino que no se abre rechazan el plan. `apply` lo
-escribe como cualquier `añadir ramas`: solo en el destino. CLI: `sounding join <destino> <fuente>... [--apply] [--json]`.
+### 3.10 Joining copies into an existing repository (2026-11-14)
 
-### 3.7 Lo que nunca hace
+Operator, 2026-11-14 (translated): "bring everything here: B:\platform\inovacc\lensr". Copies of one project that the
+grouping keeps apart (another `origin`, another root commit) are joined by the person's decision:
+`organize::join(index, destination, sources)` makes a one-item `añadir ramas` plan that brings from each source its
+local branches as `copia/<slug>/<branch>`, its stashes and its uncommitted work, under the same rules as a project copy
+(3.5). What the destination already has is not brought, its branches are not touched, and tags are not brought. A
+source outside the index, or a destination that does not open, refuses the plan. `apply` writes it like any
+`añadir ramas`: only into the destination. CLI: `sounding join <destination> <source>... [--apply] [--json]`.
 
-- R-21 No escribe, no hace fetch dentro, no hace checkout, commit, stash ni borrado en ningún repositorio indexado.
-- R-22 No hace push. No toca GitHub.
-- R-23 No borra nada, ni siquiera en el destino: un destino existente se completa, no se limpia.
+### 3.7 What it never does
 
-## 4. Superficies
+- R-21 It does not write, fetch into, check out, commit, stash or delete in any indexed repository.
+- R-22 It does not push. It does not touch GitHub.
+- R-23 It deletes nothing, not even in the destination: an existing destination is completed, never cleaned.
 
-| Superficie | Forma | Slice |
+## 4. Surfaces
+
+| Surface | Shape | Slice |
 |---|---|---|
-| Índice | columnas `origin`, `origin_key`, `root_commit`, `dirty_count`, `dirty_hash`, `stash_count`, `nested_in` en `repositories` y tabla `stashes` (migración nueva en `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` y `stash_count` son nulos hasta que un scan de esta versión los lee: nulo es desconocido, nunca cero | 1 |
-| Índice | tablas del diario de aplicación y del destino registrado como propio (R-19, R-20) | 3 |
-| CLI | `sounding duplicates [--json]`: grupos con copias, aporte y veredicto | 1 |
-| CLI | `sounding organize --dest <carpeta> [--root <raíz>...] [--canonical <proyecto>=<ruta>] [--json]`: imprime el plan, no escribe | 2 |
-| CLI | `sounding organize --dest <carpeta> --apply`: ejecuta el plan y escribe el informe | 3 |
-| Ventana | pestaña **Organizar**: el plan como tabla por proyecto, selector de destino y de canónica, botón **Aplicar** con confirmación que repite lo que se va a escribir y lo que nunca se borra; progreso por repositorio | 4 |
-| MCP | `list_duplicates` (solo lectura) y `organize_plan` (solo lectura) para agentes y Lumi; `organize_apply` **no** se expone a agentes | 4 |
-| CLI | `sounding plan --dest <carpeta> [--json]` (solo lectura) y `sounding apply --dest <carpeta> [--only <org>/<repo>]` (escribe solo bajo el destino) | 2, 3 |
-| Lumi | `organize_plan(dest)` (solo lectura) y `organize_apply(dest, only?)` (`Gated`: PIN activo y permiso de la persona), `crates/app/src/organize_tools.rs` | 2, 3 |
-| Lumi | herramientas de solo lectura `add_folder(path, depth?)` (descubre e indexa con el código de `sounding scan`), `duplicates_report()` y `repository_states(path?)`; `crates/app/src/organize_tools.rs`. | 1 |
-| Índice | columna `linked_worktree` y tabla `unreadable_repositories` (migración nueva): una carpeta con `.git` que no se pudo abrir se registra con su estado (`empty`, `partial_recoverable`: historia recuperable si hay objetos, `broken_refs`, `broken_gitfile`, `broken_lock`) en vez de descartarse; clasifica `git::diagnose` | 1 |
-| CLI y Lumi | `sounding release <carpeta> --dest <destino> [--json]` y `organize_release(folder, dest)` (solo lectura): si la carpeta se puede liberar y qué la retiene (3.9) | 9 |
-| CLI | `sounding states [ruta] [--json]`: repositorios del índice por estado (con origin, sin origin con commits, sin commits, worktree enlazado) y carpetas ilegibles por estado | 1 |
-| Scan | `sounding scan <disco> --depth 0` significa sin límite de profundidad (hoy el tope es 3, `crates/cli/src/lib.rs:34`), saltando `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions`, `Trash` (tabla `SKIPPED_DIRS`, la única; un gitfile hacia un gitdir ausente no se salta: se registra como `broken_gitfile` y no se importa), y sin entrar en el árbol de un repositorio ya encontrado (`discover`, `crates/git/src/lib.rs:126`, ya lo hace) | 1 |
+| Index | columns `origin`, `origin_key`, `root_commit`, `dirty_count`, `dirty_hash`, `stash_count`, `nested_in` in `repositories` and the table `stashes` (a new migration in `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` and `stash_count` are null until a scan of this version reads them: null is unknown, never zero | 1 |
+| Index | tables for the application journal and for the destination registered as Sounding's own (R-19, R-20) | 3 |
+| CLI | `sounding duplicates [--json]`: groups with copies, contribution and verdict | 1 |
+| CLI | `sounding organize --dest <folder> [--root <root>...] [--canonical <project>=<path>] [--json]`: prints the plan, writes nothing | 2 |
+| CLI | `sounding organize --dest <folder> --apply`: runs the plan and writes the report | 3 |
+| Window | **Organizar** tab: the plan as a table per project, destination and canonical selectors, an **Aplicar** (apply) button whose confirmation repeats what will be written and what is never deleted; progress per repository | 4 |
+| MCP | `list_duplicates` (read-only) and `organize_plan` (read-only) for agents and Lumi; `organize_apply` is **not** exposed to agents | 4 |
+| CLI | `sounding plan --dest <folder> [--json]` (read-only) and `sounding apply --dest <folder> [--only <org>/<repo>]` (writes only under the destination) | 2, 3 |
+| Lumi | `organize_plan(dest)` (read-only) and `organize_apply(dest, only?)` (`Gated`: an active PIN and the person's permission), `crates/app/src/organize_tools.rs` | 2, 3 |
+| Lumi | read-only tools `add_folder(path, depth?)` (discovers and indexes with the code of `sounding scan`), `duplicates_report()` and `repository_states(path?)`; `crates/app/src/organize_tools.rs` | 1 |
+| Index | the column `linked_worktree` and the table `unreadable_repositories` (a new migration): a folder with `.git` that could not be opened is recorded with its state (`empty`, `partial_recoverable`: history recoverable if there are objects, `broken_refs`, `broken_gitfile`, `broken_lock`) instead of being discarded; `git::diagnose` classifies it | 1 |
+| CLI and Lumi | `sounding release <folder> --dest <destination> [--json]` and `organize_release(folder, dest)` (read-only): whether the folder can be released and what holds it (3.9) | 9 |
+| CLI | `sounding states [path] [--json]`: the index's repositories by state (with origin, without origin with commits, without commits, linked worktree) and the unreadable folders by state | 1 |
+| Scan | `sounding scan <disk>` has no depth limit by default (`--depth 0`, the default since 2026-11-14, `crates/cli/src/lib.rs`). It skips `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions` and `Trash` (the `SKIPPED_DIRS` table, the only one; a gitfile pointing at a missing gitdir is not skipped: it is recorded as `broken_gitfile` and not imported). It searches inside every repository it finds, its submodules included (`discover`, `crates/git/src/lib.rs`); whether a repository found inside another is nested is decided by the parent's index (`git::tracks`, R-3) | 1 |
 
-## 5. Formato JSON de `duplicates` y `organize` (contrato para la UI y los agentes)
+## 5. JSON format of `duplicates` and `organize` (the contract for the UI and the agents)
 
 ```json
 {
@@ -249,29 +283,35 @@ escribe como cualquier `añadir ramas`: solo en el destino. CLI: `sounding join 
 }
 ```
 
-`verdict` ∈ `redundante` | `aporta` | `desconocido`. En el slice 1 `duplicates` no tiene `roots`, `destination` ni
-`target_ref`, y añade `canonical_head`, `canonical_dirty` y `canonical_stashes` al proyecto; `org` es `null` sin `origin`;
-`stashes`, `dirty` y `own_commits` son `null` cuando no se pudieron leer o contar. En `organize --apply`, cada copia añade `imported: [refs]`,
-`skipped: [refs]`, `conflicts: [refs]`.
+`verdict` ∈ `redundante` (redundant) | `aporta` (contributes) | `desconocido` (unknown); `reasons` and `reason` are
+product text, in Spanish. In slice 1, `duplicates` has no `roots`, `destination` or `target_ref`, and adds
+`canonical_head`, `canonical_dirty` and `canonical_stashes` to the project; `org` is `null` without `origin`; `stashes`,
+`dirty` and `own_commits` are `null` when they could not be read or counted. In `organize --apply`, each copy adds
+`imported: [refs]`, `skipped: [refs]`, `conflicts: [refs]`.
 
-## 6. Datos reales para probar (en esta máquina, 2026-11-01)
+## 6. Real data for testing (on this machine, 2026-11-01)
 
-| Proyecto | Copias | Lo que debe salir |
+| Project | Copies | What must come out |
 |---|---|---|
-| inovacc/omni | `B:\projects\projects\omni` (HEAD ff86e165, 2026-06-20, 39 ramas locales), `B:\projects\laptop\projects\omni` y `B:\projects\others\Shared Drive_2\laptop\projects\omni` (HEAD 579a0734, 99 ahead, 1367 sucios, 1 stash) | canónica `projects\projects` si contiene a 579a0734; si no, aporte de 99 commits propios en las dos copias laptop, que entre sí son idénticas |
-| inovacc/togo | tres copias con el mismo HEAD 89632ae2, 237 ahead del remoto; sucios 1408, 1408 y 60 | ninguna rama con commits propios; las tres con wip; canónica la de 60 sucios por R-9 empate → ruta más corta |
-| cuenta-propia/weaver | `projects\projects\weaver` (rama `chore/next-steps-2026-07-01-b`, 5 ramas locales) y `Shared Drive_2\laptop\projects\weaver` (main 308 ahead, 1289 sucios) | aporte real en ambas; nadie redundante |
-| inovacc/tse-data | `B:\golang\tse-data` y `B:\golang\tse-data-parquet`, mismo HEAD, ramas distintas | mismo proyecto, dos ramas, ninguna redundante por sucios |
-| inovacc/crates | 13 copias, 12 anidadas | solo `B:\rust\inovacc-crates` y `B:\inovacc\crates` entran al grupo; el resto en `nested` |
-| sin origin | 149 | se agrupan por commit raíz (los que lo comparten con un proyecto con `origin` se unen a él, R-2); van a `<destino>/<propietario>/<carpeta>` (R-11) |
+| inovacc/omni | `B:\projects\projects\omni` (HEAD ff86e165, 2026-06-20, 39 local branches), `B:\projects\laptop\projects\omni` and `B:\projects\others\Shared Drive_2\laptop\projects\omni` (HEAD 579a0734, 99 ahead, 1367 dirty, 1 stash) | canonical `projects\projects` if it contains 579a0734; otherwise a contribution of 99 own commits in the two laptop copies, which are identical to each other |
+| inovacc/togo | three copies with the same HEAD 89632ae2, 237 ahead of the remote; dirty 1408, 1408 and 60 | no branch with own commits; all three with a wip; the canonical is the one with 60 dirty, by R-9 tie → shortest path |
+| cuenta-propia/weaver | `projects\projects\weaver` (branch `chore/next-steps-2026-07-01-b`, 5 local branches) and `Shared Drive_2\laptop\projects\weaver` (main 308 ahead, 1289 dirty) | a real contribution in both; none redundant |
+| inovacc/tse-data | `B:\golang\tse-data` and `B:\golang\tse-data-parquet`, same HEAD, different branches | one project, two branches, none redundant because of the dirty files |
+| inovacc/crates | 13 copies, 12 nested | only `B:\rust\inovacc-crates` and `B:\inovacc\crates` enter the group; the rest go to `nested` |
+| without origin | 149 | grouped by root commit (those sharing it with a project with `origin` join that project, R-2); they go to `<destination>/<owner>/<folder>` (R-11) |
 
-## 7. Fuera de alcance
+## 7. Out of scope
 
-- Fusionar las ramas `copia/*` en `main`: lo hace la persona.
-- Borrar las copias: lo hace la persona con la lista del informe.
-- Mover el árbol destino a otro disco, o publicar en GitHub.
-- Repositorios bare, o con `.git` archivo cuyo `gitdir` apunta fuera del disco escaneado.
+- Merging the `copia/*` branches into `main`: the person does it.
+- Deleting the copies: the person does it with the report's list.
+- Moving the destination tree to another disk, or publishing to GitHub.
+- Bare repositories, or a `.git` file whose `gitdir` points outside the scanned disk.
 
-## 8. Dependencia de git (recuperación)
+## 8. git dependency (recovery)
 
-La lectura de una carpeta con solo `objects/` (listar objetos, puntas, primer objeto que falta, copiar objetos) está en el crate `github` (`src/git/partial.rs`, rama `feat/partial-objects`, fila P1 de su `PORT-TRACK.md`), no en Sounding: `crates/organize` lo usa con una dependencia de ruta (`Cargo.toml` raíz, `github`) a `B:\platform\inovacc-shared\github-integ` (rama `integ/sounding` del crate: `feat/partial-objects` más la lectura y la creación de refs reftable, filas 10 y 11 de su `PORT-TRACK.md`). Las refs y el checkout del destino usan el código de apply ya existente.
+Reading a folder that has only `objects/` (listing objects and tips, finding the first missing object, copying objects)
+lives in the `github` crate (`src/git/partial.rs`, branch `feat/partial-objects`, row P1 of its `PORT-TRACK.md`), not in
+Sounding. `crates/organize` uses it through a path dependency (root `Cargo.toml`, `github`) on
+`B:\platform\inovacc-shared\github-integ` (the crate's `integ/sounding` branch: `feat/partial-objects` plus reftable ref
+reading and creation, rows 10 and 11 of its `PORT-TRACK.md`). The destination's refs and checkout use the existing apply
+code.
