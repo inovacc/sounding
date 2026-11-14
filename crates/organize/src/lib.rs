@@ -6,6 +6,7 @@
 
 mod apply;
 mod group;
+mod keep;
 mod map;
 mod plan;
 mod recover;
@@ -16,10 +17,12 @@ mod slug;
 mod states;
 
 pub use apply::{
-    ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply, apply_part, scoped, shard_of, split,
+    ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply, apply_part, scoped, shard_of,
+    split,
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
+pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep};
 pub use map::{Area, DriveMap, Place, Placed, map};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,

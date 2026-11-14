@@ -234,6 +234,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Whether each repository under `folder` stays there: it stays with a reason (files not committed, stashes, a
+    /// commit of its own in the last 90 days, or it lies inside one that stays); without one it goes, once every
+    /// commit its refs and stashes reach is in a repository under `--dest`, and until then it waits with what is
+    /// missing. Read from the repositories as they are now. `--delete` deletes the folders that go, after checking
+    /// each again, and drops them from the index.
+    Keep {
+        folder: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Delete the folders that go.
+        #[arg(long)]
+        delete: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// The map of `folder` (a whole disk too): every repository under it and the place the plan gives it
     /// (`<home>\<org>\<repo>` for your own organizations, `<dest>\<org>\<repo>` for the rest), counted per top-level
     /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
@@ -1050,6 +1066,22 @@ fn execute(cli: Cli) -> Result<()> {
                 print!("{}", render_release(&rel));
             }
         }
+        Cmd::Keep {
+            folder,
+            dest,
+            delete,
+            json,
+        } => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            let k = organize::keep(&idx, &folder, &dest, now, delete)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&k)?);
+            } else {
+                print!("{}", render_keep(&k));
+            }
+        }
         Cmd::Map {
             folder,
             dest,
@@ -1320,6 +1352,31 @@ fn render_map(m: &organize::DriveMap, all: bool) -> String {
                     format!("  ({})", r.why.join("; "))
                 }
             );
+        }
+    }
+    out
+}
+
+fn render_keep(k: &organize::Keep) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let total = k.repos.len().max(1);
+    let _ = writeln!(
+        out,
+        "{}: {} repositorios (destino {}, actividad: {} días)",
+        k.folder,
+        k.repos.len(),
+        k.dest,
+        k.active_days
+    );
+    for fate in organize::Fate::ALL {
+        let n = k.by_verdict.get(fate.as_str()).copied().unwrap_or(0);
+        let pct = n as f64 * 100.0 / total as f64;
+        let _ = writeln!(out, "  {:<10} {n:>6} {pct:>6.1}%", fate.as_str());
+    }
+    for fate in organize::Fate::ALL {
+        for r in k.repos.iter().filter(|r| r.verdict == fate) {
+            let _ = writeln!(out, "{} [{}] {}", r.root, fate.as_str(), r.why.join("; "));
         }
     }
     out

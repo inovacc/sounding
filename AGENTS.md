@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:010 (RFC 3339) 2026-11-12T07:06:00Z -->
+<!-- rev:011 (RFC 3339) 2026-11-14T14:47:38Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -22,7 +22,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -55,6 +55,11 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   folders (`~\.claude\plugins\marketplaces\sounding`, `~\.codex\plugins\sounding`), the `enabledPlugins` entry in
   `~\.claude\settings.json` and Sounding's entry in `~\.agents\plugins\marketplace.json`, each file read and written
   back whole, refused when it is not a JSON object; it runs only when the person runs it.
+  **`sounding keep --delete`** (operator, 2026-11-14: "la única manera que permanezcan ahí es con una justificativa
+  plausible") deletes a repository folder only when it has no reason to stay (no file uncommitted, no
+  stash, no commit of its own in 90 days, not inside one that stays) and a repository under the destination holds
+  every object its refs, stashes and HEAD reach, checked again just before the deletion; it never writes under the
+  destination.
 - **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
   `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a

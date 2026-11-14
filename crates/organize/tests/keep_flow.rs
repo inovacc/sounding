@@ -1,0 +1,169 @@
+//! `sounding keep` on throwaway repositories: what stays, what waits, what goes, and that only what goes is deleted.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::{Repository, Signature, Time};
+use index::Index;
+use organize::{Fate, keep};
+
+const NOW: i64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sounding-keep-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+fn commit(repo: &Repository, dir: &Path, file: &str, secs: i64) {
+    if !dir.join(file).exists() {
+        fs::write(dir.join(file), file).expect("write");
+    }
+    let mut idx = repo.index().expect("index");
+    idx.add_path(Path::new(file)).expect("add");
+    idx.write().expect("write index");
+    let tree = repo
+        .find_tree(idx.write_tree().expect("tree"))
+        .expect("find");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(secs, 0)).expect("sig");
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, "step", &tree, &parents)
+        .expect("commit");
+}
+
+/// A repository at `dir` with one commit `days` days before [`NOW`].
+fn repo_at(dir: &Path, days: i64) -> Repository {
+    fs::create_dir_all(dir).expect("mkdir");
+    let r = Repository::init(dir).expect("init");
+    let name = format!(
+        "{}.txt",
+        dir.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    );
+    commit(&r, dir, &name, NOW - days * DAY);
+    r
+}
+
+fn url(p: &Path) -> String {
+    format!("file:///{}", p.to_string_lossy().replace('\\', "/"))
+}
+
+fn scan(idx: &mut Index, dir: &Path) {
+    for root in git::discover(dir, 6).expect("discover") {
+        let s = git::snapshot(&root, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&s).expect("save");
+    }
+}
+
+fn fate_of(k: &organize::Keep, root: &Path) -> Fate {
+    let want = root.to_string_lossy().to_lowercase().replace('/', "\\");
+    k.repos
+        .iter()
+        .find(|r| r.root.to_lowercase().replace('/', "\\") == want)
+        .map(|r| r.verdict)
+        .unwrap_or_else(|| panic!("{} not judged: {:?}", root.display(), k.repos))
+}
+
+#[test]
+fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_deleted() {
+    let src = scratch("src");
+    let dest = scratch("dest");
+
+    // held whole, untouched for a year: goes
+    let idle = src.join("idle");
+    repo_at(&idle, 365);
+    Repository::clone(&url(&idle), dest.join("o").join("idle")).expect("clone");
+
+    // held whole, but a file not committed: stays
+    let busy = src.join("busy");
+    repo_at(&busy, 365);
+    Repository::clone(&url(&busy), dest.join("o").join("busy")).expect("clone");
+    fs::write(busy.join("draft.txt"), "wip").expect("write");
+
+    // a commit of its own ten days ago: stays, though nothing holds it
+    let recent = src.join("recent");
+    repo_at(&recent, 10);
+
+    // the destination lacks its last commit: waits
+    let lacking = src.join("lacking");
+    let r = repo_at(&lacking, 400);
+    Repository::clone(&url(&lacking), dest.join("o").join("lacking")).expect("clone");
+    commit(&r, &lacking, "later.txt", NOW - 300 * DAY);
+
+    // held whole, but an ignored .env no repository keeps: waits
+    let envy = src.join("envy");
+    let r = repo_at(&envy, 365);
+    fs::write(envy.join(".gitignore"), ".env\ntarget/\n").expect("write");
+    commit(&r, &envy, ".gitignore", NOW - 365 * DAY);
+    Repository::clone(&url(&envy), dest.join("o").join("envy")).expect("clone");
+    fs::write(envy.join(".env"), "x").expect("write");
+    fs::create_dir_all(envy.join("target")).expect("mkdir");
+    fs::write(envy.join("target").join("a.bin"), "x").expect("write");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &idle), Fate::Goes, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &busy), Fate::Stays);
+    assert_eq!(fate_of(&k, &recent), Fate::Stays);
+    assert_eq!(fate_of(&k, &lacking), Fate::Waits);
+    assert_eq!(fate_of(&k, &envy), Fate::Waits);
+    assert!(idle.exists(), "without --delete nothing is deleted");
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, &idle), Fate::Deleted);
+    assert!(!idle.exists(), "what goes is deleted");
+    for kept in [&busy, &recent, &lacking, &envy] {
+        assert!(kept.exists(), "{} must stay on disk", kept.display());
+    }
+    assert!(
+        dest.join("o").join("idle").exists(),
+        "the destination is never touched"
+    );
+    assert!(
+        !idx.repositories()
+            .expect("rows")
+            .iter()
+            .any(|r| std::path::Path::new(&r.root) == idle.as_path()),
+        "the deleted repository leaves the index"
+    );
+}
+
+#[test]
+fn a_repository_inside_one_that_stays_stays_and_its_parent_waits_for_a_child_that_waits() {
+    let src = scratch("nest-src");
+    let dest = scratch("nest-dest");
+
+    // a parent with recent work holds an idle, held child: the child stays with it
+    let parent = src.join("parent");
+    repo_at(&parent, 5);
+    let child = parent.join("vendor").join("child");
+    repo_at(&child, 365);
+    Repository::clone(&url(&child), dest.join("o").join("child")).expect("clone");
+
+    // an idle, held parent holds a child the destination lacks: the parent waits
+    let outer = src.join("outer");
+    repo_at(&outer, 365);
+    Repository::clone(&url(&outer), dest.join("o").join("outer")).expect("clone");
+    let inner = outer.join("inner");
+    repo_at(&inner, 365);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    for root in [&parent, &child, &outer, &inner] {
+        let s = git::snapshot(root, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&s).expect("save");
+    }
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &parent), Fate::Stays);
+    assert_eq!(fate_of(&k, &child), Fate::Stays, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &inner), Fate::Waits);
+    assert_eq!(fate_of(&k, &outer), Fate::Waits);
+    assert!(child.exists() && outer.exists() && inner.exists());
+}

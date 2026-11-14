@@ -1,0 +1,693 @@
+//! Whether each repository under a folder may stay there (operator, 2026-11-14: "la única manera que permanezcan ahí
+//! es con una justificativa plausible. De lo contrario, no permanecen ahí").
+//!
+//! A repository **stays** when someone works in it: files not committed, stashes, or a commit of its own (not one
+//! Organizar wrote) in the last [`ACTIVE_DAYS`] days; or when it lies inside one that stays. Every other repository
+//! **goes**, and only when the destination holds all of it: every commit its branches, tags, remote branches, stashes
+//! and HEAD reach is an object of a repository under the destination, and nothing git ignores in its tree is more than
+//! what a build or an editor makes again. Until then it **waits**, with what the destination lacks.
+//!
+//! The check reads the repositories as they are now, not the index, and is made again just before a folder is
+//! deleted. Without `delete` it only answers. With it, it removes the folders that go and their rows from the index;
+//! it never writes under the destination and never touches a repository that stays or waits.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::{Oid, Repository, StatusOptions};
+use index::{Index, RepositoryRow};
+use serde::Serialize;
+
+use crate::OrganizeError;
+use crate::release::{norm, same, under};
+
+/// A commit of its own younger than this many days is someone working in the repository.
+pub const ACTIVE_DAYS: i64 = 90;
+/// The author of the commits Organizar writes (uncommitted work brought as a commit): not the person working.
+const ORGANIZAR: &str = "Sounding Organizar";
+const DAY: i64 = 86_400;
+/// Names listed in one reason before it says how many more there are.
+const SAMPLE: usize = 5;
+/// Commits walked back from a branch tip, past Organizar's, to find the person's last one.
+const WALK: usize = 200;
+
+/// Ignored entries a build, an editor or a package manager makes again: losing them loses nothing.
+const REGENERABLE: &[&str] = &[
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    "bin",
+    "obj",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".gradle",
+    ".idea",
+    ".vs",
+    ".vscode",
+    "coverage",
+    ".nyc_output",
+    "tmp",
+    ".tmp",
+    ".ds_store",
+    "thumbs.db",
+    "desktop.ini",
+];
+/// Extensions of ignored files a build makes again.
+const REGENERABLE_EXT: &[&str] = &[
+    "log",
+    "pyc",
+    "pyo",
+    "class",
+    "o",
+    "obj",
+    "pdb",
+    "exe",
+    "dll",
+    "so",
+    "dylib",
+    "tsbuildinfo",
+];
+
+/// What happens to one repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Fate {
+    /// It has a reason to be there.
+    #[serde(rename = "se queda")]
+    Stays,
+    /// It has none, but the destination does not hold all of it yet.
+    #[serde(rename = "espera")]
+    Waits,
+    /// It has none and the destination holds all of it: it may be deleted.
+    #[serde(rename = "se va")]
+    Goes,
+    /// It went: its folder was deleted.
+    #[serde(rename = "borrado")]
+    Deleted,
+}
+
+impl Fate {
+    /// Every verdict, in the order the answer prints them.
+    pub const ALL: [Fate; 4] = [Fate::Stays, Fate::Waits, Fate::Goes, Fate::Deleted];
+
+    /// The word the answer prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Fate::Stays => "se queda",
+            Fate::Waits => "espera",
+            Fate::Goes => "se va",
+            Fate::Deleted => "borrado",
+        }
+    }
+}
+
+/// One repository under the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Judged {
+    pub root: String,
+    pub verdict: Fate,
+    /// Its reason to stay, what the destination lacks, or that it holds nothing; one phrase each.
+    pub why: Vec<String>,
+    /// The repositories under the destination that hold it, for one that goes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_by: Vec<String>,
+}
+
+/// The answer for one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Keep {
+    pub folder: String,
+    pub dest: String,
+    pub active_days: i64,
+    /// Count per verdict word, every verdict present.
+    pub by_verdict: BTreeMap<String, usize>,
+    pub repos: Vec<Judged>,
+}
+
+/// The verdict for every repository the index holds under `folder`, against the repositories under `dest`; with
+/// `delete`, the folders that go are deleted. `now` is the current time in seconds since the epoch.
+///
+/// # Errors
+/// Fails when the index cannot be read or written, or when `folder` and `dest` overlap.
+pub fn keep(
+    index: &Index,
+    folder: &Path,
+    dest: &Path,
+    now: i64,
+    delete: bool,
+) -> Result<Keep, OrganizeError> {
+    let folder_s = folder.to_string_lossy().into_owned();
+    let dest_s = dest.to_string_lossy().into_owned();
+    if under(&folder_s, &dest_s) || under(&dest_s, &folder_s) {
+        return Err(OrganizeError::Refused(format!(
+            "{folder_s} y el destino {dest_s} se solapan"
+        )));
+    }
+    let owner = index
+        .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
+        .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
+    let rows = index.repositories()?;
+    let held: Vec<&RepositoryRow> = rows.iter().filter(|r| under(&r.root, &dest_s)).collect();
+    let mut mine: Vec<&RepositoryRow> = rows
+        .iter()
+        .filter(|r| under(&r.root, &folder_s) && Path::new(&r.root).exists())
+        .collect();
+    mine.sort_by_key(|r| norm(&r.root));
+    let ctx = Ctx {
+        dest,
+        owner: &owner,
+        held: &held,
+        known: mine.iter().map(|r| norm(&r.root)).collect(),
+        now,
+    };
+
+    let bases: Vec<Base> = mine.iter().map(|r| ctx.base(r)).collect();
+    let mut repos: Vec<Judged> = Vec::with_capacity(mine.len());
+    for (i, row) in mine.iter().enumerate() {
+        let b = &bases[i];
+        let ancestor = (0..mine.len()).find(|&j| {
+            j != i && bases[j].verdict != Fate::Goes && inside(&row.root, &mine[j].root)
+        });
+        let descendant = (0..mine.len()).find(|&j| {
+            j != i && bases[j].verdict != Fate::Goes && inside(&mine[j].root, &row.root)
+        });
+        let judged = match (ancestor, descendant) {
+            (Some(j), _) if b.verdict == Fate::Goes => Judged {
+                root: row.root.clone(),
+                verdict: bases[j].verdict,
+                why: vec![format!(
+                    "dentro de {}, que {}",
+                    mine[j].root,
+                    bases[j].verdict.as_str()
+                )],
+                held_by: Vec::new(),
+            },
+            (None, Some(j)) if b.verdict == Fate::Goes => Judged {
+                root: row.root.clone(),
+                verdict: Fate::Waits,
+                why: vec![format!(
+                    "contiene {}, que {}",
+                    mine[j].root,
+                    bases[j].verdict.as_str()
+                )],
+                held_by: Vec::new(),
+            },
+            _ => Judged {
+                root: row.root.clone(),
+                verdict: b.verdict,
+                why: b.why.clone(),
+                held_by: b.held_by.clone(),
+            },
+        };
+        repos.push(judged);
+    }
+    for u in index.unreadable()? {
+        if under(&u.root, &folder_s) && Path::new(&u.root).exists() {
+            repos.push(Judged {
+                root: u.root.clone(),
+                verdict: Fate::Waits,
+                why: vec![format!("no se pudo leer: {}", u.detail)],
+                held_by: Vec::new(),
+            });
+        }
+    }
+
+    if delete {
+        ctx.delete(index, &mine, &mut repos)?;
+    }
+
+    let mut by_verdict: BTreeMap<String, usize> = Fate::ALL
+        .into_iter()
+        .map(|v| (v.as_str().to_owned(), 0))
+        .collect();
+    for r in &repos {
+        *by_verdict.entry(r.verdict.as_str().to_owned()).or_default() += 1;
+    }
+    Ok(Keep {
+        folder: folder_s,
+        dest: dest_s,
+        active_days: ACTIVE_DAYS,
+        by_verdict,
+        repos,
+    })
+}
+
+/// Whether `inner` lies strictly under `outer`.
+fn inside(inner: &str, outer: &str) -> bool {
+    !same(inner, outer) && under(inner, outer)
+}
+
+/// One repository judged alone.
+#[derive(Debug, Clone)]
+struct Base {
+    verdict: Fate,
+    why: Vec<String>,
+    held_by: Vec<String>,
+}
+
+impl Base {
+    fn new(verdict: Fate, why: Vec<String>) -> Self {
+        Self {
+            verdict,
+            why,
+            held_by: Vec::new(),
+        }
+    }
+}
+
+struct Ctx<'a> {
+    dest: &'a Path,
+    owner: &'a str,
+    held: &'a [&'a RepositoryRow],
+    /// Every indexed repository under the folder, normalized.
+    known: HashSet<String>,
+    now: i64,
+}
+
+impl Ctx<'_> {
+    /// The verdict for `row` alone, read from the repository as it is now.
+    fn base(&self, row: &RepositoryRow) -> Base {
+        let root = Path::new(&row.root);
+        let repo = match git::open_repository(root) {
+            Ok(r) => r,
+            Err(e) => return Base::new(Fate::Waits, vec![format!("no se pudo abrir: {e}")]),
+        };
+        let tree = match tree_state(&repo) {
+            // a repository nested in this one shows as an untracked folder: it is judged on its own
+            Ok(mut t) => {
+                t.dirty.retain(|p| {
+                    let path = root.join(p.trim_end_matches(['/', '\\']));
+                    !self.known.contains(&norm(&path.to_string_lossy()))
+                });
+                t
+            }
+            Err(e) => {
+                return Base::new(Fate::Waits, vec![format!("no se pudo leer su estado: {e}")]);
+            }
+        };
+        let stashes = stash_oids(&repo);
+
+        let mut stay = Vec::new();
+        if !tree.dirty.is_empty() {
+            stay.push(format!(
+                "{} archivos sin commit ({})",
+                tree.dirty.len(),
+                sample(&tree.dirty)
+            ));
+        }
+        if !stashes.is_empty() {
+            stay.push(format!("{} stashes", stashes.len()));
+        }
+        if let Some(t) = last_own_commit(&repo) {
+            let days = (self.now - t) / DAY;
+            if days <= ACTIVE_DAYS {
+                stay.push(format!("commit propio hace {} días", days.max(0)));
+            }
+        }
+        if !stay.is_empty() {
+            return Base::new(Fate::Stays, stay);
+        }
+
+        let mut wait = Vec::new();
+        let lost: Vec<&String> = tree.ignored.iter().filter(|p| !regenerable(p)).collect();
+        if !lost.is_empty() {
+            let names: Vec<String> = lost.iter().map(|s| (*s).clone()).collect();
+            wait.push(format!(
+                "archivos que git ignora y ningún repositorio guarda: {}",
+                sample(&names)
+            ));
+        }
+        if !repo.is_worktree() {
+            let outside: Vec<String> = repo
+                .worktrees()
+                .map(|names| {
+                    names
+                        .iter()
+                        .flatten()
+                        .filter_map(|n| repo.find_worktree(n).ok())
+                        .map(|w| w.path().to_string_lossy().into_owned())
+                        .filter(|p| Path::new(p).exists() && !under(p, &row.root))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !outside.is_empty() {
+                wait.push(format!(
+                    "tiene worktrees fuera de su carpeta: {}",
+                    sample(&outside)
+                ));
+            }
+        }
+        let unindexed = self.unindexed_inside(root);
+        if !unindexed.is_empty() {
+            wait.push(format!(
+                "contiene repositorios sin indexar: {}",
+                sample(&unindexed)
+            ));
+        }
+
+        let wanted = match reachable_tips(&repo, &stashes) {
+            Ok(w) => w,
+            Err(e) => {
+                wait.push(format!("no se pudieron leer sus refs: {e}"));
+                return Base::new(Fate::Waits, wait);
+            }
+        };
+        if wanted.is_empty() {
+            return if wait.is_empty() {
+                Base::new(Fate::Goes, vec!["no tiene historia ni archivos".to_owned()])
+            } else {
+                Base::new(Fate::Waits, wait)
+            };
+        }
+        let holders: Vec<(PathBuf, Repository)> = self
+            .candidates(row)
+            .into_iter()
+            .filter_map(|p| git::open_repository(&p).ok().map(|r| (p, r)))
+            .collect();
+        if holders.is_empty() {
+            wait.push(format!(
+                "ningún repositorio de {} tiene su historia",
+                self.dest.display()
+            ));
+            return Base::new(Fate::Waits, wait);
+        }
+        let mut used: Vec<String> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        for (name, oid) in &wanted {
+            let by = holders.iter().find(|(_, r)| has_object(r, *oid));
+            match by {
+                Some((p, _)) => {
+                    let p = p.to_string_lossy().into_owned();
+                    if !used.iter().any(|u| same(u, &p)) {
+                        used.push(p);
+                    }
+                }
+                None => missing.push(name.clone()),
+            }
+        }
+        if !missing.is_empty() {
+            wait.push(format!(
+                "{} no tiene: {}",
+                self.dest.display(),
+                sample(&missing)
+            ));
+        }
+        if wait.is_empty() {
+            Base {
+                verdict: Fate::Goes,
+                why: vec![format!(
+                    "sin cambios, sin stashes y sin commit propio en {ACTIVE_DAYS} días; {} refs en el destino",
+                    wanted.len()
+                )],
+                held_by: used,
+            }
+        } else {
+            Base::new(Fate::Waits, wait)
+        }
+    }
+
+    /// The repositories under the destination that may hold `row`: the place its origin names, the place a
+    /// repository without origin gets, and every indexed one with its origin or its root commit.
+    fn candidates(&self, row: &RepositoryRow) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        if let Some(k) = row
+            .origin
+            .as_deref()
+            .and_then(domain::origin::normalize_origin)
+        {
+            out.push(self.dest.join(&k.org).join(&k.repo));
+        }
+        if let Some(name) = Path::new(&row.root).file_name() {
+            out.push(self.dest.join(self.owner).join(name));
+        }
+        for h in self.held {
+            let same_origin = row.origin_key.is_some() && h.origin_key == row.origin_key;
+            let same_root = row.root_commit.is_some() && h.root_commit == row.root_commit;
+            if same_origin || same_root {
+                out.push(PathBuf::from(&h.root));
+            }
+        }
+        let mut seen = HashSet::new();
+        out.retain(|p| p.exists() && seen.insert(norm(&p.to_string_lossy())));
+        out
+    }
+
+    /// Folders with a `.git` inside `root` that the index does not hold: deleting `root` would lose them unseen.
+    fn unindexed_inside(&self, root: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let Ok(ft) = e.file_type() else { continue };
+                let name = e.file_name();
+                if !ft.is_dir() || git::is_git_entry(&name) || git::is_skipped(&name) {
+                    continue;
+                }
+                let path = e.path();
+                let key = norm(&path.to_string_lossy());
+                if (path.join(".git").exists() || git::is_bare_repository(&path))
+                    && !self.known.contains(&key)
+                {
+                    out.push(path.to_string_lossy().into_owned());
+                }
+                stack.push(path);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Deletes every folder that goes, after judging it and everything inside it again; marks them deleted and
+    /// removes their rows from the index.
+    fn delete(
+        &self,
+        index: &Index,
+        mine: &[&RepositoryRow],
+        repos: &mut [Judged],
+    ) -> Result<(), OrganizeError> {
+        let goes: Vec<usize> = (0..repos.len())
+            .filter(|&i| repos[i].verdict == Fate::Goes)
+            .collect();
+        for &i in &goes {
+            let root = repos[i].root.clone();
+            // its folder goes with an outer one that goes
+            if goes
+                .iter()
+                .any(|&j| j != i && inside(&root, &repos[j].root))
+            {
+                continue;
+            }
+            let inner: Vec<usize> = (0..repos.len())
+                .filter(|&j| under(&repos[j].root, &root))
+                .collect();
+            let again: Vec<(usize, Base)> = inner
+                .iter()
+                .filter_map(|&j| {
+                    mine.iter()
+                        .find(|r| same(&r.root, &repos[j].root))
+                        .map(|r| (j, self.base(r)))
+                })
+                .collect();
+            if let Some((_, b)) = again.iter().find(|(_, b)| b.verdict != Fate::Goes) {
+                repos[i].verdict = Fate::Waits;
+                repos[i].why = b.why.clone();
+                repos[i]
+                    .why
+                    .insert(0, "cambió al volver a mirarlo".to_owned());
+                continue;
+            }
+            if let Err(e) = remove_tree(Path::new(&root)) {
+                repos[i].why.push(format!("no se pudo borrar: {e}"));
+                continue;
+            }
+            for &j in &inner {
+                repos[j].verdict = Fate::Deleted;
+                if let Some(r) = mine.iter().find(|r| same(&r.root, &repos[j].root)) {
+                    index.remove_repository(r.id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The working tree: paths not committed, and paths git ignores (without descending into an ignored folder).
+struct TreeState {
+    dirty: Vec<String>,
+    ignored: Vec<String>,
+}
+
+fn tree_state(repo: &Repository) -> Result<TreeState, git2::Error> {
+    let mut t = TreeState {
+        dirty: Vec::new(),
+        ignored: Vec::new(),
+    };
+    if repo.is_bare() {
+        return Ok(t);
+    }
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(false)
+        .include_ignored(true)
+        .recurse_ignored_dirs(false)
+        .exclude_submodules(true);
+    for e in repo.statuses(Some(&mut opts))?.iter() {
+        let Some(path) = e.path().map(str::to_owned) else {
+            continue;
+        };
+        if e.status().is_ignored() {
+            t.ignored.push(path);
+        } else {
+            t.dirty.push(path);
+        }
+    }
+    Ok(t)
+}
+
+fn stash_oids(repo: &Repository) -> Vec<Oid> {
+    repo.reflog("refs/stash")
+        .map(|log| log.iter().map(|e| e.id_new()).collect())
+        .unwrap_or_default()
+}
+
+/// Every ref's commit (or object), the detached HEAD and each stash, named for the answer.
+fn reachable_tips(repo: &Repository, stashes: &[Oid]) -> Result<Vec<(String, Oid)>, git2::Error> {
+    let mut out: Vec<(String, Oid)> = Vec::new();
+    for r in repo.references()? {
+        let r = r?;
+        let name = r.shorthand().unwrap_or("?").to_owned();
+        if r.name() == Some("refs/stash") {
+            continue;
+        }
+        let oid = match r.peel(git2::ObjectType::Any) {
+            Ok(o) => o.id(),
+            Err(_) => match r.target() {
+                Some(o) => o,
+                None => continue,
+            },
+        };
+        out.push((name, oid));
+    }
+    if repo.head_detached().unwrap_or(false)
+        && let Some(oid) = repo.head().ok().and_then(|h| h.target())
+    {
+        out.push(("HEAD".to_owned(), oid));
+    }
+    for (i, oid) in stashes.iter().enumerate() {
+        out.push((format!("stash@{{{i}}}"), *oid));
+    }
+    Ok(out)
+}
+
+fn has_object(repo: &Repository, oid: Oid) -> bool {
+    repo.odb().is_ok_and(|odb| odb.exists(oid))
+}
+
+/// The author time of the newest commit, on any local branch or the HEAD, not written by Organizar.
+fn last_own_commit(repo: &Repository) -> Option<i64> {
+    let mut tips: Vec<Oid> = Vec::new();
+    if let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) {
+        tips.extend(branches.flatten().filter_map(|(b, _)| b.get().target()));
+    }
+    if let Some(oid) = repo.head().ok().and_then(|h| h.target()) {
+        tips.push(oid);
+    }
+    let mut best: Option<i64> = None;
+    for tip in tips {
+        let mut at = repo.find_commit(tip).ok();
+        for _ in 0..WALK {
+            let Some(c) = at else { break };
+            if c.author().name() != Some(ORGANIZAR) {
+                let t = c.author().when().seconds();
+                best = Some(best.map_or(t, |b| b.max(t)));
+                break;
+            }
+            at = c.parent(0).ok();
+        }
+    }
+    best
+}
+
+/// Whether an ignored `path` is something a build or an editor makes again.
+fn regenerable(path: &str) -> bool {
+    let p = path.trim_end_matches(['/', '\\']).to_lowercase();
+    let parts: Vec<&str> = p.split(['/', '\\']).collect();
+    if parts.iter().any(|c| REGENERABLE.contains(c)) {
+        return true;
+    }
+    parts
+        .last()
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(_, ext)| REGENERABLE_EXT.contains(&ext))
+}
+
+fn sample(names: &[String]) -> String {
+    let mut s = names
+        .iter()
+        .take(SAMPLE)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SAMPLE {
+        s.push_str(&format!(" y {} más", names.len() - SAMPLE));
+    }
+    s
+}
+
+/// Removes the folder at `root`, read-only files included (git writes its objects read-only). Symbolic links and
+/// junctions are removed, never followed.
+fn remove_tree(root: &Path) -> std::io::Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(&dir)? {
+            let path = e?.path();
+            let md = fs::symlink_metadata(&path)?;
+            if md.file_type().is_symlink() {
+                continue;
+            }
+            if md.is_dir() {
+                stack.push(path);
+            } else if md.permissions().readonly() {
+                let mut perm = md.permissions();
+                #[allow(
+                    clippy::permissions_set_readonly_false,
+                    reason = "on Windows this clears the read-only attribute git sets on its objects"
+                )]
+                perm.set_readonly(false);
+                fs::set_permissions(&path, perm)?;
+            }
+        }
+    }
+    fs::remove_dir_all(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_output_is_regenerable_and_an_env_file_is_not() {
+        assert!(regenerable("target/"));
+        assert!(regenerable("ui/node_modules/"));
+        assert!(regenerable("logs/run.log"));
+        assert!(!regenerable(".env"));
+        assert!(!regenerable("data/clients.db"));
+    }
+}
