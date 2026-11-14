@@ -244,6 +244,14 @@ fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, Organize
             }
         },
     }
+    // branches of this copy an apply could not bring for their incomplete history: deleting it would lose them
+    for add in item.unbringable.iter().filter(|a| same(&a.source, root)) {
+        r.state = RepoState::Unknown;
+        r.missing.push(format!(
+            "{}: la copia no tiene toda su historia y no se pudo traer",
+            add.source_ref.as_deref().unwrap_or(&add.name)
+        ));
+    }
     Ok(r)
 }
 

@@ -76,6 +76,8 @@ pub enum Class {
     Nothing,
     LinkedWorktree,
     BrokenGitfile,
+    /// A repository none of whose branches has its whole history in the source: an apply refused to create it (BUG-10).
+    IncompleteHistory,
     Unknown,
 }
 
@@ -89,6 +91,7 @@ impl Class {
             Class::Nothing => "nada",
             Class::LinkedWorktree => "worktree_enlazado",
             Class::BrokenGitfile => "gitfile_roto",
+            Class::IncompleteHistory => "historia_incompleta",
             Class::Unknown => "desconocido",
         }
     }
@@ -162,6 +165,10 @@ pub struct Item {
     pub copies: Vec<CopyRef>,
     /// Things apply leaves alone and says so: a ref that exists with another target, a redundant copy.
     pub notes: Vec<String>,
+    /// Refs of a copy an earlier apply could not bring, after that copy's last scan: their history is incomplete in
+    /// it. Not asked for again until a scan reads the copy again; `liberar` keeps that copy `desconocido`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unbringable: Vec<BranchAdd>,
     pub reason: String,
 }
 
@@ -460,6 +467,7 @@ fn left_out(root: &str, class: Class, reason: &str) -> Item {
         branches: Vec::new(),
         copies: Vec::new(),
         notes: Vec::new(),
+        unbringable: Vec::new(),
         reason: reason.to_owned(),
     }
 }
@@ -519,6 +527,97 @@ fn has_files(root: &Path) -> bool {
         }
     }
     false
+}
+
+/// The detail apply's `wip` step ends with when the copy's uncommitted work equals its HEAD (BUG-12).
+pub(crate) const WIP_WITHOUT_CHANGES: &str = "sin cambios reales sobre HEAD";
+
+/// What apply's `refs` step adds to its detail before the source refs it left out for their incomplete history,
+/// comma-separated.
+pub(crate) const REFS_WITHOUT_HISTORY: &str = "sin historia completa en la fuente: ";
+
+/// The adds of one source (`row`) without those an apply already found it could not write after the source's last
+/// scan: a `wip` without real changes is dropped with a note (it holds nothing); a branch whose history the source
+/// lacks goes to `unbringable`. Every later apply would otherwise do the same step again and write nothing.
+fn settled(
+    journal: &[index::JournalRow],
+    adds: Vec<BranchAdd>,
+    row: &RepositoryRow,
+    unbringable: &mut Vec<BranchAdd>,
+    notes: &mut Vec<String>,
+) -> Vec<BranchAdd> {
+    let scanned = crate::rfc3339_utc(row.scanned_at);
+    let done = |step: String| {
+        journal.iter().find(|r| {
+            r.step == step
+                && r.status == "done"
+                && r.finished_at.as_deref().is_some_and(|f| *f >= *scanned)
+        })
+    };
+    let wip_empty = done(format!("wip:{}", row.root))
+        .is_some_and(|r| r.detail.starts_with(WIP_WITHOUT_CHANGES));
+    let without_history: Vec<String> = done(format!("refs:{}", row.root))
+        .and_then(|r| {
+            r.detail
+                .split_once(REFS_WITHOUT_HISTORY)
+                .map(|(_, list)| list.to_owned())
+        })
+        .map(|list| list.split(',').map(str::to_owned).collect())
+        .unwrap_or_default();
+    let mut kept = Vec::new();
+    for add in adds {
+        if add.kind == AddKind::Wip && wip_empty {
+            notes.push(format!(
+                "cambios sin commit de {}: el apply anterior no encontró cambios reales sobre HEAD",
+                row.root
+            ));
+        } else if add
+            .source_ref
+            .as_ref()
+            .is_some_and(|r| without_history.iter().any(|w| w == r))
+        {
+            unbringable.push(add);
+        } else {
+            kept.push(add);
+        }
+    }
+    for add in unbringable
+        .iter()
+        .filter(|a| same_root(&a.source, &row.root))
+    {
+        notes.push(format!(
+            "{} de {}: la copia no tiene toda su historia; no se pide hasta reescanearla",
+            add.source_ref.as_deref().unwrap_or(&add.name),
+            row.root
+        ));
+    }
+    kept
+}
+
+fn same_root(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The text apply's mirror step fails with when no branch or tag of the source has its whole history there.
+pub(crate) const NO_COMPLETE_HISTORY: &str =
+    "tiene la historia completa en la fuente; no se crea el repositorio";
+
+/// Whether an apply to `dest` refused to create `key` because no branch of its source has a complete history, after
+/// the source was last scanned (`scanned_at`, Unix seconds).
+fn refused_for_incomplete_history(index: &Index, dest: &Path, key: &str, scanned_at: i64) -> bool {
+    let scanned = crate::rfc3339_utc(scanned_at);
+    index
+        .journal(&dest.to_string_lossy(), Some(key))
+        .unwrap_or_default()
+        .iter()
+        .any(|r| {
+            r.step == "mirror"
+                && r.status == "failed"
+                && r.error
+                    .as_deref()
+                    .is_some_and(|e| e.contains(NO_COMPLETE_HISTORY))
+                && r.finished_at.as_deref().is_some_and(|f| *f >= *scanned)
+        })
 }
 
 /// A create of this project began in an earlier apply and did not reach its last step: the target that is there is
@@ -899,6 +998,7 @@ fn project_item(
             })
             .collect(),
         notes: c.note.iter().cloned().collect(),
+        unbringable: Vec::new(),
         reason: String::new(),
     };
     if !safe_component(&org) || !safe_component(&c.repo) {
@@ -942,8 +1042,19 @@ fn project_item(
 
     let mut notes = Vec::new();
     let mut adds = Vec::new();
+    let journal = index
+        .journal(&dest.to_string_lossy(), Some(&c.key))
+        .unwrap_or_default();
+    let mut unbringable = Vec::new();
     if let Some(d) = &existing {
-        adds.extend(canonical_adds(index, row, d, own, &mut notes));
+        let own_adds = canonical_adds(index, row, d, own, &mut notes);
+        adds.extend(settled(
+            &journal,
+            own_adds,
+            row,
+            &mut unbringable,
+            &mut notes,
+        ));
     }
     for k in &c.copies {
         if k.verdict == Verdict::Redundant {
@@ -957,15 +1068,16 @@ fn project_item(
         else {
             continue;
         };
-        adds.extend(copy_adds(
-            index,
-            k,
+        let copy = copy_adds(index, k, &copy_row, existing.as_ref(), own, &mut notes);
+        adds.extend(settled(
+            &journal,
+            copy,
             &copy_row,
-            existing.as_ref(),
-            own,
+            &mut unbringable,
             &mut notes,
         ));
     }
+    item.unbringable = unbringable;
     item.notes.extend(notes);
     item.reason = match (&existing, adds.len()) {
         (None, 0) => format!(
@@ -987,6 +1099,20 @@ fn project_item(
         (Some(_), false) => Action::AddBranches,
     };
     item.branches = adds;
+    // BUG-10: a create whose mirror found no branch with its whole history in the source, after the source's last
+    // scan, would fail the same way on every apply. The project is named in its own class and left out until a scan
+    // reads the source again; `liberar` keeps it `desconocido`, so nothing of it is proposed for deletion.
+    if item.action == Action::Create
+        && refused_for_incomplete_history(index, dest, &item.key, row.scanned_at)
+    {
+        item.action = Action::Skip;
+        item.class = Class::IncompleteHistory;
+        item.target = None;
+        item.reason = format!(
+            "ninguna rama de {} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla",
+            row.root
+        );
+    }
     item
 }
 
@@ -1120,6 +1246,7 @@ fn no_history_item(
         branches: Vec::new(),
         copies: Vec::new(),
         notes: Vec::new(),
+        unbringable: Vec::new(),
         reason: String::new(),
     };
     if !safe_component(&org) || !safe_component(&repo) {
@@ -1257,6 +1384,7 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
         branches: adds,
         copies: Vec::new(),
         notes,
+        unbringable: Vec::new(),
         reason: if n == 0 {
             "el destino ya tiene todo lo que aportan las fuentes".to_owned()
         } else {

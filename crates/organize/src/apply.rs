@@ -837,8 +837,9 @@ fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
         drop(dst);
         remove_if_without_refs(target)?;
         return Err(Stop::Failed(format!(
-            "ninguna de sus {} ramas y etiquetas tiene la historia completa en la fuente; no se crea el repositorio",
-            refs.len()
+            "ninguna de sus {} ramas y etiquetas {}",
+            refs.len(),
+            crate::plan::NO_COMPLETE_HISTORY
         )));
     }
     verify_refs(&dst, &wanted, &mut stats)?;
@@ -1042,6 +1043,9 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
     let mut wanted = Vec::new();
     let mut advances = Vec::new();
     let mut unreadable = Vec::new();
+    // (commit, source ref) of each branch read, to name the ones left out for their history
+    let mut source_of: Vec<(Oid, String)> = Vec::new();
+    let mut broken_refs: Vec<String> = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
             (AddKind::Branch | AddKind::Advance, Some(r), _) => {
@@ -1050,7 +1054,10 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                     .find_reference(r)
                     .and_then(|x| x.peel(ObjectType::Commit))
                 {
-                    Ok(c) => c.id(),
+                    Ok(c) => {
+                        source_of.push((c.id(), r.clone()));
+                        c.id()
+                    }
                     Err(e) => {
                         unreadable.push(format!(
                             "{r}: no se puede leer en la fuente ({e}); no se trae"
@@ -1112,6 +1119,12 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                     ));
                 }
             }
+            broken_refs.extend(
+                source_of
+                    .iter()
+                    .filter(|(o, _)| broken.contains(o))
+                    .map(|(_, r)| r.clone()),
+            );
             wanted.retain(|(_, o)| !broken.contains(o));
             advances.retain(|(_, o)| !broken.contains(o));
         }
@@ -1142,6 +1155,22 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
             advances.len()
         )
     };
+    // the journal names the source refs left out for their history, so a later plan does not ask for them again
+    // (BUG-10 for a copy's branches)
+    let left: Vec<String> = adds
+        .iter()
+        .filter_map(|a| a.source_ref.as_deref())
+        .filter(|r| broken_refs.iter().any(|b| b == r))
+        .map(str::to_owned)
+        .collect();
+    if !left.is_empty() {
+        stats.detail = format!(
+            "{}; {}{}",
+            stats.detail,
+            crate::plan::REFS_WITHOUT_HISTORY,
+            left.join(",")
+        );
+    }
     Ok(stats)
 }
 
@@ -1400,7 +1429,7 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
     let tree_id = tree_index.write_tree_to(&dst)?;
     let mut stats = Stats::default();
     if tree_id == head.tree_id() {
-        stats.detail = "sin cambios reales sobre HEAD: no hay commit".to_owned();
+        stats.detail = format!("{}: no hay commit", crate::plan::WIP_WITHOUT_CHANGES);
         return Ok(stats);
     }
     let sig = sounding_signature()?;

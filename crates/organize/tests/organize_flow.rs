@@ -1332,6 +1332,75 @@ fn a_copy_branch_with_a_missing_object_is_named_and_its_uncommitted_work_is_kept
         .expect("commit");
     assert_eq!(c.parent_count(), 0, "kept without the incomplete history");
     assert!(c.tree().expect("tree").get_name("dirty.txt").is_some());
+
+    // the next plan does not ask for the incomplete branch again (it would write nothing on every apply), and
+    // `liberar` keeps the copy unknown: deleting it would lose that branch
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert!(
+        !item.branches.iter().any(|a| a
+            .source_ref
+            .as_deref()
+            .is_some_and(|r| r.ends_with("/feature"))),
+        "{item:#?}"
+    );
+    assert!(
+        item.unbringable.iter().any(|a| a
+            .source_ref
+            .as_deref()
+            .is_some_and(|r| r.ends_with("/feature"))),
+        "{item:#?}"
+    );
+    let rel = organize::release(&idx, &p, &b).expect("release");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Unknown, "{rel:#?}");
+}
+
+#[test]
+fn a_wip_an_apply_found_without_real_changes_is_not_planned_again_until_the_copy_is_scanned() {
+    // .scripts/87-D: ten projects ran a `wip` step on every apply that ended «sin cambios reales sobre HEAD»
+    let src = scratch("wipnochange-src");
+    let dest = scratch("wipnochange-dest");
+    let (_a, b) = two_copies(&src);
+    fs::write(b.join("dirty.txt"), "uncommitted\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let wip = |p: &organize::Plan| {
+        p.items[0]
+            .branches
+            .iter()
+            .any(|a| a.kind == organize::AddKind::Wip)
+    };
+    assert!(wip(&p), "{:#?}", p.items[0]);
+    let root = git::canonical_root(&b)
+        .expect("root")
+        .to_string_lossy()
+        .into_owned();
+    let (dest_s, key, step) = (
+        dest.to_string_lossy().into_owned(),
+        p.items[0].key.clone(),
+        format!("wip:{root}"),
+    );
+    idx.journal_start(&dest_s, &key, &step, "2999-01-01T00:00:00Z")
+        .expect("start");
+    idx.journal_finish(
+        &dest_s,
+        &key,
+        &step,
+        Ok("sin cambios reales sobre HEAD: no hay commit"),
+        "2999-01-01T00:00:00Z",
+    )
+    .expect("finish");
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(!wip(&p), "{:#?}", p.items[0]);
+    assert!(
+        p.items[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("no encontró cambios reales")),
+        "{:#?}",
+        p.items[0].notes
+    );
 }
 
 #[test]
@@ -1394,22 +1463,37 @@ fn a_source_with_no_complete_branch_leaves_no_empty_repository_and_a_second_appl
     scan(&mut idx, &src);
     // the only branch loses its first commit: no ref of the source has a complete history
     remove_object(&dir, c1);
-    for round in 0..2 {
-        let p = plan(&idx, &dest).expect("plan");
-        let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
-        let target = PathBuf::from(item.target.as_deref().expect("target"));
-        let out = apply(&idx, &p, None, &mut no_events).expect("apply");
-        assert_eq!(
-            out.projects[0].status,
-            ProjectStatus::Failed,
-            "round {round}: {out:#?}"
-        );
-        assert!(
-            !target.exists(),
-            "round {round}: no empty repository is left at {}",
-            target.display()
-        );
-    }
+    let p = plan(&idx, &dest).expect("plan");
+    let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Failed, "{out:#?}");
+    assert!(
+        !target.exists(),
+        "no empty repository is left at {}",
+        target.display()
+    );
+    // the next plan names it in its own class and leaves it out, so a second apply neither fails nor makes another
+    let p = plan(&idx, &dest).expect("plan");
+    let item = p
+        .items
+        .iter()
+        .find(|i| i.source.ends_with("allbroken"))
+        .expect("item");
+    assert_eq!(
+        (item.action, item.class, item.target.as_deref()),
+        (Action::Skip, organize::Class::IncompleteHistory, None),
+        "{item:?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects
+            .iter()
+            .all(|r| r.status != ProjectStatus::Failed),
+        "{out:#?}"
+    );
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Unknown, "{rel:#?}");
     let left: Vec<_> = walk_dirs(&dest);
     assert!(
         left.is_empty(),
