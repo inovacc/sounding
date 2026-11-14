@@ -1454,4 +1454,42 @@ mod tests {
         assert!(hash().is_some());
         let _ = fs::remove_dir_all(parent.parent().expect("above"));
     }
+
+    #[test]
+    fn a_file_only_line_ending_conversion_would_change_is_not_uncommitted_work() {
+        let dir = scratch("eol-only");
+        let repo = Repository::init(&dir).expect("init");
+        fs::write(
+            dir.join("a.toml"),
+            "x = 1
+y = 2
+",
+        )
+        .expect("write");
+        commit_all(&repo, "lf committed");
+        // As in a copy last checked out with CRLF and its file since rewritten with LF: the index records the CRLF
+        // size, so libgit2 calls the file modified without reading it, though its bytes are the committed blob.
+        let mut idx = repo.index().expect("index");
+        let mut e = idx.get_path(Path::new("a.toml"), 0).expect("entry");
+        e.file_size += 2;
+        idx.add(&e).expect("stale size");
+        idx.write().expect("write index");
+        let repo = Repository::open(&dir).expect("reopen");
+        assert_eq!(
+            diff::dirty_count(&repo).expect("count"),
+            0,
+            "the bytes are the committed blob"
+        );
+        assert_eq!(diff::dirty_hash(&repo).expect("hash"), None);
+        // a real change still counts
+        fs::write(
+            dir.join("a.toml"),
+            "x = 3
+y = 2
+",
+        )
+        .expect("write");
+        assert_eq!(diff::dirty_count(&repo).expect("count"), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

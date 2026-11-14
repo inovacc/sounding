@@ -149,8 +149,9 @@ pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
         Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => None,
         Err(e) => return Err(e.into()),
     };
+    let workdir = repo.workdir();
     let diff = worktree_changes(repo, head_tree.as_ref())?;
-    let n = diff.deltas().filter(|d| carried(d)).count();
+    let n = diff.deltas().filter(|d| carried(d, workdir)).count();
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
@@ -159,9 +160,23 @@ pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
 /// own uncommitted work, read and kept with the submodule's repository, which [`crate::discover`] finds (2026-11-14:
 /// Organizar planned a `wip` for such a parent that apply could never write, so the copy never read as held). A
 /// submodule that moved to another commit is a change of this repository, and counts.
-fn carried(delta: &git2::DiffDelta<'_>) -> bool {
+fn carried(delta: &git2::DiffDelta<'_>, workdir: Option<&Path>) -> bool {
     let (old, new) = (delta.old_file(), delta.new_file());
-    !(old.mode() == FileMode::Commit && new.mode() == FileMode::Commit && old.id() == new.id())
+    if old.mode() == FileMode::Commit && new.mode() == FileMode::Commit && old.id() == new.id() {
+        return false;
+    }
+    // A file git calls modified whose bytes on disk are the committed blob: only its line-ending conversion
+    // (`core.autocrlf`, `.gitattributes`) would change it, which is not work of the person. Organizar keeps a copy's
+    // work as those bytes, so such a file has nothing to keep (2026-11-14, a submodule's `src-tauri/Cargo.toml`).
+    if delta.status() == Delta::Modified
+        && old.mode() == new.mode()
+        && let (Some(workdir), Some(rel)) = (workdir, new.path())
+        && let Ok(bytes) = std::fs::read(workdir.join(rel))
+        && Oid::hash_object(ObjectType::Blob, &bytes).is_ok_and(|id| id == old.id())
+    {
+        return false;
+    }
+    true
 }
 
 /// A fingerprint of the uncommitted changes [`dirty_count`] counts, over the same diff: every change as its kind,
@@ -182,11 +197,11 @@ pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> 
         Err(e) => return Err(e.into()),
     };
     let diff = worktree_changes(repo, head_tree.as_ref())?;
-    if !diff.deltas().any(|d| carried(&d)) {
+    if !diff.deltas().any(|d| carried(&d, Some(workdir))) {
         return Ok(None);
     }
     let mut lines = Vec::with_capacity(diff.deltas().len());
-    for delta in diff.deltas().filter(|d| carried(d)) {
+    for delta in diff.deltas().filter(|d| carried(d, Some(workdir))) {
         let old = path_str(delta.old_file().path()).unwrap_or_default();
         let new = path_str(delta.new_file().path()).unwrap_or_default();
         let content = if delta.status() == Delta::Deleted {
