@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["shared"]
 resolver = "3"
-members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/cli", "crates/app"]
+members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/synergy", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ git = { path = "crates/git" }
 index = { path = "crates/index" }
 organize = { path = "crates/organize" }
 project = { path = "crates/project" }
+synergy = { path = "crates/synergy" }
 # git primitives (objects-only reads, object copy, reftable read and ref creation): the inovacc-shared/github crate, main (integ/sounding merged at 03253b4, 2026-11-13; path dep, local checkout)
 github = { path = "../../platform/inovacc-shared/github" }
 cli = { path = "crates/cli" }
@@ -27,7 +28,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 thiserror = "2"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"

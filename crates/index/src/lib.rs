@@ -1063,6 +1063,25 @@ impl Index {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Every indexed file as `(repo_id, path, blob)`, repository by repository (the table's key order, so nothing is
+    /// sorted and nothing is held): what a pass over all the code reads, such as the synergy analysis.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn for_each_file(&self, f: &mut dyn FnMut(i64, &str, &str)) -> Result<(), IndexError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT repo_id, path, blob FROM files ORDER BY repo_id, path")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            let path: String = r.get(1)?;
+            let blob: String = r.get(2)?;
+            f(id, &path, &blob);
+        }
+        Ok(())
+    }
+
     /// Forgets a repository and everything recorded for it; the repository on disk is untouched.
     /// Returns whether it was in the index.
     ///
@@ -1267,7 +1286,13 @@ impl Index {
     ///
     /// # Errors
     /// Fails on any SQLite error.
-    pub fn run_start(&self, dest: &str, part: &str, total: i64, now: &str) -> Result<i64, IndexError> {
+    pub fn run_start(
+        &self,
+        dest: &str,
+        part: &str,
+        total: i64,
+        now: &str,
+    ) -> Result<i64, IndexError> {
         self.conn.execute(
             "INSERT INTO organize_runs (dest, part, total, started_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![dest, part, total, now],

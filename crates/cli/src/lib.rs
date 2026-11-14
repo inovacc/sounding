@@ -23,8 +23,8 @@ use organize::{Project, Report, Verdict};
     about = "Sounding: a local, read-only repository index"
 )]
 struct Cli {
-    /// Index file; defaults to %LOCALAPPDATA%\Sounding\index.sqlite.
-    #[arg(long, global = true)]
+    /// Index file; defaults to `SOUNDING_DB`, else %LOCALAPPDATA%\Sounding\index.sqlite.
+    #[arg(long, global = true, env = "SOUNDING_DB")]
     db: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
@@ -144,6 +144,22 @@ enum Cmd {
         stale_days: i64,
         #[arg(long)]
         sweep: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Projects that hold the same code under other names: every indexed repository's files reduced to a fingerprint
+    /// of their contents, the pairs sharing at least `--min` of it grouped, with what each group suggests. Copies of one
+    /// history (Organizar's) are left out unless `--include-copies`. Reads the index only; the whole report is also
+    /// written next to the index as `synergy.json`.
+    Synergy {
+        /// The least share of contents in common, 0 to 1.
+        #[arg(long, default_value_t = 0.5)]
+        min: f64,
+        #[arg(long)]
+        include_copies: bool,
+        /// Groups printed (the JSON file holds them all).
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -767,6 +783,31 @@ fn execute(cli: Cli) -> Result<()> {
                 )?
             );
         }
+        Cmd::Synergy {
+            min,
+            include_copies,
+            limit,
+            json,
+        } => {
+            let opts = synergy::Options {
+                min,
+                include_copies,
+                ..synergy::Options::default()
+            };
+            let report = synergy::from_index(&idx, opts, &mut |n| {
+                eprint!("\r{n} archivos leídos");
+            })?;
+            eprintln!();
+            let file = db.with_file_name("synergy.json");
+            std::fs::write(&file, serde_json::to_string_pretty(&report)?)
+                .with_context(|| format!("writing {}", file.display()))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", render_synergy(&report, limit));
+                println!("informe completo: {}", file.display());
+            }
+        }
         Cmd::Scan {
             path,
             from_almanac,
@@ -1036,6 +1077,59 @@ fn execute(cli: Cli) -> Result<()> {
 }
 
 /// The release answer as text: the verdict, the counts, then what keeps the folder.
+fn render_synergy(r: &synergy::Report, limit: usize) -> String {
+    let mut out = format!(
+        "{} repositorios comparados ({} con muy pocos archivos fuera); {} grupos con al menos {:.0}% del código en común{}\n",
+        r.compared,
+        r.too_small,
+        r.groups.len(),
+        r.min * 100.0,
+        if r.copy_groups_left_out > 0 {
+            format!(
+                " (y {} grupos de copias de una misma historia, que une Organizar)",
+                r.copy_groups_left_out
+            )
+        } else {
+            String::new()
+        }
+    );
+    for (i, g) in r.groups.iter().take(limit).enumerate() {
+        let _ = writeln!(
+            out,
+            "\n{}. {} repositorios, {} historias — {}",
+            i + 1,
+            g.members.len(),
+            g.histories,
+            g.advice
+        );
+        for m in &g.members {
+            let _ = writeln!(out, "     {}  ({} archivos)", m.root, m.files);
+        }
+        for p in g.pairs.iter().take(6) {
+            let _ = writeln!(
+                out,
+                "     {:>3.0}%  {}  ↔  {}{}",
+                p.share * 100.0,
+                p.a,
+                p.b,
+                if p.same_history {
+                    "  (misma historia)"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    if r.groups.len() > limit {
+        let _ = writeln!(
+            out,
+            "\n… y {} grupos más",
+            r.groups.len() - limit
+        );
+    }
+    out
+}
+
 fn render_release(rel: &organize::Release) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();

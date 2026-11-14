@@ -1,0 +1,15 @@
+[package]
+name = "synergy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Projects that hold the same code under other names: a MinHash fingerprint of each indexed repository's files, the pairs alike, grouped"
+
+[lints]
+workspace = true
+
+[dependencies]
+index.workspace = true
+serde.workspace = true
+

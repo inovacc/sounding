@@ -16,7 +16,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   under the destination tree and never a source;
 - `crates/project`: the projects under the home folder (`<home>\<org>\<repo>`): organizations, where a new project belongs,
   the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`), feature worktrees (`sounding feature`, `sounding worktrees`) and the branch janitor (`sounding janitor`);
-- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/synergy`: projects that hold the same code under other names (`sounding synergy`): a MinHash fingerprint of
+  each indexed repository's file contents, the pairs alike grouped; reads the index only;
+- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
