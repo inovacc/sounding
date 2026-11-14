@@ -138,8 +138,8 @@ fn worktree_changes<'r>(
     Ok(diff)
 }
 
-/// How many files `worktree_diff` lists for `repo`, without building their hunks and without the file limit.
-/// A repository with no working tree has none.
+/// How many files `worktree_diff` lists for `repo`, without building their hunks and without the file limit, minus a
+/// submodule that only has changes of its own inside ([`carried`]). A repository with no working tree has none.
 pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
     if repo.is_bare() {
         return Ok(0);
@@ -150,7 +150,18 @@ pub(crate) fn dirty_count(repo: &Repository) -> Result<u32, GitError> {
         Err(e) => return Err(e.into()),
     };
     let diff = worktree_changes(repo, head_tree.as_ref())?;
-    Ok(u32::try_from(diff.deltas().len()).unwrap_or(u32::MAX))
+    let n = diff.deltas().filter(|d| carried(d)).count();
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Whether a change belongs to this repository's uncommitted work. A submodule whose folder is still at the commit
+/// this repository records, with changes of its own inside (git's `-dirty`), is not: those changes are the submodule's
+/// own uncommitted work, read and kept with the submodule's repository, which [`crate::discover`] finds (2026-11-14:
+/// Organizar planned a `wip` for such a parent that apply could never write, so the copy never read as held). A
+/// submodule that moved to another commit is a change of this repository, and counts.
+fn carried(delta: &git2::DiffDelta<'_>) -> bool {
+    let (old, new) = (delta.old_file(), delta.new_file());
+    !(old.mode() == FileMode::Commit && new.mode() == FileMode::Commit && old.id() == new.id())
 }
 
 /// A fingerprint of the uncommitted changes [`dirty_count`] counts, over the same diff: every change as its kind,
@@ -171,11 +182,11 @@ pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> 
         Err(e) => return Err(e.into()),
     };
     let diff = worktree_changes(repo, head_tree.as_ref())?;
-    if diff.deltas().len() == 0 {
+    if !diff.deltas().any(|d| carried(&d)) {
         return Ok(None);
     }
     let mut lines = Vec::with_capacity(diff.deltas().len());
-    for delta in diff.deltas() {
+    for delta in diff.deltas().filter(|d| carried(d)) {
         let old = path_str(delta.old_file().path()).unwrap_or_default();
         let new = path_str(delta.new_file().path()).unwrap_or_default();
         let content = if delta.status() == Delta::Deleted {

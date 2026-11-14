@@ -1516,3 +1516,96 @@ fn join_refuses_a_source_the_index_does_not_hold() {
     let p = organize::join(&idx, &target, &[home.join("nowhere")]).expect("join");
     assert!(p.refused.is_some(), "{p:#?}");
 }
+
+#[test]
+fn a_copy_whose_submodule_moved_keeps_the_new_commit_in_its_wip_and_a_dirty_submodule_alone_asks_for_none()
+ {
+    let src = scratch("wip-sub-src");
+    let home = scratch("wip-sub-home");
+    let target = home.join("acme").join("live");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    commit(&t, &target, "live.txt", "live\n", 1_000);
+    drop(t);
+    // a copy whose `mod` folder is a submodule, recorded at its first commit
+    let parent = src.join("parent");
+    let sub = parent.join("mod");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let s = Repository::init(&sub).expect("init sub");
+    let first = commit(&s, &sub, "s.txt", "one\n", 2_000);
+    let p = Repository::init(&parent).expect("init parent");
+    fs::write(
+        parent.join(".gitmodules"),
+        "[submodule \"mod\"]\n\tpath = mod\n\turl = ./mod\n",
+    )
+    .expect("write");
+    fs::write(parent.join("p.txt"), "p\n").expect("write");
+    let mut idx = p.index().expect("index");
+    idx.add_path(Path::new(".gitmodules")).expect("add");
+    idx.add_path(Path::new("p.txt")).expect("add");
+    idx.add(&git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode: 0o160_000,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id: first,
+        flags: 3,
+        flags_extended: 0,
+        path: b"mod".to_vec(),
+    })
+    .expect("gitlink");
+    idx.write().expect("write index");
+    let tree = p.find_tree(idx.write_tree().expect("tree")).expect("tree");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    p.commit(Some("HEAD"), &sig, &sig, "parent", &tree, &[])
+        .expect("commit");
+    drop(tree);
+    drop(idx);
+    drop(p);
+
+    // only changes inside the submodule: the parent has no work of its own to bring
+    fs::write(sub.join("s.txt"), "changed\n").expect("write");
+    let mut index = Index::open_in_memory().expect("index");
+    scan(&mut index, &src);
+    let plan = organize::join(&index, &target, std::slice::from_ref(&parent)).expect("join");
+    assert!(
+        !plan.items[0]
+            .branches
+            .iter()
+            .any(|b| b.name.ends_with("/wip") && b.source.ends_with("parent")),
+        "{plan:#?}"
+    );
+
+    // the submodule moves to another commit: the parent's wip carries the new commit as its gitlink
+    let moved = commit(&s, &sub, "s.txt", "two\n", 4_000);
+    drop(s);
+    let mut index = Index::open_in_memory().expect("index");
+    scan(&mut index, &src);
+    let plan = organize::join(&index, &target, std::slice::from_ref(&parent)).expect("join");
+    let out = apply(&index, &plan, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    let wip = branches(&t)
+        .into_iter()
+        .find(|n| n.ends_with("/wip") && n.contains("parent"))
+        .expect("a wip branch for the parent");
+    let tree = t
+        .find_branch(&wip, git2::BranchType::Local)
+        .expect("branch")
+        .get()
+        .peel_to_commit()
+        .expect("commit")
+        .tree()
+        .expect("tree");
+    let entry = tree.get_name("mod").expect("gitlink");
+    assert_eq!(entry.filemode(), 0o160_000);
+    assert_eq!(
+        entry.id(),
+        moved,
+        "the gitlink is at the commit the submodule moved to"
+    );
+}

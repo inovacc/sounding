@@ -1342,6 +1342,36 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
             continue;
         }
         let Ok(meta) = meta else { continue };
+        if meta.is_dir() {
+            // A submodule that moved to another commit is a change of this repository: its gitlink takes the commit
+            // the submodule's folder is at. Changes inside a submodule are the submodule's own (its repository is
+            // indexed on its own), and an untracked folder is left to its own repository too.
+            if let Some(e) = tree_index.get_path(Path::new(rel), 0)
+                && e.mode == 0o160_000
+                && let Some(at) = git::open_repository(&full)
+                    .ok()
+                    .and_then(|r| r.head().ok().and_then(|h| h.target()))
+                && at != e.id
+            {
+                let moved = IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o160_000,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: at,
+                    flags: e.flags,
+                    flags_extended: 0,
+                    path: e.path.clone(),
+                };
+                tree_index.add(&moved)?;
+                files += 1;
+            }
+            continue;
+        }
         if !meta.is_file() {
             continue;
         }

@@ -258,6 +258,9 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
             // documents repository and holds <org>\<repo> clones below it (operator, 2026-11-13). A repository found
             // further down is a leaf, as before.
             if depth > 0 {
+                // Its submodules are repositories of their own, with their own uncommitted work, which the parent
+                // does not count ([`diff::dirty_count`]): they are found here so that nothing of theirs is unread.
+                found.extend(submodules(&dir));
                 continue;
             }
         }
@@ -279,7 +282,43 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
         }
     }
     found.sort();
+    found.dedup();
     Ok(found)
+}
+
+/// The checked-out submodules of the repository at `dir`, and theirs, as the paths `.gitmodules` declares that hold a
+/// `.git` (a gitfile into the parent's `modules`, or a folder). Read from the file only; nothing is opened or run.
+fn submodules(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(repo) = pending.pop() {
+        let Ok(text) = fs::read_to_string(repo.join(".gitmodules")) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if !key.trim().eq_ignore_ascii_case("path") {
+                continue;
+            }
+            let rel = value.trim();
+            // Only a path inside the repository: never `..` or an absolute path.
+            if rel.is_empty()
+                || Path::new(rel)
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                continue;
+            }
+            let sub = repo.join(rel);
+            if sub.join(".git").exists() && !out.contains(&sub) {
+                out.push(sub.clone());
+                pending.push(sub);
+            }
+        }
+    }
+    out
 }
 
 /// Whether a folder of this name is one of [`SKIPPED_DIRS`]: not entered by [`discover`], and not imported by Organizar
@@ -995,7 +1034,12 @@ mod tests {
     #[test]
     fn a_chosen_folder_that_is_a_repository_is_searched_below_and_a_found_one_is_not() {
         let dir = scratch("discover-root-repo");
-        for rel in [".git", "org/one/.git", "org/one/vendor/inner/.git", "org/two/.git"] {
+        for rel in [
+            ".git",
+            "org/one/.git",
+            "org/one/vendor/inner/.git",
+            "org/two/.git",
+        ] {
             fs::create_dir_all(dir.join(rel)).expect("mkdir");
         }
         let root = canonical_root(&dir).expect("root");
@@ -1313,5 +1357,101 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].ends_with("keep"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A repository `parent` whose `mod` folder is a submodule (its own repository, recorded as a gitlink at its first
+    /// commit, declared in `.gitmodules`). Returns the parent and the submodule folders.
+    fn with_submodule(name: &str) -> (PathBuf, PathBuf) {
+        let parent = scratch(name).join("parent");
+        fs::create_dir_all(&parent).expect("mkdir");
+        let p = Repository::init(&parent).expect("init parent");
+        let sub = parent.join("mod");
+        fs::create_dir_all(&sub).expect("mkdir");
+        let s = Repository::init(&sub).expect("init sub");
+        fs::write(
+            sub.join("s.txt"),
+            "one
+",
+        )
+        .expect("write");
+        let at = Oid::from_str(&commit_all(&s, "sub one")).expect("oid");
+        fs::write(
+            parent.join(".gitmodules"),
+            "[submodule \"mod\"]
+	path = mod
+	url = ./mod
+",
+        )
+        .expect("write");
+        fs::write(
+            parent.join("p.txt"),
+            "p
+",
+        )
+        .expect("write");
+        let mut idx = p.index().expect("index");
+        idx.add_path(Path::new(".gitmodules")).expect("add");
+        idx.add_path(Path::new("p.txt")).expect("add");
+        idx.add(&git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o160_000,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: at,
+            flags: 3,
+            flags_extended: 0,
+            path: b"mod".to_vec(),
+        })
+        .expect("gitlink");
+        idx.write().expect("write index");
+        let tree = p.find_tree(idx.write_tree().expect("tree")).expect("tree");
+        p.commit(Some("HEAD"), &sig(), &sig(), "parent", &tree, &[])
+            .expect("commit");
+        (parent, sub)
+    }
+
+    #[test]
+    fn discover_finds_the_submodules_of_a_repository_it_does_not_search_below() {
+        let (parent, sub) = with_submodule("discover-sub");
+        let above = parent.parent().expect("above").to_path_buf();
+        let found = discover(&above, 6).expect("discover");
+        let canon = |p: &Path| canonical_root(p).expect("canonical");
+        assert!(found.contains(&canon(&parent)), "{found:?}");
+        assert!(
+            found.contains(&canon(&sub)),
+            "the submodule is found: {found:?}"
+        );
+        let _ = fs::remove_dir_all(above);
+    }
+
+    #[test]
+    fn changes_inside_a_submodule_are_the_submodules_and_a_moved_submodule_is_the_parents() {
+        let (parent, sub) = with_submodule("dirty-sub");
+        let count = || diff::dirty_count(&Repository::open(&parent).expect("open")).expect("count");
+        let hash = || diff::dirty_hash(&Repository::open(&parent).expect("open")).expect("hash");
+        assert_eq!(count(), 0, "clean");
+        // changes inside the submodule, which stays at the recorded commit
+        fs::write(
+            sub.join("s.txt"),
+            "changed
+",
+        )
+        .expect("write");
+        assert_eq!(count(), 0, "the change is the submodule's own");
+        assert_eq!(hash(), None);
+        assert_eq!(
+            diff::dirty_count(&Repository::open(&sub).expect("open")).expect("count"),
+            1,
+            "the submodule counts it"
+        );
+        // the submodule moves to another commit: the parent's gitlink changed
+        commit_all(&Repository::open(&sub).expect("open"), "sub two");
+        assert_eq!(count(), 1, "a moved submodule is a change of the parent");
+        assert!(hash().is_some());
+        let _ = fs::remove_dir_all(parent.parent().expect("above"));
     }
 }
