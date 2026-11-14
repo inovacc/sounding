@@ -295,7 +295,7 @@ impl Walk {
         let mut stack: Vec<(PathBuf, bool)> = vec![(start.to_path_buf(), false)];
         while let Some((dir, inside)) = stack.pop() {
             let key = norm(&dir.to_string_lossy());
-            let is_repo = dir.join(".git").exists();
+            let is_repo = dir.join(".git").exists() || git::is_bare_repository(&dir);
             if is_repo && !known.contains(&key) {
                 self.not_indexed.push(dir.to_string_lossy().into_owned());
             }
@@ -311,7 +311,7 @@ impl Walk {
                 let Ok(ft) = e.file_type() else { continue };
                 let path = e.path();
                 if ft.is_dir() {
-                    if e.file_name() != ".git" {
+                    if !git::is_git_entry(&e.file_name()) {
                         stack.push((path, inside));
                     }
                 } else if !inside {

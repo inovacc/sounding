@@ -979,11 +979,13 @@ fn copy_dir(from: &Path, to: &Path, files: &mut usize) -> Result<(), Stop> {
     for entry in fs::read_dir(from)?.flatten() {
         let ft = entry.file_type()?;
         let name = entry.file_name();
-        if ft.is_symlink() {
+        // a submodule's or worktree's `.git` file copied over the target's `.git` folder failed with "Access is
+        // denied" (2026-11-14, .scripts/80-D: docsy, kompute, swagger-ui and four more)
+        if ft.is_symlink() || git::is_git_entry(&name) {
             continue;
         }
         if ft.is_dir() {
-            if name == ".git" || git::is_skipped(&name) {
+            if git::is_skipped(&name) {
                 continue;
             }
             copy_dir(&entry.path(), &to.join(&name), files)?;
@@ -1464,7 +1466,7 @@ fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid
         let name = entry.file_name();
         // `.git` is never content, as a folder or as the file a submodule or worktree leaves (a git tree refuses
         // the name; journal 2026-11-13: issrc, etcher, gpt-code-clippy failed on it)
-        if ft.is_symlink() || name.eq_ignore_ascii_case(".git") {
+        if ft.is_symlink() || git::is_git_entry(&name) {
             continue;
         }
         if ft.is_dir() {

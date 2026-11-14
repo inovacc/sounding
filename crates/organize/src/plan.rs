@@ -506,10 +506,14 @@ fn has_files(root: &Path) -> bool {
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             let name = entry.file_name();
+            // a `.git` file is not content: apply never imports it, so it must not make a folder count as code
+            if git::is_git_entry(&name) {
+                continue;
+            }
             if ft.is_file() {
                 return true;
             }
-            if ft.is_dir() && !ft.is_symlink() && name != ".git" && !git::is_skipped(&name) {
+            if ft.is_dir() && !ft.is_symlink() && !git::is_skipped(&name) {
                 stack.push(entry.path());
             }
         }

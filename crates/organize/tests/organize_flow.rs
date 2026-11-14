@@ -206,6 +206,62 @@ fn a_normal_repository_with_a_differing_copy_gives_a_branch_and_leaves_the_sourc
 }
 
 #[test]
+fn a_submodule_left_without_objects_is_imported_as_code_and_its_git_file_stays_out() {
+    // .scripts/80-D: docsy, kompute, swagger-ui… failed with "<source>\.git: Access is denied" (the `.git` file was
+    // copied over the target's `.git` folder); a folder whose only file is `.git` counted as code
+    let src = scratch("gitfile-src");
+    let dest = scratch("gitfile-dest");
+    let modules = src.join("parent").join(".git").join("modules");
+    for name in ["theme", "bare"] {
+        let gitdir = modules.join(name);
+        fs::create_dir_all(gitdir.join("objects")).expect("mkdir");
+        fs::create_dir_all(gitdir.join("refs").join("heads")).expect("mkdir");
+        fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        fs::write(gitdir.join("config"), "[core]\n\tbare = false\n").expect("config");
+    }
+    let theme = src.join("parent").join("theme");
+    fs::create_dir_all(theme.join("layouts")).expect("mkdir");
+    fs::write(theme.join(".git"), "gitdir: ../.git/modules/theme\n").expect("gitfile");
+    fs::write(theme.join("layouts").join("a.html"), "<p>a</p>\n").expect("write");
+    let only_link = src.join("parent").join("bare");
+    fs::create_dir_all(&only_link).expect("mkdir");
+    fs::write(only_link.join(".git"), "gitdir: ../.git/modules/bare\n").expect("gitfile");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &theme);
+    scan(&mut idx, &only_link);
+    let p = plan(&idx, &dest).expect("plan");
+    let theme_item = p
+        .items
+        .iter()
+        .find(|i| i.source.ends_with("theme"))
+        .expect("theme");
+    assert_eq!(theme_item.action, Action::Create, "{theme_item:?}");
+    let link_item = p
+        .items
+        .iter()
+        .find(|i| i.source.ends_with("bare"))
+        .expect("bare");
+    assert_ne!(
+        link_item.action,
+        Action::Create,
+        "a .git file alone is not code: {link_item:?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects
+            .iter()
+            .all(|r| r.status != ProjectStatus::Failed),
+        "{out:#?}"
+    );
+    let target = PathBuf::from(theme_item.target.as_deref().expect("target"));
+    assert!(target.join("layouts").join("a.html").is_file());
+    assert!(
+        target.join(".git").is_dir(),
+        "the target keeps its own .git folder"
+    );
+}
+
+#[test]
 fn code_without_history_becomes_a_repository_with_one_initial_commit() {
     let src = scratch("nohist-src");
     let dest = scratch("nohist-dest");

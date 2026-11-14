@@ -304,6 +304,12 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     Ok(found)
 }
 
+/// Whether an entry of a working tree is git's own `.git`, a folder or the file a submodule or linked worktree leaves,
+/// compared without regard to case: never content to copy, count or import.
+pub fn is_git_entry(name: &std::ffi::OsStr) -> bool {
+    name.eq_ignore_ascii_case(".git")
+}
+
 /// Whether `dir` is a bare repository: a `HEAD` file, an `objects` and a `refs` folder directly inside it, and no
 /// `.git` of its own. Read from the folder only; nothing is opened.
 pub fn is_bare_repository(dir: &Path) -> bool {
