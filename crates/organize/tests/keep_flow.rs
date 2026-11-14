@@ -167,3 +167,51 @@ fn a_repository_inside_one_that_stays_stays_and_its_parent_waits_for_a_child_tha
     assert_eq!(fate_of(&k, &outer), Fate::Waits);
     assert!(child.exists() && outer.exists() && inner.exists());
 }
+
+/// A repository whose only commit missing from the destination sits on a remote branch of `org`.
+fn with_remote_branch(dir: &Path, dest: &Path, org: &str) {
+    let r = repo_at(dir, 365);
+    r.remote("origin", &format!("https://github.com/{org}/thing.git"))
+        .expect("remote");
+    Repository::clone(
+        &url(dir),
+        dest.join(org).join(dir.file_name().expect("name")),
+    )
+    .expect("clone");
+    let head = r.head().expect("head").peel_to_commit().expect("c");
+    r.branch("side", &head, false).expect("branch");
+    r.set_head("refs/heads/side").expect("set");
+    commit(&r, dir, "side.txt", NOW - 360 * DAY);
+    let tip = r.head().expect("head").target().expect("oid");
+    r.reference("refs/remotes/origin/side", tip, false, "test")
+        .expect("ref");
+    r.set_head("refs/heads/master")
+        .or_else(|_| r.set_head("refs/heads/main"))
+        .expect("set");
+    r.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .expect("checkout");
+    r.find_branch("side", git2::BranchType::Local)
+        .expect("find")
+        .delete()
+        .expect("delete");
+}
+
+#[test]
+fn a_remote_branch_counts_only_when_its_remote_is_one_of_the_persons_organizations() {
+    let src = scratch("remote-src");
+    let dest = scratch("remote-dest");
+    let theirs = src.join("theirs");
+    with_remote_branch(&theirs, &dest, "someone");
+    let mine = src.join("mine");
+    with_remote_branch(&mine, &dest, "me");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    idx.set_homes(&src.to_string_lossy(), &["me".to_owned()])
+        .expect("homes");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &theirs), Fate::Goes, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &mine), Fate::Waits, "{:?}", k.repos);
+}

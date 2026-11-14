@@ -160,6 +160,12 @@ pub fn keep(
     let owner = index
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
+    let mut own: HashSet<String> = index
+        .homes()?
+        .into_iter()
+        .map(|(org, _)| org.to_lowercase())
+        .collect();
+    own.insert(owner.to_lowercase());
     let rows = index.repositories()?;
     let held: Vec<&RepositoryRow> = rows.iter().filter(|r| under(&r.root, &dest_s)).collect();
     let mut mine: Vec<&RepositoryRow> = rows
@@ -170,6 +176,7 @@ pub fn keep(
     let ctx = Ctx {
         dest,
         owner: &owner,
+        own: &own,
         held: &held,
         known: mine.iter().map(|r| norm(&r.root)).collect(),
         now,
@@ -272,6 +279,8 @@ impl Base {
 struct Ctx<'a> {
     dest: &'a Path,
     owner: &'a str,
+    /// The person's own organizations, lowercase: their remote branches must be held too.
+    own: &'a HashSet<String>,
     held: &'a [&'a RepositoryRow],
     /// Every indexed repository under the folder, normalized.
     known: HashSet<String>,
@@ -359,7 +368,7 @@ impl Ctx<'_> {
             ));
         }
 
-        let wanted = match reachable_tips(&repo, &stashes) {
+        let wanted = match reachable_tips(&repo, &stashes, self.own) {
             Ok(w) => w,
             Err(e) => {
                 wait.push(format!("no se pudieron leer sus refs: {e}"));
@@ -567,14 +576,32 @@ fn stash_oids(repo: &Repository) -> Vec<Oid> {
         .unwrap_or_default()
 }
 
-/// Every ref's commit (or object), the detached HEAD and each stash, named for the answer.
-fn reachable_tips(repo: &Repository, stashes: &[Oid]) -> Result<Vec<(String, Oid)>, git2::Error> {
+/// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only
+/// when its remote is one of the person's own organizations (`own`, lowercase): another's remote holds its own branches,
+/// and those are not the person's to lose.
+fn reachable_tips(
+    repo: &Repository,
+    stashes: &[Oid],
+    own: &HashSet<String>,
+) -> Result<Vec<(String, Oid)>, git2::Error> {
     let mut out: Vec<(String, Oid)> = Vec::new();
     for r in repo.references()? {
         let r = r?;
         let name = r.shorthand().unwrap_or("?").to_owned();
-        if r.name() == Some("refs/stash") {
+        let full = r.name().unwrap_or("");
+        if full == "refs/stash" {
             continue;
+        }
+        if let Some(rest) = full.strip_prefix("refs/remotes/") {
+            let remote = rest.split('/').next().unwrap_or("");
+            let org = repo
+                .find_remote(remote)
+                .ok()
+                .and_then(|rm| rm.url().and_then(domain::origin::normalize_origin))
+                .map(|k| k.org);
+            if !org.is_some_and(|o| own.contains(&o)) {
+                continue;
+            }
         }
         let oid = match r.peel(git2::ObjectType::Any) {
             Ok(o) => o.id(),
