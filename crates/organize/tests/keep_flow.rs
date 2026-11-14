@@ -228,3 +228,27 @@ fn a_remote_branch_counts_only_when_its_remote_is_one_of_the_persons_organizatio
     assert_eq!(fate_of(&k, &theirs), Fate::Goes, "{:?}", k.repos);
     assert_eq!(fate_of(&k, &mine), Fate::Waits, "{:?}", k.repos);
 }
+
+#[test]
+fn a_repository_in_its_organizations_home_stays_there() {
+    let src = scratch("home-src");
+    let dest = scratch("home-dest");
+    // idle and held whole: in the home of its organization it stays, anywhere else it goes
+    let home = src.join("me").join("idle");
+    repo_at(&home, 365);
+    Repository::clone(&url(&home), dest.join("me").join("idle")).expect("clone");
+    let loose = src.join("other").join("idle2");
+    repo_at(&loose, 365);
+    Repository::clone(&url(&loose), dest.join("other").join("idle2")).expect("clone");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    idx.set_homes(&src.to_string_lossy(), &["me".to_owned()])
+        .expect("homes");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, &home), Fate::Stays, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &loose), Fate::Deleted, "{:?}", k.repos);
+    assert!(home.exists(), "a repository in its home is never deleted");
+}

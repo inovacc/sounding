@@ -160,12 +160,18 @@ pub fn keep(
     let owner = index
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
-    let mut own: HashSet<String> = index
-        .homes()?
-        .into_iter()
+    let homes_rows = index.homes()?;
+    let mut own: HashSet<String> = homes_rows
+        .iter()
         .map(|(org, _)| org.to_lowercase())
         .collect();
     own.insert(owner.to_lowercase());
+    // `<root>\<org>` of each organization with a home of its own: a repository directly in one is in its place
+    // (operator, 2026-11-14: «B:\platform, se quedan»).
+    let homes: HashSet<String> = homes_rows
+        .iter()
+        .map(|(org, root)| norm(&Path::new(root).join(org).to_string_lossy()))
+        .collect();
     let rows = index.repositories()?;
     let held: Vec<&RepositoryRow> = rows.iter().filter(|r| under(&r.root, &dest_s)).collect();
     let mut mine: Vec<&RepositoryRow> = rows
@@ -179,6 +185,7 @@ pub fn keep(
         own: &own,
         held: &held,
         known: mine.iter().map(|r| norm(&r.root)).collect(),
+        homes,
         now,
     };
 
@@ -290,6 +297,8 @@ struct Ctx<'a> {
     held: &'a [&'a RepositoryRow],
     /// Every indexed repository under the folder, normalized.
     known: HashSet<String>,
+    /// `<root>\<org>` of each organization that lives under a root of its own, normalized.
+    homes: HashSet<String>,
     now: i64,
 }
 
@@ -332,6 +341,13 @@ impl Ctx<'_> {
             if days <= ACTIVE_DAYS {
                 stay.push(format!("commit propio hace {} días", days.max(0)));
             }
+        }
+        if let Some(home) = root
+            .parent()
+            .map(|p| norm(&p.to_string_lossy()))
+            .filter(|p| self.homes.contains(p))
+        {
+            stay.push(format!("en su casa: {home}"));
         }
         if !stay.is_empty() {
             return Base::new(Fate::Stays, stay);
