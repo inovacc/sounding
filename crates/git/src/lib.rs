@@ -141,8 +141,11 @@ const SKIPPED_DIRS: [&str; 6] = [
 /// Classifies a folder whose repository could not be read, from its `.git` itself, so it is recorded with a state
 /// and never dropped. Reads the file system only.
 pub fn diagnose(root: &Path) -> Unreadable {
-    // a bare repository is its own gitdir
-    let dotgit = if is_bare_repository(root) {
+    // a bare repository is its own gitdir, including one left without a `refs` folder (a test fixture, a copy that
+    // lost it), which git refuses to open but whose objects are still there
+    let bare =
+        !root.join(".git").exists() && root.join("HEAD").is_file() && root.join("objects").is_dir();
+    let mut dotgit = if bare {
         root.to_path_buf()
     } else {
         root.join(".git")
@@ -159,9 +162,11 @@ pub fn diagnose(root: &Path) -> Unreadable {
             .find_map(|l| l.strip_prefix("gitdir:"))
             .map(str::trim)
         else {
+            // a worktree's leftover (an agent's `agent-<hex>`): its link to a repository is gone, like a gitdir that
+            // no longer exists
             return out(
-                UnreadableState::Unknown,
-                ".git file without a gitdir line",
+                UnreadableState::BrokenGitfile,
+                ".git file without a gitdir line: its link to a repository is gone",
                 0,
             );
         };
@@ -171,19 +176,16 @@ pub fn diagnose(root: &Path) -> Unreadable {
         } else {
             root.join(target)
         };
-        return if target.exists() {
-            out(
-                UnreadableState::Unknown,
-                "the gitdir exists but could not be opened",
-                0,
-            )
-        } else {
-            out(
+        if !target.is_dir() {
+            return out(
                 UnreadableState::BrokenGitfile,
                 "the .git file points to a gitdir that is gone",
                 0,
-            )
-        };
+            );
+        }
+        // the gitdir is there (a submodule's under the parent's `modules`, a linked worktree's): judged like any other
+        // `.git` folder below, by its objects, HEAD and config
+        dotgit = target;
     }
     if !dotgit.is_dir() {
         return out(UnreadableState::Unknown, "no .git", 0);
@@ -198,9 +200,14 @@ pub fn diagnose(root: &Path) -> Unreadable {
     if !names.is_empty() && names.iter().all(|n| n == "index.lock") {
         return out(UnreadableState::BrokenLock, ".git holds only index.lock", 0);
     }
-    let objects = count_objects(&dotgit.join("objects"));
+    // a linked worktree's gitdir keeps its objects and config in the main repository's (`commondir`)
+    let common = fs::read_to_string(dotgit.join("commondir"))
+        .ok()
+        .map(|c| dotgit.join(c.trim()))
+        .unwrap_or_else(|| dotgit.clone());
+    let objects = count_objects(&common.join("objects"));
     let has_head = dotgit.join("HEAD").is_file();
-    let has_config = dotgit.join("config").is_file();
+    let has_config = common.join("config").is_file();
     if objects == 0 {
         out(UnreadableState::Empty, "no usable HEAD and no objects", 0)
     } else if !has_head || !has_config {
@@ -1357,6 +1364,49 @@ mod tests {
         assert_eq!(found.len(), 1, "discovery keeps it so it can be classified");
         let u = diagnose(&dir);
         assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_unreadable_shape_found_on_f_gets_a_state_not_unknown() {
+        let dir = scratch("shapes");
+        // a .git file with no gitdir line (an agent worktree's leftover)
+        let empty_link = dir.join("agent-a0c4ce76");
+        fs::create_dir_all(&empty_link).expect("mkdir");
+        fs::write(empty_link.join(".git"), "").expect("write");
+        assert_eq!(diagnose(&empty_link).state, UnreadableState::BrokenGitfile);
+        // a submodule whose gitdir under the parent's modules is there but lacks the commit HEAD names
+        let modules = dir.join("parent").join(".git").join("modules").join("sub");
+        Repository::init_bare(&modules).expect("init");
+        fs::write(
+            modules.join("HEAD"),
+            "0123456789012345678901234567890123456789\n",
+        )
+        .expect("HEAD");
+        fs::create_dir_all(modules.join("objects").join("ab")).expect("mkdir");
+        fs::write(modules.join("objects").join("ab").join("cdef"), "x").expect("object");
+        let sub = dir.join("parent").join("sub");
+        fs::create_dir_all(&sub).expect("mkdir");
+        fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").expect("gitfile");
+        assert!(snapshot(&sub, ScanLimits { max_commits: 10 }).is_err());
+        assert_eq!(
+            diagnose(&sub).state,
+            UnreadableState::BrokenRefs,
+            "{:?}",
+            diagnose(&sub)
+        );
+        // a bare copy that lost its refs folder: git will not open it, its objects are still there
+        let norefs = dir.join("renderer.git");
+        Repository::init_bare(&norefs).expect("init");
+        fs::create_dir_all(norefs.join("objects").join("ab")).expect("mkdir");
+        fs::write(norefs.join("objects").join("ab").join("cdef"), "x").expect("object");
+        fs::remove_dir_all(norefs.join("refs")).expect("rm refs");
+        assert_ne!(
+            diagnose(&norefs).state,
+            UnreadableState::Unknown,
+            "{:?}",
+            diagnose(&norefs)
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
