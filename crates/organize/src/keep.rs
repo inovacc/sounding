@@ -186,8 +186,14 @@ pub fn keep(
     let mut repos: Vec<Judged> = Vec::with_capacity(mine.len());
     for (i, row) in mine.iter().enumerate() {
         let b = &bases[i];
+        // A repository inside another that stays stays with it only when that one tracks it (a submodule or a vendored
+        // copy). One its parent does not track is a project of its own and is judged alone: B:\platform is a repository
+        // and its 1733 `<org>\<repo>` clones are not its content. When the parent cannot be read, it counts as tracked.
         let ancestor = (0..mine.len()).find(|&j| {
-            j != i && bases[j].verdict != Fate::Goes && inside(&row.root, &mine[j].root)
+            j != i
+                && bases[j].verdict != Fate::Goes
+                && inside(&row.root, &mine[j].root)
+                && git::tracks(Path::new(&mine[j].root), Path::new(&row.root)) != Some(false)
         });
         let descendant = (0..mine.len()).find(|&j| {
             j != i && bases[j].verdict != Fate::Goes && inside(&mine[j].root, &row.root)

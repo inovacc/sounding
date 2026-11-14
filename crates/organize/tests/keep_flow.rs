@@ -135,16 +135,23 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
 }
 
 #[test]
-fn a_repository_inside_one_that_stays_stays_and_its_parent_waits_for_a_child_that_waits() {
+fn a_tracked_repository_inside_one_that_stays_stays_an_untracked_one_is_judged_alone() {
     let src = scratch("nest-src");
     let dest = scratch("nest-dest");
 
-    // a parent with recent work holds an idle, held child: the child stays with it
+    // a parent with recent work tracks an idle, held child (a vendored copy): the child stays with it
     let parent = src.join("parent");
-    repo_at(&parent, 5);
+    let pr = repo_at(&parent, 5);
     let child = parent.join("vendor").join("child");
+    fs::create_dir_all(&child).expect("mkdir");
+    commit(&pr, &parent, "vendor/child/child.txt", NOW - 5 * DAY);
     repo_at(&child, 365);
     Repository::clone(&url(&child), dest.join("o").join("child")).expect("clone");
+
+    // the same parent holds an idle, held repository it does not track: judged alone, it goes
+    let loose = parent.join("loose");
+    repo_at(&loose, 365);
+    Repository::clone(&url(&loose), dest.join("o").join("loose")).expect("clone");
 
     // an idle, held parent holds a child the destination lacks: the parent waits
     let outer = src.join("outer");
@@ -154,7 +161,7 @@ fn a_repository_inside_one_that_stays_stays_and_its_parent_waits_for_a_child_tha
     repo_at(&inner, 365);
 
     let mut idx = Index::open_in_memory().expect("index");
-    for root in [&parent, &child, &outer, &inner] {
+    for root in [&parent, &child, &loose, &outer, &inner] {
         let s = git::snapshot(root, git::ScanLimits::default()).expect("snapshot");
         idx.save_snapshot(&s).expect("save");
     }
@@ -163,6 +170,12 @@ fn a_repository_inside_one_that_stays_stays_and_its_parent_waits_for_a_child_tha
     let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
     assert_eq!(fate_of(&k, &parent), Fate::Stays);
     assert_eq!(fate_of(&k, &child), Fate::Stays, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &loose), Fate::Deleted, "{:?}", k.repos);
+    assert!(
+        !loose.exists(),
+        "an untracked repository inside one that stays is deleted alone"
+    );
+    assert!(parent.exists(), "its parent stays");
     assert_eq!(fate_of(&k, &inner), Fate::Waits);
     assert_eq!(fate_of(&k, &outer), Fate::Waits);
     assert!(child.exists() && outer.exists() && inner.exists());
