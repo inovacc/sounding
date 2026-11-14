@@ -110,33 +110,18 @@ impl Default for ScanLimits {
 /// # Errors
 /// Fails when the path does not exist or cannot be resolved.
 pub fn canonical_root(path: &Path) -> Result<PathBuf, GitError> {
-    let canon = fs::canonicalize(path).map_err(|source| GitError::Path {
+    github::disk::canonical_root(path).map_err(|source| GitError::Path {
         path: path.to_path_buf(),
         source,
-    })?;
-    let s = canon.to_string_lossy();
-    Ok(match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => canon,
     })
 }
 
-/// Folders `discover` never enters, wherever they are, compared without regard to case: the Windows recycle
-/// bin and system folder, and the dependency and build folders that hold copies of other people's repositories.
-///
-/// This is the one table of Organizar's discovery skip rules. A repository whose gitfile points to a gitdir that is
-/// gone (the agent worktrees under `.claude/worktrees/agent-*`, a top-level `agent-<hex>`) is not skipped here: it is
-/// found, and [`diagnose`] classifies it as [`UnreadableState::BrokenGitfile`] so it is recorded and never imported.
-/// Folder-specific exclusions (a duplicates folder, VM folders) are the person's choice of what to add.
-const SKIPPED_DIRS: [&str; 6] = [
-    "$RECYCLE.BIN",
-    "System Volume Information",
-    "node_modules",
-    "target",
-    // Syncthing's file versions: old copies of files, never a working repository.
-    ".stversions",
-    "Trash",
-];
+// The walk of a disk lives in the shared `github` crate (`github::disk`, 2026-11-14: one place for the logic): which
+// folders are repositories, which are skipped, and what a folder holds besides its repositories.
+pub use github::disk::{
+    Entry as SurveyEntry, Kind as SurveyKind, SKIPPED_DIRS, Survey, is_bare_repository,
+    is_git_entry, is_skipped, survey,
+};
 
 /// Classifies a folder whose repository could not be read, from its `.git` itself, so it is recorded with a state
 /// and never dropped. Reads the file system only.
@@ -253,57 +238,16 @@ fn count_objects(objects: &Path) -> u64 {
     n
 }
 
-/// Finds Git working trees at or under `root`, descending at most `max_depth`
-/// directory levels (`usize::MAX` for no limit). Symlinked directories are not followed, the folders in
-/// [`SKIPPED_DIRS`] are not entered, and a repository's own subtree is not searched for nested repositories.
+/// The repositories at or under `root` ([`github::disk::discover`]): working trees, bare repositories, submodules and
+/// repositories nested in another's working tree, descending at most `max_depth` levels (`usize::MAX` for no limit).
 ///
 /// # Errors
-/// Fails only when `root` itself cannot be resolved; unreadable subdirectories are skipped.
+/// Fails only when `root` itself cannot be resolved.
 pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError> {
-    let root = canonical_root(root)?;
-    let mut found = Vec::new();
-    let mut stack = vec![(root, 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        // A bare repository (a gitea or GitHub-server store, a `git clone --bare` backup) holds its history with no
-        // working tree: it is a repository like any other (operator, 2026-11-14: "traer el código de esté donde esté").
-        if is_bare_repository(&dir) {
-            found.push(dir.clone());
-            continue;
-        }
-        if dir.join(".git").exists() {
-            found.push(dir.clone());
-            // Its submodules are repositories of their own, with their own uncommitted work, which the parent does
-            // not count ([`diff::dirty_count`]): they are found even below the depth limit, so nothing of theirs is
-            // unread.
-            if depth > 0 {
-                found.extend(submodules(&dir));
-            }
-            // A repository is searched below too: one inside its working tree that it does not track is a project
-            // of its own. B:\platform is a repository and holds 1552 <org>\<repo> clones; a scan of B:\ that stopped
-            // at it read none of them (2026-11-14, operator: "todavía veo muchos repositorios que no están donde
-            // deberían estar, en el disco B"). Whether a nested one belongs to its parent is decided by the parent's
-            // index ([`tracks`]), not by where it sits.
-        }
-        if depth >= max_depth {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir()
-                && !ft.is_symlink()
-                && !is_skipped(&entry.file_name())
-                && !entry.file_name().eq_ignore_ascii_case(".git")
-            {
-                stack.push((entry.path(), depth + 1));
-            }
-        }
-    }
-    found.sort();
-    found.dedup();
-    Ok(found)
+    github::disk::discover(root, max_depth).map_err(|source| GitError::Path {
+        path: root.to_path_buf(),
+        source,
+    })
 }
 
 /// Whether the repository at `parent` tracks `child`, a folder inside its working tree: its index holds `child` as a
@@ -325,64 +269,6 @@ pub fn tracks(parent: &Path, child: &Path) -> Option<bool> {
         let path = String::from_utf8_lossy(&e.path).to_lowercase();
         path == rel || path.starts_with(&prefix)
     }))
-}
-
-/// Whether an entry of a working tree is git's own `.git`, a folder or the file a submodule or linked worktree leaves,
-/// compared without regard to case: never content to copy, count or import.
-pub fn is_git_entry(name: &std::ffi::OsStr) -> bool {
-    name.eq_ignore_ascii_case(".git")
-}
-
-/// Whether `dir` is a bare repository: a `HEAD` file, an `objects` and a `refs` folder directly inside it, and no
-/// `.git` of its own. Read from the folder only; nothing is opened.
-pub fn is_bare_repository(dir: &Path) -> bool {
-    dir.join("HEAD").is_file()
-        && dir.join("objects").is_dir()
-        && dir.join("refs").is_dir()
-        && !dir.join(".git").exists()
-}
-
-/// The checked-out submodules of the repository at `dir`, and theirs, as the paths `.gitmodules` declares that hold a
-/// `.git` (a gitfile into the parent's `modules`, or a folder). Read from the file only; nothing is opened or run.
-fn submodules(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(repo) = pending.pop() {
-        let Ok(text) = fs::read_to_string(repo.join(".gitmodules")) else {
-            continue;
-        };
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if !key.trim().eq_ignore_ascii_case("path") {
-                continue;
-            }
-            let rel = value.trim();
-            // Only a path inside the repository: never `..` or an absolute path.
-            if rel.is_empty()
-                || Path::new(rel)
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                continue;
-            }
-            let sub = repo.join(rel);
-            if sub.join(".git").exists() && !out.contains(&sub) {
-                out.push(sub.clone());
-                pending.push(sub);
-            }
-        }
-    }
-    out
-}
-
-/// Whether a folder of this name is one of [`SKIPPED_DIRS`]: not entered by [`discover`], and not imported by Organizar
-/// when it builds a repository from a folder of code that has no history.
-pub fn is_skipped(name: &std::ffi::OsStr) -> bool {
-    SKIPPED_DIRS
-        .iter()
-        .any(|skipped| name.eq_ignore_ascii_case(skipped))
 }
 
 /// Opens the repository at `path` (no search upward) with the same owner-validation rule as every other open here.

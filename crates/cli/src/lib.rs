@@ -250,14 +250,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The map of `folder` (a whole disk too): every repository under it and the place the plan gives it
+    /// The map of `folder` (a whole disk too): every entry directly under it, read from the disk, as `repositorio`,
+    /// `con repositorios`, `código sin repositorio`, `bundle`, `comprimido`, `archivo de código` or `datos`, with its
+    /// size and what lies below it (BUG-16). With `--dest`, also every indexed repository under it and the place the plan gives it
     /// (`<home>\<org>\<repo>` for your own organizations, `<dest>\<org>\<repo>` for the rest), counted per top-level
     /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
     /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
     Map {
         folder: PathBuf,
         #[arg(long)]
-        dest: PathBuf,
+        dest: Option<PathBuf>,
         /// Also list every repository that is not in its place, with where it goes.
         #[arg(long)]
         all: bool,
@@ -1088,15 +1090,30 @@ fn execute(cli: Cli) -> Result<()> {
             all,
             json,
         } => {
+            let s =
+                git::survey(&folder).with_context(|| format!("listing {}", folder.display()))?;
+            let Some(dest) = dest else {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&s)?);
+                } else {
+                    print!("{}", render_survey(&s));
+                }
+                return Ok(());
+            };
             let plan = organize::plan(&idx, &dest)?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }
             let m = organize::map(&idx, &plan, &folder)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&m)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"contents": s, "repositories": m})
+                    )?
+                );
             } else {
-                print!("{}", render_map(&m, all));
+                print!("{}{}", render_survey(&s), render_map(&m, all));
             }
         }
         Cmd::Apply {
@@ -1354,6 +1371,60 @@ fn render_map(m: &organize::DriveMap, all: bool) -> String {
             );
         }
     }
+    out
+}
+
+fn human_bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+fn render_survey(s: &git::Survey) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{}: {} entradas, {}",
+        s.folder,
+        s.entries.len(),
+        human_bytes(s.bytes)
+    );
+    let _ = writeln!(
+        out,
+        "  {:>10}  {:<24} {:>6} {:>8} {:>7} {:>6}  entrada",
+        "tamaño", "tipo", "repos", "código*", "bundles", "zips"
+    );
+    for e in &s.entries {
+        let name = std::path::Path::new(&e.path)
+            .file_name()
+            .map_or_else(|| e.path.clone(), |n| n.to_string_lossy().into_owned());
+        let unread = if e.unreadable > 0 {
+            format!("  ({} carpetas ilegibles)", e.unreadable)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "  {:>10}  {:<24} {:>6} {:>8} {:>7} {:>6}  {name}{unread}",
+            human_bytes(e.bytes),
+            e.kind.as_str(),
+            e.repositories,
+            e.loose_code,
+            e.bundles,
+            e.archives
+        );
+    }
+    let _ = writeln!(out, "  * archivos de código fuera de todo repositorio\n");
     out
 }
 
