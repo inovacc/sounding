@@ -4,6 +4,7 @@
 //! not from the repository, so its output is what the index actually holds.
 
 pub mod almanac;
+pub mod newproject;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -47,6 +48,62 @@ enum Cmd {
         /// How many folder levels to search for repositories; 0 means no limit.
         #[arg(long, default_value_t = 3)]
         depth: usize,
+    },
+    /// The projects under your home folder (`B:\platform`), by organization: name, stack, what its README says.
+    Projects {
+        /// Only this organization.
+        org: Option<String>,
+        /// Remember this folder as the home of your projects, then list it.
+        #[arg(long, value_name = "DIR")]
+        set_home: Option<PathBuf>,
+        /// The home folder for this run only.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A new project, made where it belongs: asks what it is (or takes the answers as flags), shows the projects that
+    /// already look like it, ranks the organizations, creates `<home>\<org>\<name>` with README, AGENTS.md,
+    /// licence, .gitignore and, for Rust and Go, a skeleton and CI; one commit on main; the GitHub repository (private
+    /// unless --public) with main pushed; indexes it; opens claude or codex in it.
+    New {
+        name: Option<String>,
+        #[arg(long)]
+        org: Option<String>,
+        /// What it does, in one sentence.
+        #[arg(long)]
+        about: Option<String>,
+        /// Why it is wanted.
+        #[arg(long)]
+        why: Option<String>,
+        /// Who uses it.
+        #[arg(long)]
+        users: Option<String>,
+        /// rust, go, tauri, node, python, java, dotnet, other.
+        #[arg(long)]
+        stack: Option<String>,
+        /// cli, library, service, desktop.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Anything else from the brief, one per flag.
+        #[arg(long = "note")]
+        notes: Vec<String>,
+        #[arg(long)]
+        public: bool,
+        /// Only the local repository.
+        #[arg(long)]
+        no_github: bool,
+        /// claude, codex or none: what to open in the new folder.
+        #[arg(long)]
+        harness: Option<String>,
+        /// Ask nothing: every answer comes from the flags.
+        #[arg(long)]
+        yes: bool,
+        /// Show the organizations, the projects alike and the files, and create nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        home: Option<PathBuf>,
     },
     /// List indexed repositories.
     Repos,
@@ -575,6 +632,55 @@ fn execute(cli: Cli) -> Result<()> {
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
+        Cmd::Projects {
+            org,
+            set_home,
+            home,
+            json,
+        } => {
+            if let Some(dir) = &set_home {
+                newproject::set_home(&db, dir)?;
+            }
+            let home = newproject::home(&db, home.or(set_home))?;
+            print!("{}", newproject::projects(&home, org.as_deref(), json)?);
+            if json {
+                println!();
+            }
+        }
+        Cmd::New {
+            name,
+            org,
+            about,
+            why,
+            users,
+            stack,
+            kind,
+            notes,
+            public,
+            no_github,
+            harness,
+            yes,
+            dry_run,
+            home,
+        } => {
+            let home = newproject::home(&db, home)?;
+            let args = newproject::NewArgs {
+                name,
+                org,
+                about,
+                why,
+                users,
+                stack,
+                kind,
+                notes,
+                public,
+                no_github,
+                harness,
+                yes,
+                dry_run,
+            };
+            newproject::new(&mut idx, &home, &args)?;
+        }
         Cmd::Scan {
             path,
             from_almanac,

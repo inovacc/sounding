@@ -55,7 +55,11 @@ mod tests {
     fn an_empty_index_gives_the_four_empty_lists() {
         let idx = Index::open_in_memory().expect("index");
         let json = serde_json::to_value(report_for(&idx).expect("report")).expect("json");
-        assert!(json["generated_at"].as_str().is_some_and(|s| s.ends_with('Z')));
+        assert!(
+            json["generated_at"]
+                .as_str()
+                .is_some_and(|s| s.ends_with('Z'))
+        );
         for key in ["projects", "nested", "possible_forks", "unclassified"] {
             assert_eq!(json[key], serde_json::json!([]), "{key}");
         }
@@ -85,10 +89,17 @@ mod tests {
         let json = serde_json::to_value(report_for(&idx).expect("report")).expect("json");
         let project = &json["projects"][0];
         assert_eq!(project["key"], "github:inovacc/omni");
-        assert_eq!(project["canonical"], git::canonical_root(&a).expect("root").display().to_string());
+        assert_eq!(
+            project["canonical"],
+            git::canonical_root(&a).expect("root").display().to_string()
+        );
         assert_eq!(project["copies"].as_array().map(Vec::len), Some(1));
         assert_eq!(project["copies"][0]["verdict"], "aporta");
-        assert!(project["copies"][0]["reasons"].as_array().is_some_and(|r| !r.is_empty()));
+        assert!(
+            project["copies"][0]["reasons"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+        );
         for dir in [a, b] {
             let _ = fs::remove_dir_all(dir);
         }

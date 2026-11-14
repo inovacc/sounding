@@ -305,13 +305,21 @@ struct ScanReport {
 /// index, replacing an earlier record of the same root.
 async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<ScanReport, String> {
     let snaps = tauri::async_runtime::spawn_blocking(move || {
-        let busy = activity::start(format!("Leyendo los repositorios del índice ({} a la vez)", cli::READERS));
+        let busy = activity::start(format!(
+            "Leyendo los repositorios del índice ({} a la vez)",
+            cli::READERS
+        ));
         let total = roots.len() as u64;
         let mut snaps = Vec::with_capacity(roots.len());
-        cli::read_many(&roots, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
-            busy.progress(done as u64, total, Some(&root.to_string_lossy()));
-            snaps.push((root.to_path_buf(), read));
-        });
+        cli::read_many(
+            &roots,
+            cli::READERS,
+            git::ScanLimits::default(),
+            &mut |done, root, read| {
+                busy.progress(done as u64, total, Some(&root.to_string_lossy()));
+                snaps.push((root.to_path_buf(), read));
+            },
+        );
         snaps
     })
     .await
@@ -329,7 +337,8 @@ async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<Scan
     for (root, read) in snaps {
         // A folder whose .git cannot be read is recorded with its state (Organizar), not reported as a failure.
         let mut counted = cli::ScanOutcome::default();
-        let saved = cli::store_read(&mut idx, &root, &read, &mut counted).map_err(|e| format!("{e:#}"));
+        let saved =
+            cli::store_read(&mut idx, &root, &read, &mut counted).map_err(|e| format!("{e:#}"));
         let saved = match (saved, &read) {
             (Ok(()), cli::Read::Failed(error)) => Err(error.clone()),
             (other, _) => other,
@@ -1284,6 +1293,10 @@ fn main() {
     audit::init(&path);
     if let Some(dir) = path.parent() {
         pin::init(dir, &path);
+        // `sounding` in a terminal (the console program) opens the window through this path.
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(dir.join("window.path"), exe.to_string_lossy().as_bytes());
+        }
     }
     let state = AppState {
         index: Mutex::new(index),

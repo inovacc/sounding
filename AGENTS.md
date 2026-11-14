@@ -14,7 +14,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 - `crates/organize`: Organizar: the decisions from the index (which repositories are one project, which copy is canonical,
   what each other copy still holds), the destination plan (`plan`) and the step that writes it (`apply`), which writes only
   under the destination tree and never a source;
-- `crates/cli`: the command line (`scan`, `repos`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`;
+- `crates/project`: the projects under the home folder (`<home>\<org>\<repo>`): organizations, where a new project belongs,
+  the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`);
+- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -35,6 +37,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   exception: it creates repositories and refs only under the destination tree the person chooses, never overwrites an
   existing target, never touches a source, and journals every step in the index. `organize_apply` is gated in Lumi (PIN
   active plus the person's grant).
+  **`sounding new`** (operator, 2026-11-14) is the second: it creates one new repository at `<home>\<org>\<name>`,
+  refusing a folder that exists and is not empty, makes its GitHub repository (private unless `--public`) and pushes
+  `main` to it; it writes into no existing repository.
 - **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
   `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a

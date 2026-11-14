@@ -1,0 +1,15 @@
+[package]
+name = "project"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Sounding's projects: the organizations under the home folder, where a new project belongs, and its bootstrap"
+
+[lints]
+workspace = true
+
+[dependencies]
+git2.workspace = true
+serde.workspace = true
+thiserror.workspace = true

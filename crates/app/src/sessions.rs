@@ -805,7 +805,9 @@ mod tests {
 
     #[test]
     fn build_notices_are_dropped_and_other_messages_are_not() {
-        assert!(is_build_notice("BUILD? amber wants to compile amber 83-A -j2."));
+        assert!(is_build_notice(
+            "BUILD? amber wants to compile amber 83-A -j2."
+        ));
         assert!(is_build_notice("  BUILD-START hubblr x -j1"));
         assert!(is_build_notice("BUILD-END docket cli exit=0"));
         assert!(is_build_notice("BUILDING sounding since 07:00"));

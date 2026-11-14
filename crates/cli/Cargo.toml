@@ -8,6 +8,13 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+# The command line as a console program: `sounding` typed in any terminal (installed as sounding.exe in
+# ~/.local/bin). The window's binary is a Windows GUI program, which a terminal does not wait for and which cannot
+# ask questions; this one can. Without arguments it opens the window.
+[[bin]]
+name = "sounding-cli"
+path = "src/bin/sounding-cli.rs"
+
 [lints]
 workspace = true
 
@@ -16,9 +23,10 @@ domain.workspace = true
 git.workspace = true
 index.workspace = true
 organize.workspace = true
+project.workspace = true
+github.workspace = true
+git2.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 
-[dev-dependencies]
-git2.workspace = true
