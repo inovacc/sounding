@@ -766,6 +766,21 @@ fn verify_refs(dst: &Repository, wanted: &[(String, Oid)], stats: &mut Stats) ->
     Ok(())
 }
 
+/// Removes `target` when it is a repository without a single ref and nothing beside its `.git`: the empty repository a
+/// create made, never anything a person or another step put there.
+fn remove_if_without_refs(target: &Path) -> Result<(), Stop> {
+    let repo = git::open_repository(target)?;
+    let has_refs = repo.references()?.flatten().next().is_some();
+    drop(repo);
+    let only_git = fs::read_dir(target)?
+        .flatten()
+        .all(|e| e.file_name() == ".git");
+    if !has_refs && only_git {
+        fs::remove_dir_all(target)?;
+    }
+    Ok(())
+}
+
 fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = git::open_repository(target)?;
@@ -814,6 +829,17 @@ fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
             }
         }
         Err(e) => return Err(e),
+    }
+    if wanted.is_empty() && incomplete > 0 {
+        // BUG-10: nothing of the source could be brought. An empty repository left at the target is not the project's
+        // place for a later plan (it has none of its commits), so every apply made another `-N` beside it. The empty
+        // repository this create made is removed, and the project fails with the reason.
+        drop(dst);
+        remove_if_without_refs(target)?;
+        return Err(Stop::Failed(format!(
+            "ninguna de sus {} ramas y etiquetas tiene la historia completa en la fuente; no se crea el repositorio",
+            refs.len()
+        )));
     }
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = if incomplete == 0 {

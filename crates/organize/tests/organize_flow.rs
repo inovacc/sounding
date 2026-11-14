@@ -1308,3 +1308,58 @@ fn a_copy_whose_head_the_target_already_has_but_misses_its_tree_keeps_its_work_w
     assert_eq!(c.parent_count(), 0);
     assert!(c.tree().expect("tree").get_name("dirty.txt").is_some());
 }
+
+#[test]
+fn a_source_with_no_complete_branch_leaves_no_empty_repository_and_a_second_apply_makes_no_other() {
+    let src = scratch("allbroken-src");
+    let dest = scratch("allbroken-dest");
+    let dir = src.join("allbroken");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    let c1 = commit(&r, &dir, "a.txt", "1\n", 1_000);
+    commit(&r, &dir, "b.txt", "2\n", 2_000);
+    drop(r);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // the only branch loses its first commit: no ref of the source has a complete history
+    remove_object(&dir, c1);
+    for round in 0..2 {
+        let p = plan(&idx, &dest).expect("plan");
+        let item = p.items.iter().find(|i| i.target.is_some()).expect("item");
+        let target = PathBuf::from(item.target.as_deref().expect("target"));
+        let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+        assert_eq!(
+            out.projects[0].status,
+            ProjectStatus::Failed,
+            "round {round}: {out:#?}"
+        );
+        assert!(
+            !target.exists(),
+            "round {round}: no empty repository is left at {}",
+            target.display()
+        );
+    }
+    let left: Vec<_> = walk_dirs(&dest);
+    assert!(
+        left.is_empty(),
+        "nothing is left under the destination: {left:?}"
+    );
+}
+
+fn walk_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(root) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if p.join(".git").exists() {
+                out.push(p);
+            } else {
+                out.extend(walk_dirs(&p));
+            }
+        }
+    }
+    out
+}
