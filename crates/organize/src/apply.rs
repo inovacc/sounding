@@ -708,7 +708,7 @@ fn mirror_present(source: &str, target: &Path) -> bool {
             dst.find_reference(name)
                 .is_ok_and(|r| r.target() == Some(*oid))
         })
-    })
+    }) && shallow_unmarked(&src, &dst).is_empty()
 }
 
 /// Writes the pack of what `dst` lacks of the history under `commits` (and `objects` with what they reference).
@@ -739,23 +739,62 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
             builder.insert_recursive(*o, None)?;
         }
     }
-    if builder.object_count() == 0 {
+    if builder.object_count() > 0 {
+        let odb = dst.odb()?;
+        let mut writer = odb.packwriter()?;
+        let mut io_error = None;
+        builder.foreach(|chunk| match writer.write_all(chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                io_error = Some(e);
+                false
+            }
+        })?;
+        if let Some(e) = io_error {
+            return Err(e.into());
+        }
+        writer.commit()?;
+    }
+    carry_shallow(src, dst)
+}
+
+/// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
+fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
+    fs::read_to_string(repo.commondir().join("shallow"))
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| Oid::from_str(l.trim()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The boundary commits of a shallow `src` that `dst` holds but does not mark as its own boundary.
+fn shallow_unmarked(src: &Repository, dst: &Repository) -> Vec<Oid> {
+    if !src.is_shallow() {
+        return Vec::new();
+    }
+    let marked = shallow_boundary(dst);
+    shallow_boundary(src)
+        .into_iter()
+        .filter(|o| !marked.contains(o) && dst.find_commit(*o).is_ok())
+        .collect()
+}
+
+/// BUG-14: a shallow copy's history ends at its boundary commits, whose parents it never had. The boundary travels
+/// with the history it bounds: without it the target names parents it lacks, so every later walk of it stops (a plan
+/// then finds the copy's own commits missing) and `git fsck` reports the history broken. Only boundary commits the
+/// target now holds are added, beside the ones it already marks.
+fn carry_shallow(src: &Repository, dst: &Repository) -> Result<(), Stop> {
+    let add = shallow_unmarked(src, dst);
+    if add.is_empty() {
         return Ok(());
     }
-    let odb = dst.odb()?;
-    let mut writer = odb.packwriter()?;
-    let mut io_error = None;
-    builder.foreach(|chunk| match writer.write_all(chunk) {
-        Ok(()) => true,
-        Err(e) => {
-            io_error = Some(e);
-            false
-        }
-    })?;
-    if let Some(e) = io_error {
-        return Err(e.into());
-    }
-    writer.commit()?;
+    let mut all = shallow_boundary(dst);
+    all.extend(add);
+    all.sort();
+    let text: String = all.iter().map(|o| format!("{o}\n")).collect();
+    fs::write(dst.commondir().join("shallow"), text)?;
     Ok(())
 }
 

@@ -1910,3 +1910,55 @@ fn a_plan_scoped_to_a_folder_keeps_the_projects_with_a_copy_there_and_all_their_
     );
     assert_eq!(s.by_action.values().sum::<usize>(), 1);
 }
+
+#[test]
+fn a_shallow_copy_is_brought_as_a_shallow_repository_and_a_later_plan_finds_it_held() {
+    let root = scratch("shallow");
+    let full = root.join("full");
+    fs::create_dir_all(&full).expect("mkdir");
+    let f = Repository::init(&full).expect("init");
+    commit(&f, &full, "a.txt", "1\n", 1_000);
+    commit(&f, &full, "b.txt", "2\n", 2_000);
+    commit(&f, &full, "c.txt", "3\n", 3_000);
+    drop(f);
+    let url = format!("file:///{}", full.to_string_lossy().replace('\\', "/"));
+    let (out, ok) = git_out(&root, &["clone", "-q", "--depth", "1", &url, "copy"]);
+    assert!(ok, "{out}");
+    let copy = root.join("copy");
+    let c = Repository::open(&copy).expect("open");
+    assert!(c.is_shallow());
+    c.remote_set_url("origin", "https://github.com/Acme/Widget.git")
+        .expect("url");
+    drop(c);
+    fs::remove_dir_all(&full).expect("rm full");
+
+    let dest = root.join("dest");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &root);
+    let p = plan(&idx, &dest).expect("plan");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects.iter().all(|r| r.status == ProjectStatus::Done),
+        "{out:#?}"
+    );
+    let target = PathBuf::from(p.items[0].target.clone().expect("target"));
+    let t = Repository::open(&target).expect("open target");
+    // the boundary travels with the history: without it the target's tip names a parent it does not have
+    assert!(t.is_shallow(), "the target is not marked shallow");
+    let mut walk = t.revwalk().expect("walk");
+    walk.push_head().expect("head");
+    let commits: Vec<git2::Oid> = walk
+        .collect::<Result<_, _>>()
+        .expect("every commit readable");
+    assert_eq!(commits.len(), 1);
+    drop(t);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let m = organize::map(&idx, &p, &root).expect("map");
+    let place = m
+        .repos
+        .iter()
+        .find(|r| r.root.eq_ignore_ascii_case(&copy.to_string_lossy()))
+        .map(|r| r.place);
+    assert_eq!(place, Some(organize::Place::Held), "{m:#?}");
+}

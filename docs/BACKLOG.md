@@ -1,5 +1,5 @@
 # Backlog
-<!-- rev:027 (RFC 3339) 2026-11-14T05:24:11Z -->
+<!-- rev:028 (RFC 3339) 2026-11-14T12:46:30Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
@@ -25,3 +25,5 @@ Future work, in the order the operator set. Accepted limitations are in [`ISSUES
 | B-19 | 2026-11-14 | Move the git writes of `crates/project` (feature worktrees: branch, `worktree add`, prune; janitor: branch delete) into the shared `inovacc-shared/github` crate, which is where git logic belongs; it has no checkout or worktree yet, so they are written with libgit2 as Organizar's are | Operator rule, 2026-11-12: git and GitHub logic in the shared crate |
 | B-20 | 2026-11-14 | Lumi tools for `projects`, `new`, `feature`, `worktrees`, `janitor` and `synergy`, with their self-check mapping in `selfcheck.rs`; `synergy` as Lumi's background job that writes `synergy.json` and tells the person when the report is ready (today it runs in about a minute from the command line). The plugin reaches them through the command line meanwhile | Operator, 2026-11-14 |
 | B-21 | 2026-11-14 | Observe Sounding's plugin loaded by Codex: `~\.agents\plugins\marketplace.json` holds its entry, but `codex plugin list` on this machine stops on two other products' marketplaces (almanac, amber) that lack a supported manifest, so whether Codex loads it is unobserved (aihost open decision D-2) | Operator, 2026-11-14 |
+| B-22 | 2026-11-14 | `sounding new`: its likeness ranking did not list Hubblr for a job-search / LinkedIn desktop project (`sounding new vagaluz --dry-run`, 2026-11-14), though Hubblr holds a job-search feature (`docs/features/job-search/`) and a LinkedIn plugin (`plugins/linkedin/`); the ranking should read a project's features and plugins, not only its name and description |
+| B-23 | 2026-11-14 | `sounding new --stack tauri` writes README, AGENTS.md, CLAUDE.md, LICENSE and .gitignore only (`B:\platform\inovacc\vagaluz` at `70c6a90`); Rust and Go get a skeleton. A tauri skeleton (workspace, `src-tauri`, frontend) from the official generator belongs in the command |
