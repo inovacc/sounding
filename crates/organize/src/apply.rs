@@ -9,6 +9,7 @@
 //! step the journal calls done whose result still holds in the destination, and redoes one that was interrupted.
 //! A failure stops that project only.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::ops::ControlFlow as Flow;
@@ -163,6 +164,35 @@ pub fn split(plan: &Plan, parts: u64) -> Vec<Plan> {
             part
         })
         .collect()
+}
+
+/// `plan` kept to the projects with a repository under `folder` (operator, 2026-11-14: "entra en el disco B … y
+/// adiciónalos"): each kept project keeps all its copies, wherever they are, so its target is still made from the
+/// whole project. BUG-13.
+#[must_use]
+pub fn scoped(plan: &Plan, folder: &Path) -> Plan {
+    let folder = folder.to_string_lossy();
+    let mut kept = plan.clone();
+    kept.items.retain(|i| {
+        std::iter::once(&i.source)
+            .chain(i.copies.iter().map(|c| &c.root))
+            .any(|r| crate::release::under(r, &folder))
+    });
+    kept.by_action = BTreeMap::new();
+    kept.by_class = BTreeMap::new();
+    for i in &kept.items {
+        *kept
+            .by_action
+            .entry(i.action.as_str().to_owned())
+            .or_default() += 1;
+        *kept
+            .by_class
+            .entry(i.class.as_str().to_owned())
+            .or_default() += 1;
+    }
+    kept.nested
+        .retain(|n| crate::release::under(&n.root, &folder));
+    kept
 }
 
 /// How often a run says it is alive while a long step runs.

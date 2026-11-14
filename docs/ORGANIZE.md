@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:013 (RFC 3339) 2026-11-14T11:13:44Z -->
+<!-- rev:014 (RFC 3339) 2026-11-14T11:19:32Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -242,7 +242,7 @@ source outside the index, or a destination that does not open, refuses the plan.
 | CLI | `sounding organize --dest <folder> --apply`: runs the plan and writes the report | 3 |
 | Window | **Organizar** tab: the plan as a table per project, destination and canonical selectors, an **Aplicar** (apply) button whose confirmation repeats what will be written and what is never deleted; progress per repository | 4 |
 | MCP | `list_duplicates` (read-only) and `organize_plan` (read-only) for agents and Lumi; `organize_apply` is **not** exposed to agents | 4 |
-| CLI | `sounding plan --dest <folder> [--json]` (read-only) and `sounding apply --dest <folder> [--only <org>/<repo>]` (writes only under the destination) | 2, 3 |
+| CLI | `sounding plan --dest <folder> [--under <folder>] [--json]` (read-only) and `sounding apply --dest <folder> [--only <org>/<repo>] [--under <folder>]` (writes only under the destination); `--under` keeps the projects with a repository under that folder, each with all its copies (`organize::scoped`, 2026-11-14) | 2, 3 |
 | Lumi | `organize_plan(dest)` (read-only) and `organize_apply(dest, only?)` (`Gated`: an active PIN and the person's permission), `crates/app/src/organize_tools.rs` | 2, 3 |
 | Lumi | read-only tools `add_folder(path, depth?)` (discovers and indexes with the code of `sounding scan`), `duplicates_report()` and `repository_states(path?)`; `crates/app/src/organize_tools.rs` | 1 |
 | Index | the column `linked_worktree` and the table `unreadable_repositories` (a new migration): a folder with `.git` that could not be opened is recorded with its state (`empty`, `partial_recoverable`: history recoverable if there are objects, `broken_refs`, `broken_gitfile`, `broken_lock`) instead of being discarded; `git::diagnose` classifies it | 1 |

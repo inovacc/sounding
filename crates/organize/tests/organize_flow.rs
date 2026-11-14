@@ -1876,3 +1876,37 @@ fn the_map_says_which_repository_is_in_its_place_which_is_held_there_and_which_i
     assert_eq!(m.by_place["fuera, por traer"], 0, "{m:#?}");
     assert_eq!(m.by_place["fuera, ya está en su sitio"], 2, "{m:#?}");
 }
+
+#[test]
+fn a_plan_scoped_to_a_folder_keeps_the_projects_with_a_copy_there_and_all_their_copies() {
+    let root = scratch("scoped");
+    let (src, elsewhere) = (root.join("b"), root.join("f"));
+    // one project with a copy in each folder, another only elsewhere
+    let (a, _) = two_copies(&src);
+    let far = elsewhere.join("far-copy");
+    clone_as_copy(&a, &far);
+    let other = elsewhere.join("other");
+    fs::create_dir_all(&other).expect("mkdir");
+    let o = Repository::init(&other).expect("init");
+    o.remote("origin", "https://github.com/Acme/Other.git")
+        .expect("remote");
+    commit(&o, &other, "o.txt", "o\n", 1_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &root);
+    let dest = root.join("dest");
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 2, "{p:#?}");
+    let s = organize::scoped(&p, &src);
+    assert_eq!(s.items.len(), 1, "{s:#?}");
+    let item = &s.items[0];
+    assert!(item.key.ends_with("acme/widget"), "{item:#?}");
+    // the copy outside the folder still comes with its project
+    let roots: Vec<String> = std::iter::once(item.source.to_lowercase())
+        .chain(item.copies.iter().map(|c| c.root.to_lowercase()))
+        .collect();
+    assert!(
+        roots.contains(&far.to_string_lossy().to_lowercase()),
+        "{roots:?}"
+    );
+    assert_eq!(s.by_action.values().sum::<usize>(), 1);
+}

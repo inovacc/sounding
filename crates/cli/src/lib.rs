@@ -202,6 +202,9 @@ enum Cmd {
     Plan {
         #[arg(long)]
         dest: PathBuf,
+        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
+        #[arg(long)]
+        under: Option<PathBuf>,
         /// Print the plan as JSON.
         #[arg(long)]
         json: bool,
@@ -255,6 +258,9 @@ enum Cmd {
         /// Only this project, as `<org>/<repo>`.
         #[arg(long)]
         only: Option<String>,
+        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
+        #[arg(long)]
+        under: Option<PathBuf>,
         /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
         /// destination path, so two parts never write the same target.
         #[arg(long, value_parser = parse_shard)]
@@ -966,8 +972,11 @@ fn execute(cli: Cli) -> Result<()> {
                 println!();
             }
         }
-        Cmd::Plan { dest, json } => {
-            let plan = organize::plan(&idx, &dest)?;
+        Cmd::Plan { dest, under, json } => {
+            let mut plan = organize::plan(&idx, &dest)?;
+            if let Some(folder) = &under {
+                plan = organize::scoped(&plan, folder);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
@@ -1058,8 +1067,16 @@ fn execute(cli: Cli) -> Result<()> {
                 print!("{}", render_map(&m, all));
             }
         }
-        Cmd::Apply { dest, only, shard } => {
+        Cmd::Apply {
+            dest,
+            only,
+            under,
+            shard,
+        } => {
             let mut plan = organize::plan(&idx, &dest)?;
+            if let Some(folder) = &under {
+                plan = organize::scoped(&plan, folder);
+            }
             let (part, parts) = shard.unwrap_or((0, 1));
             if parts > 1 {
                 plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);

@@ -16,7 +16,7 @@ mod slug;
 mod states;
 
 pub use apply::{
-    ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply, apply_part, shard_of, split,
+    ControlFlow, Event, Outcome, ProjectResult, ProjectStatus, apply, apply_part, scoped, shard_of, split,
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
