@@ -669,10 +669,16 @@ fn is_searchable_text(path: &str) -> bool {
 /// Fails when `path` is not a repository or its object database cannot be read.
 pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitError> {
     let mut repo = open(path)?;
-    let root = repo
-        .workdir()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| repo.path().to_path_buf());
+    // a gitdir opened directly whose config says `bare = false` (or says nothing, as git's test fixtures `simple.git`
+    // and gitea's `repo_external_tracker.git` do) gets its parent as a working tree from libgit2; the repository is
+    // the folder itself, never the folder that holds it (2026-11-14, .scripts/83-D: `cli\git\fixtures`, `org26`)
+    let root = if is_bare_repository(path) {
+        path.to_path_buf()
+    } else {
+        repo.workdir()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| repo.path().to_path_buf())
+    };
     let root = canonical_root(&root)?;
 
     let (head, head_ref) = match repo.head() {
@@ -915,6 +921,18 @@ mod tests {
         let snap = snapshot(&bare, ScanLimits { max_commits: 100 })
             .expect("snapshot of a bare repository");
         assert_eq!(snap.head.as_deref(), Some(head.as_str()));
+        // git's own fixtures keep `bare = false` in a `<name>.git` folder: libgit2 gives it the parent as working
+        // tree, and the root must still be the folder itself
+        let cfg = bare.join("config");
+        let text = fs::read_to_string(&cfg).expect("config");
+        fs::write(&cfg, text.replace("bare = true", "bare = false")).expect("config");
+        let snap = snapshot(&bare, ScanLimits { max_commits: 100 }).expect("snapshot");
+        assert_eq!(
+            Path::new(&snap.root),
+            canonical_root(&bare).expect("canon"),
+            "the root is the gitdir, not {}",
+            snap.root.display()
+        );
         assert!(
             snap.files.iter().any(|f| f.path == "a.txt"),
             "{:?}",

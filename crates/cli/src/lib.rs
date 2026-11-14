@@ -432,6 +432,7 @@ pub fn store_read(idx: &mut Index, root: &Path, read: &Read, out: &mut ScanOutco
             idx.save_snapshot(snap)
                 .with_context(|| format!("saving {}", root.display()))?;
             out.indexed += 1;
+            forget_parent_taken_for_a_gitdir(idx, &snap.root)?;
         }
         Read::Unreadable(u) => {
             idx.record_unreadable(&root.to_string_lossy(), u)
@@ -439,6 +440,28 @@ pub fn store_read(idx: &mut Index, root: &Path, read: &Read, out: &mut ScanOutco
             out.unreadable += 1;
         }
         Read::Failed(error) => out.failed.push((root.display().to_string(), error.clone())),
+    }
+    Ok(())
+}
+
+/// Before 2026-11-14 a gitdir whose config says `bare = false` (git's and gitea's test fixtures) was recorded at its
+/// parent folder, the working tree libgit2 gives it. When such a gitdir is read again, the row at its parent is
+/// forgotten, but only when the parent is not a repository itself: the row named a folder that never held one. The
+/// disk is not touched; a scan of the parent records it again if it ever becomes a repository.
+fn forget_parent_taken_for_a_gitdir(idx: &mut Index, root: &Path) -> Result<()> {
+    if !git::is_bare_repository(root) {
+        return Ok(());
+    }
+    let Some(parent) = root.parent() else {
+        return Ok(());
+    };
+    if parent.join(".git").exists() || git::is_bare_repository(parent) {
+        return Ok(());
+    }
+    let parent_s = parent.to_string_lossy();
+    if let Ok(id) = idx.repository_id(&parent_s) {
+        idx.remove_repository(id)
+            .with_context(|| format!("forgetting {parent_s}"))?;
     }
     Ok(())
 }
@@ -1287,6 +1310,48 @@ mod tests {
             &parents,
         )
         .expect("commit");
+    }
+
+    #[test]
+    fn a_gitdir_once_recorded_at_its_parent_is_recorded_at_itself_and_the_parent_row_forgotten() {
+        let dir = scratch("fixture-parent");
+        let work = dir.join("work");
+        fs::create_dir_all(&work).expect("mkdir");
+        let repo = Repository::init(&work).expect("init");
+        commit(&repo, &work, "a.txt", "a\n", 1_000);
+        let fixtures = dir.join("fixtures");
+        let gitdir = fixtures.join("simple.git");
+        Repository::init_bare(&gitdir).expect("init bare");
+        let mut remote = repo
+            .remote_anonymous(&gitdir.to_string_lossy())
+            .expect("remote");
+        let head = repo.head().expect("head").name().expect("name").to_owned();
+        remote
+            .push(&[format!("{head}:{head}")], None)
+            .expect("push");
+        let cfg = gitdir.join("config");
+        let text = fs::read_to_string(&cfg).expect("config");
+        fs::write(&cfg, text.replace("bare = true", "bare = false")).expect("config");
+        // the row an earlier scan wrote: the gitdir's snapshot under its parent's name
+        let mut idx = Index::open_in_memory().expect("index");
+        let mut old = git::snapshot(&gitdir, git::ScanLimits::default()).expect("snapshot");
+        old.root = git::canonical_root(&fixtures).expect("root");
+        idx.save_snapshot(&old).expect("save");
+        let mut out = ScanOutcome::default();
+        let read = read_repo(&gitdir, git::ScanLimits::default());
+        store_read(&mut idx, &gitdir, &read, &mut out).expect("store");
+        let roots: Vec<String> = idx
+            .repositories()
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.root)
+            .collect();
+        let want = git::canonical_root(&gitdir).expect("root");
+        assert_eq!(
+            roots,
+            vec![want.to_string_lossy().into_owned()],
+            "{roots:?}"
+        );
     }
 
     /// Two working copies of one project: the first is ahead by two commits; the second has a commit of its
