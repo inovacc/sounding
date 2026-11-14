@@ -6,6 +6,7 @@
 
 mod apply;
 mod group;
+mod map;
 mod plan;
 mod recover;
 mod reftable;
@@ -19,6 +20,7 @@ pub use apply::{
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
+pub use map::{Area, DriveMap, Place, Placed, map};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
     join, plan, plan_with,

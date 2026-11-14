@@ -1154,7 +1154,9 @@ fn code_without_history_holding_a_git_file_becomes_a_repository() {
     let out = apply(&idx, &p, None, &mut no_events).expect("apply");
     // vendor\sub, whose gitdir is gone, is now found inside tool and recorded as a broken gitfile, left out
     assert!(
-        out.projects.iter().all(|r| r.status != ProjectStatus::Failed)
+        out.projects
+            .iter()
+            .all(|r| r.status != ProjectStatus::Failed)
             && out
                 .projects
                 .iter()
@@ -1813,4 +1815,64 @@ fn a_copy_whose_submodule_moved_keeps_the_new_commit_in_its_wip_and_a_dirty_subm
         moved,
         "the gitlink is at the commit the submodule moved to"
     );
+}
+
+/// A clone of `from` at `to` whose `origin` names the project on GitHub, as a copy on another disk would.
+fn clone_as_copy(from: &Path, to: &Path) -> Repository {
+    let r = Repository::clone(&from.to_string_lossy(), to).expect("clone");
+    r.remote_set_url("origin", "https://github.com/Acme/Widget.git")
+        .expect("url");
+    r
+}
+
+#[test]
+fn the_map_says_which_repository_is_in_its_place_which_is_held_there_and_which_is_still_to_bring() {
+    let root = scratch("map");
+    let home = root.join("platform");
+    let dest = root.join("dest");
+    fs::create_dir_all(&dest).expect("mkdir");
+    let target = home.join("Acme").join("Widget");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    t.remote("origin", "https://github.com/Acme/Widget.git")
+        .expect("remote");
+    commit(&t, &target, "base.txt", "1\n", 1_000);
+    commit(&t, &target, "a1.txt", "x\n", 2_000);
+    let same_copy = root.join("old").join("same");
+    clone_as_copy(&target, &same_copy);
+    let ahead = root.join("old").join("ahead");
+    let a = clone_as_copy(&target, &ahead);
+    commit(&a, &ahead, "late.txt", "late\n", 3_000);
+    drop(a);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &root);
+    idx.set_homes(&home.to_string_lossy(), &["Acme".to_owned()])
+        .expect("homes");
+    let p = plan(&idx, &dest).expect("plan");
+    let m = organize::map(&idx, &p, &root).expect("map");
+    let place = |dir: &Path| {
+        m.repos
+            .iter()
+            .find(|r| r.root.eq_ignore_ascii_case(&dir.to_string_lossy()))
+            .map(|r| r.place)
+    };
+    assert_eq!(place(&target), Some(organize::Place::InPlace), "{m:#?}");
+    assert_eq!(place(&same_copy), Some(organize::Place::Held), "{m:#?}");
+    assert_eq!(place(&ahead), Some(organize::Place::ToBring), "{m:#?}");
+    assert_eq!(m.total, 3);
+    let old = m.areas.iter().find(|a| a.name == "old").expect("area");
+    assert_eq!(old.total, 2, "{m:#?}");
+    assert_eq!(old.by_place["fuera, por traer"], 1);
+
+    // once apply brings the late commit, the copy that had it is held too
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects.iter().all(|r| r.status == ProjectStatus::Done),
+        "{out:#?}"
+    );
+    let p = plan(&idx, &dest).expect("plan");
+    let m = organize::map(&idx, &p, &root).expect("map");
+    assert_eq!(m.by_place["fuera, por traer"], 0, "{m:#?}");
+    assert_eq!(m.by_place["fuera, ya está en su sitio"], 2, "{m:#?}");
 }

@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:012 (RFC 3339) 2026-11-14T10:41:07Z -->
+<!-- rev:013 (RFC 3339) 2026-11-14T11:13:44Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -247,6 +247,7 @@ source outside the index, or a destination that does not open, refuses the plan.
 | Lumi | read-only tools `add_folder(path, depth?)` (discovers and indexes with the code of `sounding scan`), `duplicates_report()` and `repository_states(path?)`; `crates/app/src/organize_tools.rs` | 1 |
 | Index | the column `linked_worktree` and the table `unreadable_repositories` (a new migration): a folder with `.git` that could not be opened is recorded with its state (`empty`, `partial_recoverable`: history recoverable if there are objects, `broken_refs`, `broken_gitfile`, `broken_lock`) instead of being discarded; `git::diagnose` classifies it | 1 |
 | CLI and Lumi | `sounding release <folder> --dest <destination> [--json]` and `organize_release(folder, dest)` (read-only): whether the folder can be released and what holds it (3.9) | 9 |
+| CLI | `sounding map <folder> --dest <destination> [--all] [--json]` (read-only, operator 2026-11-14: "Mapea el disco B"): every repository under the folder, a whole disk too, against the place the plan gives it, counted per top-level folder as `en su sitio` (in its place), `fuera, ya está en su sitio` (elsewhere, its place holds all of it: a leftover copy), `fuera, por traer` (elsewhere, still to bring), `anidado` (nested) or `sin sitio` (no place); `organize::map`, which judges each repository the way release does (3.9) | 9 |
 | CLI | `sounding states [path] [--json]`: the index's repositories by state (with origin, without origin with commits, without commits, linked worktree) and the unreadable folders by state | 1 |
 | Scan | `sounding scan <disk>` has no depth limit by default (`--depth 0`, the default since 2026-11-14, `crates/cli/src/lib.rs`). It skips `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions` and `Trash` (the `SKIPPED_DIRS` table, the only one; a gitfile pointing at a missing gitdir is not skipped: it is recorded as `broken_gitfile` and not imported). It searches inside every repository it finds, its submodules included (`discover`, `crates/git/src/lib.rs`); whether a repository found inside another is nested is decided by the parent's index (`git::tracks`, R-3) | 1 |
 

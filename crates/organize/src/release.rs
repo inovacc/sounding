@@ -164,14 +164,14 @@ pub fn release(index: &Index, plan: &Plan, folder: &Path) -> Result<Release, Org
 }
 
 /// Every repository a plan item stands for: its source and its other copies.
-fn roots_of(item: &Item) -> Vec<String> {
+pub(crate) fn roots_of(item: &Item) -> Vec<String> {
     let mut out = vec![item.source.clone()];
     out.extend(item.copies.iter().map(|c| c.root.clone()));
     out
 }
 
 /// What the destination holds of `root`, one repository of `item`.
-fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, OrganizeError> {
+pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, OrganizeError> {
     let mut r = RepoRelease {
         root: root.to_owned(),
         project: Some(item.key.clone()),
@@ -338,16 +338,16 @@ impl Walk {
 }
 
 /// A path compared the way Windows does: one separator, no trailing one, without regard to case.
-fn norm(p: &str) -> String {
+pub(crate) fn norm(p: &str) -> String {
     p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
 /// Whether `root` is `folder` or lies under it.
-fn under(root: &str, folder: &str) -> bool {
+pub(crate) fn under(root: &str, folder: &str) -> bool {
     let (r, f) = (norm(root), norm(folder));
     r == f || r.starts_with(&format!("{f}\\"))
 }

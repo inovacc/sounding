@@ -231,6 +231,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The map of `folder` (a whole disk too): every repository under it and the place the plan gives it
+    /// (`<home>\<org>\<repo>` for your own organizations, `<dest>\<org>\<repo>` for the rest), counted per top-level
+    /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
+    /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
+    Map {
+        folder: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Also list every repository that is not in its place, with where it goes.
+        #[arg(long)]
+        all: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Writes the plan under `--dest`, the one place Sounding writes: repositories are created from the canonical
     /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
     /// lacks. Resumable; sources are never written.
@@ -1026,6 +1041,23 @@ fn execute(cli: Cli) -> Result<()> {
                 print!("{}", render_release(&rel));
             }
         }
+        Cmd::Map {
+            folder,
+            dest,
+            all,
+            json,
+        } => {
+            let plan = organize::plan(&idx, &dest)?;
+            if let Some(why) = &plan.refused {
+                anyhow::bail!("el destino no es aceptable: {why}");
+            }
+            let m = organize::map(&idx, &plan, &folder)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&m)?);
+            } else {
+                print!("{}", render_map(&m, all));
+            }
+        }
         Cmd::Apply { dest, only, shard } => {
             let mut plan = organize::plan(&idx, &dest)?;
             let (part, parts) = shard.unwrap_or((0, 1));
@@ -1206,6 +1238,72 @@ fn render_synergy(r: &synergy::Report, limit: usize) -> String {
     }
     if r.groups.len() > limit {
         let _ = writeln!(out, "\n… y {} grupos más", r.groups.len() - limit);
+    }
+    out
+}
+
+/// The map as text: the totals with their share, one line per top-level folder, then (with `all`) each repository
+/// that is not in its place and where it goes.
+fn render_map(m: &organize::DriveMap, all: bool) -> String {
+    use std::fmt::Write as _;
+    let pct = |n: usize, of: usize| {
+        if of == 0 {
+            0.0
+        } else {
+            n as f64 * 100.0 / of as f64
+        }
+    };
+    let mut out = format!(
+        "{}: {} repositorios (destino {})\n",
+        m.folder, m.total, m.dest
+    );
+    for p in organize::Place::ALL {
+        let n = m.by_place.get(p.as_str()).copied().unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "  {:<28} {n:>5}  {:>5.1}%",
+            p.as_str(),
+            pct(n, m.total)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n  {:<28} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "carpeta", "total", "sitio", "ya está", "traer", "anidado", "sin sitio"
+    );
+    for a in &m.areas {
+        let n = |p: organize::Place| a.by_place.get(p.as_str()).copied().unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "  {:<28} {:>5} {:>8} {:>8} {:>8} {:>8} {:>8}",
+            a.name,
+            a.total,
+            n(organize::Place::InPlace),
+            n(organize::Place::Held),
+            n(organize::Place::ToBring),
+            n(organize::Place::Nested),
+            n(organize::Place::NoPlace)
+        );
+    }
+    if all {
+        for r in m
+            .repos
+            .iter()
+            .filter(|r| r.place != organize::Place::InPlace)
+        {
+            let _ = writeln!(
+                out,
+                "{} [{}] → {}{}",
+                r.root,
+                r.place.as_str(),
+                r.target.as_deref().unwrap_or("-"),
+                if r.why.is_empty() {
+                    String::new()
+                } else {
+                    format!("  ({})", r.why.join("; "))
+                }
+            );
+        }
     }
     out
 }
