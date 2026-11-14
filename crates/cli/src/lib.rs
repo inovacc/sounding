@@ -47,8 +47,9 @@ enum Cmd {
         from_almanac: Option<String>,
         #[arg(long, default_value_t = 50_000)]
         max_commits: usize,
-        /// How many folder levels to search for repositories; 0 means no limit.
-        #[arg(long, default_value_t = 3)]
+        /// How many folder levels to search for repositories; 0, the default, means no limit, as the window searches
+        /// (a limit of 3 left most of B:\ unread on 2026-11-14).
+        #[arg(long, default_value_t = 0)]
         depth: usize,
     },
     /// The projects under your home folder (`B:\platform`), by organization: name, stack, what its README says.

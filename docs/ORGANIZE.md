@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:010 (RFC 3339) 2026-11-14T08:12:54Z -->
+<!-- rev:011 (RFC 3339) 2026-11-14T10:32:53Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -60,6 +60,10 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
   raíz (clave `root:<commit>`). Si la historia está truncada por el límite de scan (`commits_truncated`,
   `crates/index/src/lib.rs:33`) o es un clon superficial, el repositorio no se agrupa y se informa como *sin clasificar*.
 - R-3 Un repositorio anidado nunca entra en un grupo ni en el plan. Se lista aparte como anidado, con su padre.
+  Anidado es el que el padre rastrea: un submódulo o una copia cuyos archivos están en el índice del padre. Uno dentro
+  de la carpeta de otro que el padre no rastrea es un proyecto propio (2026-11-14: `B:\platform` es un repositorio y
+  guarda 1552 clones `<org>\<repo>` que no rastrea). Si el padre no se puede leer, queda anidado. El escaneo busca
+  también dentro de cada repositorio que encuentra, sin límite de profundidad por omisión.
 - R-4 Dos repositorios con `origin` distinto pero el mismo commit raíz se informan como *posible fork* y no se agrupan. Solo cuenta para dos `origin` distintos: un
   repositorio sin `origin` con ese commit raíz no es un fork, se une al proyecto (R-2).
 

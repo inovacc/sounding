@@ -206,6 +206,51 @@ fn a_normal_repository_with_a_differing_copy_gives_a_branch_and_leaves_the_sourc
 }
 
 #[test]
+fn a_clone_inside_a_repository_that_does_not_track_it_is_a_project_and_a_tracked_one_stays_nested()
+{
+    // B:\platform is a repository holding <org>\<repo> clones it does not track (2026-11-14: a scan of B:\ read none
+    // of them, and once B:\platform was indexed every one was set aside as nested)
+    let src = scratch("platform-src");
+    let dest = scratch("platform-dest");
+    let home = src.join("platform");
+    fs::create_dir_all(&home).expect("mkdir");
+    let parent = Repository::init(&home).expect("init");
+    fs::write(home.join("README.md"), "home\n").expect("write");
+    // a vendored copy the parent tracks: its files are in the parent's index
+    let vendored = home.join("vendor").join("lib");
+    fs::create_dir_all(&vendored).expect("mkdir");
+    let v = Repository::init(&vendored).expect("init");
+    commit(&v, &vendored, "v.txt", "v\n", 1_000);
+    let mut index = parent.index().expect("index");
+    index.add_path(Path::new("README.md")).expect("add readme");
+    index
+        .add_path(Path::new("vendor/lib/v.txt"))
+        .expect("add vendored");
+    index.write().expect("write index");
+    drop(index);
+    commit(&parent, &home, "README.md", "home\n", 2_000);
+    // a clone the parent does not track
+    let clone = home.join("acme").join("tool");
+    fs::create_dir_all(&clone).expect("mkdir");
+    let c = Repository::init(&clone).expect("init");
+    commit(&c, &clone, "t.txt", "t\n", 3_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(
+        p.items.iter().any(|i| i.source.ends_with("tool")),
+        "the untracked clone is a project: {:#?}",
+        p.items
+    );
+    assert!(
+        p.nested.iter().any(|n| n.root.ends_with("lib")),
+        "the tracked copy stays nested: {:#?}",
+        p.nested
+    );
+    assert!(!p.items.iter().any(|i| i.source.ends_with("lib")));
+}
+
+#[test]
 fn a_submodule_left_without_objects_is_imported_as_code_and_its_git_file_stays_out() {
     // .scripts/80-D: docsy, kompute, swagger-ui… failed with "<source>\.git: Access is denied" (the `.git` file was
     // copied over the target's `.git` folder); a folder whose only file is `.git` counted as code
@@ -1107,8 +1152,13 @@ fn code_without_history_holding_a_git_file_becomes_a_repository() {
     scan(&mut idx, &src);
     let p = plan(&idx, &dest).expect("plan");
     let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    // vendor\sub, whose gitdir is gone, is now found inside tool and recorded as a broken gitfile, left out
     assert!(
-        out.projects.iter().all(|r| r.status == ProjectStatus::Done),
+        out.projects.iter().all(|r| r.status != ProjectStatus::Failed)
+            && out
+                .projects
+                .iter()
+                .any(|r| r.key.ends_with("tool") && r.status == ProjectStatus::Done),
         "{out:#?}"
     );
 }

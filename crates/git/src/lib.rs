@@ -272,15 +272,17 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
         }
         if dir.join(".git").exists() {
             found.push(dir.clone());
-            // The folder the person chose is searched even when it is a repository itself: B:\platform is the
-            // documents repository and holds <org>\<repo> clones below it (operator, 2026-11-13). A repository found
-            // further down is a leaf, as before.
+            // Its submodules are repositories of their own, with their own uncommitted work, which the parent does
+            // not count ([`diff::dirty_count`]): they are found even below the depth limit, so nothing of theirs is
+            // unread.
             if depth > 0 {
-                // Its submodules are repositories of their own, with their own uncommitted work, which the parent
-                // does not count ([`diff::dirty_count`]): they are found here so that nothing of theirs is unread.
                 found.extend(submodules(&dir));
-                continue;
             }
+            // A repository is searched below too: one inside its working tree that it does not track is a project
+            // of its own. B:\platform is a repository and holds 1552 <org>\<repo> clones; a scan of B:\ that stopped
+            // at it read none of them (2026-11-14, operator: "todavía veo muchos repositorios que no están donde
+            // deberían estar, en el disco B"). Whether a nested one belongs to its parent is decided by the parent's
+            // index ([`tracks`]), not by where it sits.
         }
         if depth >= max_depth {
             continue;
@@ -302,6 +304,27 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     found.sort();
     found.dedup();
     Ok(found)
+}
+
+/// Whether the repository at `parent` tracks `child`, a folder inside its working tree: its index holds `child` as a
+/// submodule (a gitlink) or holds files under it (a vendored copy). `None` when `parent` cannot be opened or `child`
+/// is not under it. Reads the parent's index only.
+pub fn tracks(parent: &Path, child: &Path) -> Option<bool> {
+    let rel = child.strip_prefix(parent).ok()?;
+    let rel: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    if rel.is_empty() {
+        return None;
+    }
+    let rel = rel.join("/");
+    let prefix = format!("{rel}/");
+    let index = open(parent).ok()?.index().ok()?;
+    Some(index.iter().any(|e| {
+        let path = String::from_utf8_lossy(&e.path).to_lowercase();
+        path == rel || path.starts_with(&prefix)
+    }))
 }
 
 /// Whether an entry of a working tree is git's own `.git`, a folder or the file a submodule or linked worktree leaves,
@@ -1143,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_folder_that_is_a_repository_is_searched_below_and_a_found_one_is_not() {
+    fn every_repository_is_searched_below_the_chosen_one_and_the_ones_found() {
         let dir = scratch("discover-root-repo");
         for rel in [
             ".git",
@@ -1164,7 +1187,8 @@ mod tests {
                     .replace('\\', "/")
             })
             .collect();
-        assert_eq!(found, ["", "org/one", "org/two"]);
+        // whether org/one/vendor/inner belongs to org/one is the parent's index's to say ([`tracks`]), not discover's
+        assert_eq!(found, ["", "org/one", "org/one/vendor/inner", "org/two"]);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1569,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn discover_finds_the_submodules_of_a_repository_it_does_not_search_below() {
+    fn discover_finds_the_submodules_and_the_untracked_clones_inside_a_repository() {
         let (parent, sub) = with_submodule("discover-sub");
         let above = parent.parent().expect("above").to_path_buf();
         let found = discover(&above, 6).expect("discover");
@@ -1579,6 +1603,17 @@ mod tests {
             found.contains(&canon(&sub)),
             "the submodule is found: {found:?}"
         );
+        // a clone inside the parent's working tree that the parent does not track (B:\platform\<org>\<repo>) is
+        // found too, and only the submodule is tracked by the parent
+        let clone = parent.join("orgs").join("own");
+        fs::create_dir_all(&clone).expect("mkdir");
+        let r = Repository::init(&clone).expect("init");
+        fs::write(clone.join("o.txt"), "o\n").expect("write");
+        commit_all(&r, "own");
+        let found = discover(&above, 6).expect("discover");
+        assert!(found.contains(&canon(&clone)), "{found:?}");
+        assert_eq!(tracks(&canon(&parent), &canon(&clone)), Some(false));
+        assert_eq!(tracks(&canon(&parent), &canon(&sub)), Some(true));
         let _ = fs::remove_dir_all(above);
     }
 

@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use domain::origin::{OriginKey, normalize_origin};
 use domain::{RefInfo, RefKind};
@@ -70,7 +71,14 @@ pub fn group_min<E>(
     let mut nested = Vec::new();
     let mut top = Vec::new();
     for row in rows {
-        match row.nested_in.and_then(|id| roots_by_id.get(&id)) {
+        // A repository inside another's working tree belongs to it only when the parent tracks it (a submodule, a
+        // vendored copy); one the parent does not track is a project of its own: B:\platform is a repository and
+        // holds 1552 <org>\<repo> clones (2026-11-14). When the parent cannot be read it stays nested, as before.
+        let parent = row
+            .nested_in
+            .and_then(|id| roots_by_id.get(&id))
+            .filter(|parent| git::tracks(Path::new(parent), Path::new(&row.root)) != Some(false));
+        match parent {
             Some(parent) => nested.push(Nested {
                 root: row.root.clone(),
                 parent: (*parent).to_owned(),
