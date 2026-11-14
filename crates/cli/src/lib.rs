@@ -67,6 +67,20 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Brings the local branches, stashes and uncommitted work of each `source` into the existing repository
+    /// `target` as `copia/<slug>/...` branches: copies of a project the grouping keeps apart (another origin or root
+    /// commit), joined by the person. Without `--apply` it prints what would be added; with it, it writes only into
+    /// `target` (never a source, never a branch the target already has).
+    Join {
+        target: PathBuf,
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan or the outcome as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Whether `folder` can be let go: every repository under it held by `--dest` (as the plan says), every
     /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
     /// the index, the destination and the folder; deletes nothing.
@@ -629,6 +643,58 @@ fn execute(cli: Cli) -> Result<()> {
             }
             if plan.refused.is_some() {
                 anyhow::bail!("el destino no es aceptable");
+            }
+        }
+        Cmd::Join {
+            target,
+            sources,
+            apply,
+            json,
+        } => {
+            let plan = organize::join(&idx, &target, &sources)?;
+            if let Some(why) = &plan.refused {
+                anyhow::bail!("{why}");
+            }
+            if !apply {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                } else {
+                    print!("{}", render_plan(&plan));
+                }
+            } else {
+                let outcome = organize::apply(&idx, &plan, None, &mut |event| {
+                    if let organize::Event::Step { step, skipped, .. } = event {
+                        println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
+                    }
+                    organize::ControlFlow::Continue(())
+                })?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&outcome)?);
+                } else {
+                    for p in &outcome.projects {
+                        println!(
+                            "{} {:?}: {} refs escritas, {} ya estaban{}",
+                            p.key,
+                            p.status,
+                            p.refs_written,
+                            p.refs_present,
+                            p.error
+                                .as_deref()
+                                .map(|e| format!("; error: {e}"))
+                                .unwrap_or_default()
+                        );
+                        for c in &p.conflicts {
+                            println!("  {c}");
+                        }
+                    }
+                }
+                if outcome
+                    .projects
+                    .iter()
+                    .any(|p| p.status == organize::ProjectStatus::Failed)
+                {
+                    anyhow::bail!("la unión falló");
+                }
             }
         }
         Cmd::Release { folder, dest, json } => {

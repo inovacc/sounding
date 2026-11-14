@@ -180,6 +180,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:states", "Línea de órdenes"),
     ("cli:plan", "Línea de órdenes"),
     ("cli:release", "Línea de órdenes"),
+    ("cli:join", "Línea de órdenes"),
     ("cli:apply", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
@@ -1256,6 +1257,11 @@ pub(crate) async fn run(
                 "cli:duplicates" => match blocking(|| own(&["duplicates", "--json"], None)).await {
                     Ok(Ok(out)) if serde_json::from_str::<serde_json::Value>(&out).is_ok_and(|j| j["projects"].is_array()) => pass("el JSON de la spec, con la lista de proyectos"),
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "cli:join" => match blocking(|| own(&["join", "--help"], None)).await {
+                    Ok(Ok(out)) if out.contains("--apply") => pass("ayuda con --apply"),
+                    Ok(Ok(_)) => fail("la ayuda no nombra --apply".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
                 "cli:release" => {

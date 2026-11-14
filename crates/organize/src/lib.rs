@@ -21,7 +21,7 @@ pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
-    plan, plan_with,
+    join, plan, plan_with,
 };
 pub use release::{Release, RepoRelease, RepoState, release};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};

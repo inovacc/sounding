@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:008 (RFC 3339) 2026-11-14T02:39:44Z -->
+<!-- rev:009 (RFC 3339) 2026-11-14T03:37:54Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -177,6 +177,15 @@ Operador, 2026-11-14: decidir si una carpeta de origen se puede borrar «tiene q
 `releasable` es verdadero solo si todos los repositorios están `en el destino` o en `nada que guardar`, no hay carpetas con
 `.git` fuera del índice, ni archivos fuera de repositorios, ni carpetas ilegibles. Borrar sigue siendo decisión de la
 persona (R-23).
+
+### 3.10 Unir copias en un repositorio existente (2026-11-14)
+
+Operador, 2026-11-14: «trae todo aquí B:\platform\inovacc\lensr». Copias de un proyecto que la agrupación separa (otro
+`origin`, otro commit raíz) se unen por decisión de la persona: `organize::join(índice, destino, fuentes)` hace un plan de un
+solo ítem `añadir ramas` que trae de cada fuente sus ramas locales como `copia/<slug>/<rama>`, sus stashes y su trabajo sin
+confirmar, con las mismas reglas que una copia de un proyecto (3.5); lo que el destino ya tiene no se trae, sus ramas no se
+tocan y las etiquetas no se traen. Una fuente fuera del índice o un destino que no se abre rechazan el plan. `apply` lo
+escribe como cualquier `añadir ramas`: solo en el destino. CLI: `sounding join <destino> <fuente>... [--apply] [--json]`.
 
 ### 3.7 Lo que nunca hace
 

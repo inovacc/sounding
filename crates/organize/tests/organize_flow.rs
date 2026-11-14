@@ -1441,3 +1441,78 @@ fn a_copy_with_a_commit_the_destination_lacks_is_missing_and_names_the_branch() 
     );
     assert!(!missing[0].missing.is_empty());
 }
+
+#[test]
+fn join_brings_unrelated_sources_into_an_existing_target_as_copy_branches_and_touches_nothing_else()
+{
+    let src = scratch("join-src");
+    let home = scratch("join-home");
+    // the live repository, with history of its own
+    let target = home.join("acme").join("live");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    let live = commit(&t, &target, "live.txt", "live\n", 1_000);
+    drop(t);
+    // two older copies with unrelated histories; one has uncommitted work
+    let old = src.join("old");
+    let other = src.join("other");
+    for (d, f, s) in [(&old, "o.txt", 2_000), (&other, "x.txt", 3_000)] {
+        fs::create_dir_all(d).expect("mkdir");
+        let r = Repository::init(d).expect("init");
+        commit(&r, d, f, "1\n", s);
+    }
+    fs::write(old.join("o.txt"), "changed\n").expect("dirty");
+    let before = dot_git_snapshot(&old);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &home);
+
+    let p = organize::join(&idx, &target, &[old.clone(), other.clone()]).expect("join");
+    assert!(p.refused.is_none(), "{p:#?}");
+    assert_eq!(p.items.len(), 1);
+    assert_eq!(p.items[0].action, Action::AddBranches, "{p:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+
+    let t = Repository::open(&target).expect("open");
+    let names = branches(&t);
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("copia/") && n.ends_with("/wip")),
+        "{names:?}"
+    );
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.starts_with("copia/") && !n.ends_with("/wip"))
+            .count(),
+        2,
+        "{names:?}"
+    );
+    let head = t.head().expect("head").peel_to_commit().expect("c").id();
+    assert_eq!(head, live, "the target's own branch is not moved");
+    assert_eq!(
+        dot_git_snapshot(&old),
+        before,
+        "the source is never written"
+    );
+
+    // a second join finds everything in place
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = organize::join(&idx, &target, &[old.clone(), other.clone()]).expect("join");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+}
+
+#[test]
+fn join_refuses_a_source_the_index_does_not_hold() {
+    let home = scratch("join-refuse");
+    let target = home.join("acme").join("live");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    commit(&t, &target, "a.txt", "1\n", 1_000);
+    let idx = Index::open_in_memory().expect("index");
+    let p = organize::join(&idx, &target, &[home.join("nowhere")]).expect("join");
+    assert!(p.refused.is_some(), "{p:#?}");
+}

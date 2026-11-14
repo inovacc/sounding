@@ -1150,6 +1150,130 @@ fn no_history_item(
     item
 }
 
+/// A plan of one item that brings `sources` into the existing repository `target` (operator, 2026-11-14: "trae todo
+/// aquí B:\platform\inovacc\lensr"): copies of a project the grouping keeps apart (another origin, another root commit)
+/// are joined by the person's choice. Each source's local branches come in as `copia/<slug>/<branch>`, its stashes as
+/// `copia/<slug>/stash-<n>` and its uncommitted work as `copia/<slug>/wip`, by the same rules as a copy of a project
+/// (`copy_adds`); what the target already has is left out; the target's own branches are never touched. Tags are not
+/// brought. Apply writes it like any `añadir ramas` item: only into `target`, never into a source.
+///
+/// # Errors
+/// Fails when the index cannot be read; a target that cannot be opened, or a source the index does not hold, refuses
+/// the plan with the reason.
+pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, OrganizeError> {
+    let dest = target.parent().unwrap_or(target);
+    let mut plan = Plan {
+        generated_at: now_rfc3339(),
+        dest: dest.to_string_lossy().into_owned(),
+        refused: None,
+        items: Vec::new(),
+        by_action: BTreeMap::new(),
+        by_class: BTreeMap::new(),
+        nested: Vec::new(),
+        possible_forks: Vec::new(),
+    };
+    let existing = match DestRepo::open(target) {
+        Ok(d) => d,
+        Err(e) => {
+            plan.refused = Some(format!(
+                "el destino {} no se puede abrir: {e}",
+                target.display()
+            ));
+            return Ok(plan);
+        }
+    };
+    let rows = index.repositories()?;
+    let target_s = target.to_string_lossy();
+    let mut adds = Vec::new();
+    let mut notes = Vec::new();
+    for source in sources {
+        let source_s = source.to_string_lossy();
+        if source_s.eq_ignore_ascii_case(&target_s) {
+            continue;
+        }
+        let Some(row) = rows.iter().find(|r| r.root.eq_ignore_ascii_case(&source_s)) else {
+            plan.refused = Some(format!(
+                "{source_s} no está en el índice: añádelo con add_folder o sounding scan"
+            ));
+            return Ok(plan);
+        };
+        let row_refs = index.refs(row.id)?;
+        let copy = Copy {
+            root: row.root.clone(),
+            slug: slug(&row.root, None),
+            head: row.head.clone(),
+            branches: row_refs
+                .iter()
+                .filter(|r| r.kind == RefKind::LocalBranch)
+                .filter_map(|r| r.name.strip_prefix("refs/heads/"))
+                .map(|n| crate::report::Branch {
+                    name: n.to_owned(),
+                    own_commits: None,
+                })
+                .collect(),
+            stashes: row.stash_count,
+            dirty: row.dirty_count,
+            verdict: Verdict::Adds,
+            reasons: Vec::new(),
+        };
+        if copy.branches.is_empty() && row.head.is_some() {
+            notes.push(format!("{}: HEAD sin rama local: no se trae", row.root));
+        }
+        adds.extend(copy_adds(
+            index,
+            &copy,
+            row,
+            Some(&existing),
+            false,
+            &mut notes,
+        ));
+    }
+    let n = adds.len();
+    let item = Item {
+        key: format!("unir:{target_s}"),
+        org: target
+            .parent()
+            .and_then(Path::file_name)
+            .map(|s| s.to_string_lossy().into_owned()),
+        repo: target.file_name().map(|s| s.to_string_lossy().into_owned()),
+        target: Some(target_s.into_owned()),
+        action: if n == 0 {
+            Action::Present
+        } else {
+            Action::AddBranches
+        },
+        class: Class::Normal,
+        source: sources
+            .first()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        origin: None,
+        head_ref: None,
+        mirrored_branches: 0,
+        branches: adds,
+        copies: Vec::new(),
+        notes,
+        reason: if n == 0 {
+            "el destino ya tiene todo lo que aportan las fuentes".to_owned()
+        } else {
+            format!(
+                "se unen {} fuentes al destino: se añaden {n} refs, sin tocar sus ramas",
+                sources.len()
+            )
+        },
+    };
+    *plan
+        .by_action
+        .entry(item.action.as_str().to_owned())
+        .or_insert(0) += 1;
+    *plan
+        .by_class
+        .entry(item.class.as_str().to_owned())
+        .or_insert(0) += 1;
+    plan.items.push(item);
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1193,3 +1317,4 @@ mod tests {
         );
     }
 }
+
