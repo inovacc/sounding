@@ -475,12 +475,7 @@ fn safe_component(s: &str) -> bool {
         && !s.ends_with(['.', ' '])
 }
 
-fn folder_name(root: &str) -> &str {
-    root.trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(root)
-}
+use crate::group::folder_name;
 
 fn norm(p: &str) -> String {
     p.replace('\\', "/").trim_end_matches('/').to_lowercase()
@@ -1317,4 +1312,3 @@ mod tests {
         );
     }
 }
-

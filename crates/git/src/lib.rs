@@ -60,7 +60,7 @@ pub enum GitError {
         #[source]
         source: std::io::Error,
     },
-    #[error("git read failed")]
+    #[error("git read failed: {0}")]
     Git(#[from] git2::Error),
     #[error("repository open lock poisoned")]
     OpenLockPoisoned,
@@ -141,7 +141,12 @@ const SKIPPED_DIRS: [&str; 6] = [
 /// Classifies a folder whose repository could not be read, from its `.git` itself, so it is recorded with a state
 /// and never dropped. Reads the file system only.
 pub fn diagnose(root: &Path) -> Unreadable {
-    let dotgit = root.join(".git");
+    // a bare repository is its own gitdir
+    let dotgit = if is_bare_repository(root) {
+        root.to_path_buf()
+    } else {
+        root.join(".git")
+    };
     let out = |state, detail: &str, objects| Unreadable {
         state,
         detail: detail.to_owned(),
@@ -252,6 +257,12 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     let mut found = Vec::new();
     let mut stack = vec![(root, 0usize)];
     while let Some((dir, depth)) = stack.pop() {
+        // A bare repository (a gitea or GitHub-server store, a `git clone --bare` backup) holds its history with no
+        // working tree: it is a repository like any other (operator, 2026-11-14: "traer el código de esté donde esté").
+        if is_bare_repository(&dir) {
+            found.push(dir.clone());
+            continue;
+        }
         if dir.join(".git").exists() {
             found.push(dir.clone());
             // The folder the person chose is searched even when it is a repository itself: B:\platform is the
@@ -284,6 +295,15 @@ pub fn discover(root: &Path, max_depth: usize) -> Result<Vec<PathBuf>, GitError>
     found.sort();
     found.dedup();
     Ok(found)
+}
+
+/// Whether `dir` is a bare repository: a `HEAD` file, an `objects` and a `refs` folder directly inside it, and no
+/// `.git` of its own. Read from the folder only; nothing is opened.
+pub fn is_bare_repository(dir: &Path) -> bool {
+    dir.join("HEAD").is_file()
+        && dir.join("objects").is_dir()
+        && dir.join("refs").is_dir()
+        && !dir.join(".git").exists()
 }
 
 /// The checked-out submodules of the repository at `dir`, and theirs, as the paths `.gitmodules` declares that hold a
@@ -854,6 +874,66 @@ mod tests {
         walk(&dir.join(".git"), &mut out);
         out.sort();
         out
+    }
+
+    #[test]
+    fn a_bare_repository_is_found_and_read_like_any_other() {
+        let dir = scratch("bare");
+        let work = dir.join("work");
+        fs::create_dir_all(&work).expect("mkdir");
+        let repo = Repository::init(&work).expect("init");
+        fs::write(work.join("a.txt"), "a").expect("write");
+        let head = commit_all(&repo, "first");
+        let bare = dir.join("store").join("schemas.git");
+        Repository::init_bare(&bare).expect("init bare");
+        let mut remote = repo
+            .remote_anonymous(&bare.to_string_lossy())
+            .expect("remote");
+        remote
+            .push(&["refs/heads/master:refs/heads/master"], None)
+            .or_else(|_| remote.push(&["refs/heads/main:refs/heads/main"], None))
+            .expect("push");
+        let found = discover(&dir.join("store"), usize::MAX).expect("discover");
+        assert_eq!(
+            found,
+            vec![canonical_root(&bare).expect("canon")],
+            "{found:?}"
+        );
+        let snap = snapshot(&bare, ScanLimits { max_commits: 100 })
+            .expect("snapshot of a bare repository");
+        assert_eq!(snap.head.as_deref(), Some(head.as_str()));
+        assert!(
+            snap.files.iter().any(|f| f.path == "a.txt"),
+            "{:?}",
+            snap.files
+        );
+        // a bare repository whose HEAD names a commit it does not hold is recorded as unreadable, not lost as a failure
+        let broken = dir.join("store").join("broken.git");
+        Repository::init_bare(&broken).expect("init bare");
+        fs::write(
+            broken.join("refs").join("heads").join("main"),
+            format!(
+                "{head}
+"
+            ),
+        )
+        .expect("ref");
+        fs::write(
+            broken.join("HEAD"),
+            "ref: refs/heads/main
+",
+        )
+        .expect("HEAD");
+        fs::create_dir_all(broken.join("objects").join("ab")).expect("mkdir");
+        fs::write(broken.join("objects").join("ab").join("cdef"), "x").expect("object");
+        assert!(snapshot(&broken, ScanLimits { max_commits: 100 }).is_err());
+        assert_eq!(
+            diagnose(&broken).state,
+            UnreadableState::BrokenRefs,
+            "{:?}",
+            diagnose(&broken)
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -313,11 +313,24 @@ fn project(key: String, entries: &[&Entry], histories: &[History]) -> Project {
     }
 }
 
-fn folder_name(root: &str) -> &str {
-    root.trim_end_matches(['/', '\\'])
+/// The repository name a folder gives: its last component, without the `.git` a bare repository's folder carries
+/// (`contratos.git` is the repository `contratos`).
+pub(crate) fn folder_name(root: &str) -> &str {
+    let name = root
+        .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(root)
+        .unwrap_or(root);
+    match name.len().checked_sub(4) {
+        Some(cut)
+            if cut > 0
+                && name.is_char_boundary(cut)
+                && name[cut..].eq_ignore_ascii_case(".git") =>
+        {
+            &name[..cut]
+        }
+        _ => name,
+    }
 }
 
 /// The uncommitted changes and stashes already accounted for in a project, each with who holds them.
@@ -1019,6 +1032,14 @@ mod tests {
         assert!(all.contains(&"C:/b/omni-local"), "{all:?}");
         assert!(report.possible_forks.is_empty());
         assert!(report.unclassified.is_empty());
+    }
+
+    #[test]
+    fn a_bare_folder_names_the_repository_without_its_git_suffix() {
+        assert_eq!(folder_name(r"F:\gitea\dyam\contratos.git"), "contratos");
+        assert_eq!(folder_name(r"F:\gitea\dyam\Module.GIT\"), "Module");
+        assert_eq!(folder_name(r"D:\repos\a\.git"), ".git");
+        assert_eq!(folder_name(r"D:\repos\a\plain"), "plain");
     }
 
     #[test]
