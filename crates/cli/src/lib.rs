@@ -5,6 +5,7 @@
 
 pub mod almanac;
 pub mod newproject;
+pub mod plugin;
 pub mod workspace;
 
 use std::ffi::OsString;
@@ -160,6 +161,20 @@ enum Cmd {
         /// Groups printed (the JSON file holds them all).
         #[arg(long, default_value_t = 30)]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sounding's plugin for Claude Code and Codex: `install` writes it under your home and registers it, `uninstall`
+    /// deregisters it and removes it, `status` and `doctor` read where it stands, `package --out <dir>` writes the tree
+    /// to register by hand. Without `--host`, every harness installed here.
+    Plugin {
+        /// install, uninstall, status, doctor or package.
+        action: String,
+        /// claude or codex.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -783,6 +798,17 @@ fn execute(cli: Cli) -> Result<()> {
                 )?
             );
         }
+        Cmd::Plugin {
+            action,
+            host,
+            out,
+            json,
+        } => {
+            print!(
+                "{}",
+                plugin::run(&action, host.as_deref(), out.as_deref(), json)?
+            );
+        }
         Cmd::Synergy {
             min,
             include_copies,
@@ -1121,11 +1147,7 @@ fn render_synergy(r: &synergy::Report, limit: usize) -> String {
         }
     }
     if r.groups.len() > limit {
-        let _ = writeln!(
-            out,
-            "\n… y {} grupos más",
-            r.groups.len() - limit
-        );
+        let _ = writeln!(out, "\n… y {} grupos más", r.groups.len() - limit);
     }
     out
 }

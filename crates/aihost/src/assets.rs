@@ -1,0 +1,122 @@
+//! Sounding's plugin content: string literals in source (aihost `02` R-2.10 form a), so no loose `SKILL.md` in this
+//! repository activates in an agent working on Sounding itself. Every command delegates to the `sounding` skill
+//! (R-2.7); every asset reaches Sounding through its command-line program with `--json` (R-8.7: no MCP server is
+//! declared).
+
+use crate::Asset;
+
+const SKILL: &str = r#"name: sounding
+description: Use when the person wants to create a new project or repository (where it goes, its bootstrap, opening Claude or Codex in it), list their projects and organizations, start or finish a feature branch with its own worktree, clean the branches and worktrees a repository has piled up, or find projects that hold the same code under other names. Everything goes through the `sounding` command line."#;
+
+const SKILL_BODY: &str = r#"# Sounding
+
+Sounding (<%.Version%>) knows where the person's repositories live: one home folder (`<home>\<org>\<repo>`, usually
+`B:\platform`), its organizations, and an index of every repository it has read. Use the `sounding` program in a
+terminal; it is on `PATH`. Every command below that reads accepts `--json`; read that, not the text.
+
+## Projects and organizations
+
+- `sounding projects --json` lists the organizations under the home and the repositories in each, with what each one
+  says it is (first sentence of its README) and its stacks. `--org <org>` lists one.
+- When the person asks where something lives, answer from this list; do not search the disk.
+
+## A new project
+
+Never create a project before you know what it is. Grill the person first, one question at a time, until you can state
+all of this; propose an answer from what they already said and let them correct it:
+
+1. **name**: short, lowercase, letters, digits and dashes;
+2. **about**: what it does, in one sentence;
+3. **why**: why it is wanted now, what it replaces or unblocks;
+4. **users**: who uses it;
+5. **stack**: rust, go, tauri, node, python, java, dotnet or other;
+6. **kind**: cli, library, service or desktop;
+7. **notes**: anything else that decides how it is built (platform, data, integrations), one `--note` each;
+8. **visibility**: private unless they say public.
+
+Then show where it would go, without creating anything:
+
+```
+sounding new <name> --about "<about>" --why "<why>" --users "<users>" --stack <stack> --kind <kind> --note "<note>" --dry-run
+```
+
+It prints the organizations ranked by how close their projects are, and the projects that already look like this one.
+Show both to the person. If a similar project exists, ask whether this should be a new project at all. Ask which
+organization (the first ranked is the suggestion), then create it:
+
+```
+sounding new <name> --org <org> --about "<about>" --why "<why>" --users "<users>" --stack <stack> --kind <kind> --note "<note>" --yes --harness none
+```
+
+Add `--public` only when they said public, `--no-github` only when they do not want a GitHub repository. It creates
+`<home>\<org>\<name>` with README, AGENTS.md, CLAUDE.md, LICENSE, `.gitignore`, the stack's build files and CI, one
+commit on `main`, the GitHub repository, and the push. Report the path it prints and whether GitHub and the push
+happened: it says so when they did not, and the local repository stays. `--harness none` because you are already the
+harness; tell the person to open the folder in a new session when they want to start there.
+
+## A feature
+
+- `sounding feature <name> --repo <org/repo or folder>` creates branch `feat/<name>` from the base branch and checks it
+  out in its own folder next to the home (`<home>-worktrees\<repo>-<name>`). It prints the folder; work there.
+  `--from <branch>` starts elsewhere.
+- `sounding worktrees --repo <repo> --json` lists a repository's worktrees: branch, uncommitted files, whether the base
+  already holds the branch.
+- `sounding feature <name> --repo <repo> --done` ends it: the folder goes only when nothing in it is uncommitted, the
+  branch only when the base holds it; otherwise it says what it kept and why. Never remove a worktree by hand.
+
+## Branch cleaning
+
+- `sounding janitor --repo <repo> --json` names, for one repository: the branches the base already holds, those whose
+  remote branch is gone, those untouched for 90 days (`--stale-days N`), the copies Organizar brought (`copia/*`), and
+  the worktrees whose folder is gone. `sounding janitor --all` ranks every repository under the home.
+- `sounding janitor --repo <repo> --sweep` deletes only the branches the base holds that no worktree has checked out,
+  and the records of worktrees whose folder is gone. It deletes branches: show the person the list first and run it
+  only when they say so. Nothing else is ever deleted by it; stale and gone branches are for the person to decide.
+
+## Projects doing the same thing
+
+- `sounding synergy --json` compares every indexed repository by the contents of its files and groups those sharing at
+  least half (`--min 0.5`). Each group says how many histories it holds: two histories with the same code are two
+  projects doing the same thing, candidates to join or to share a library. Copies of one history are left out
+  (`--include-copies` shows them); Organizar brings those together. It reads the index only and writes the full report
+  next to it as `synergy.json`. It takes about a minute on a large index; run it in the background and report the
+  groups with two or more histories first.
+"#;
+
+const NEW: &str = r#"description: Create a new project in the right organization, after a questionnaire about what it is
+argument-hint: "[name or idea]""#;
+const NEW_BODY: &str = "Use the `sounding` skill, section \"A new project\": grill the person about $ARGUMENTS until every \
+field is known, show the dry run, ask for the organization, then create it.\n";
+
+const PROJECTS: &str = r#"description: List the person's organizations and projects, or find where one lives
+argument-hint: "[org or project]""#;
+const PROJECTS_BODY: &str =
+    "Use the `sounding` skill, section \"Projects and organizations\", for $ARGUMENTS.\n";
+
+const FEATURE: &str = r#"description: Start a feature on its own branch and worktree, list worktrees, or finish one
+argument-hint: "<name> [repo] [done]""#;
+const FEATURE_BODY: &str = "Use the `sounding` skill, section \"A feature\", for $ARGUMENTS. Without a repository, use the \
+repository of the current folder.\n";
+
+const JANITOR: &str = r#"description: Show the branches and worktrees a repository has piled up, and clean what loses nothing
+argument-hint: "[repo | all]""#;
+const JANITOR_BODY: &str = "Use the `sounding` skill, section \"Branch cleaning\", for $ARGUMENTS. Show the list before any \
+sweep and sweep only when the person says so.\n";
+
+const SYNERGY: &str = r#"description: Find projects that hold the same code under other names
+argument-hint: "[min share, e.g. 0.6]""#;
+const SYNERGY_BODY: &str =
+    "Use the `sounding` skill, section \"Projects doing the same thing\", for $ARGUMENTS.\n";
+
+/// Every asset of the plugin.
+#[must_use]
+pub fn all() -> Vec<Asset> {
+    vec![
+        Asset::new("skills/sounding/SKILL.md", SKILL, SKILL_BODY),
+        Asset::new("commands/new.md", NEW, NEW_BODY),
+        Asset::new("commands/projects.md", PROJECTS, PROJECTS_BODY),
+        Asset::new("commands/feature.md", FEATURE, FEATURE_BODY),
+        Asset::new("commands/janitor.md", JANITOR, JANITOR_BODY),
+        Asset::new("commands/synergy.md", SYNERGY, SYNERGY_BODY),
+    ]
+}

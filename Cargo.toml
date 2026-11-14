@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["shared"]
 resolver = "3"
-members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/synergy", "crates/cli", "crates/app"]
+members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/synergy", "crates/aihost", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ index = { path = "crates/index" }
 organize = { path = "crates/organize" }
 project = { path = "crates/project" }
 synergy = { path = "crates/synergy" }
+aihost = { path = "crates/aihost" }
 # git primitives (objects-only reads, object copy, reftable read and ref creation): the inovacc-shared/github crate, main (integ/sounding merged at 03253b4, 2026-11-13; path dep, local checkout)
 github = { path = "../../platform/inovacc-shared/github" }
 cli = { path = "crates/cli" }

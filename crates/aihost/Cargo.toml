@@ -1,0 +1,15 @@
+[package]
+name = "aihost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Sounding's plugin for Claude Code and Codex by the aihost standard: its commands and skill, rendered, installed, registered and diagnosed"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

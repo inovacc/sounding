@@ -18,7 +18,11 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`), feature worktrees (`sounding feature`, `sounding worktrees`) and the branch janitor (`sounding janitor`);
 - `crates/synergy`: projects that hold the same code under other names (`sounding synergy`): a MinHash fingerprint of
   each indexed repository's file contents, the pairs alike grouped; reads the index only;
-- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/aihost`: Sounding's plugin for Claude Code and Codex by the aihost standard
+  (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
+  and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
+  no MCP server declared; Gemini CLI not built;
+- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -47,6 +51,10 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   it is uncommitted and its branch only when the base holds it; `janitor --sweep` deletes only branches the base holds
   that no worktree has checked out, and prunes worktree records whose folder is gone. Nothing either removes is held
   nowhere else.
+  **`sounding plugin install|uninstall`** (operator, 2026-11-14) writes only under the person's home: the plugin's own
+  folders (`~\.claude\plugins\marketplaces\sounding`, `~\.codex\plugins\sounding`), the `enabledPlugins` entry in
+  `~\.claude\settings.json` and Sounding's entry in `~\.agents\plugins\marketplace.json`, each file read and written
+  back whole, refused when it is not a JSON object; it runs only when the person runs it.
 - **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
   `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a
