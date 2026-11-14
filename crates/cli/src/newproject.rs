@@ -370,7 +370,7 @@ fn on_path(name: &str) -> Option<Command> {
 }
 
 /// Opens `harness` (`claude`, `codex`) in `dir` on this terminal and waits for it.
-fn launch(harness: &str, dir: &Path) -> Result<()> {
+pub(crate) fn launch(harness: &str, dir: &Path) -> Result<()> {
     let mut cmd = on_path(harness).with_context(|| format!("«{harness}» no está en el PATH"))?;
     let st = cmd
         .current_dir(dir)
@@ -467,9 +467,9 @@ pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
             "",
         )?,
     };
-    match harness.to_lowercase().as_str() {
-        "claude" | "codex" => launch(&harness.to_lowercase(), &dir)?,
-        _ => {}
+    let harness = harness.to_lowercase();
+    if harness == "claude" || harness == "codex" {
+        launch(&harness, &dir)?;
     }
     println!("cd \"{}\"", dir.display());
     Ok(())

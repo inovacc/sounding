@@ -5,6 +5,7 @@
 
 pub mod almanac;
 pub mod newproject;
+pub mod workspace;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -104,6 +105,47 @@ enum Cmd {
         dry_run: bool,
         #[arg(long)]
         home: Option<PathBuf>,
+    },
+    /// A feature: branch `feat/<name>` from the base branch, checked out in its own folder
+    /// (`<home>-worktrees\<repo>-<name>`), and claude or codex opened there. With `--done`, its end: the folder goes
+    /// when nothing in it is uncommitted, the branch when the base holds it.
+    Feature {
+        name: String,
+        /// The repository: a folder, `<org>/<repo>` or a repository name; the current folder's by default.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Start from this branch or commit instead of the base branch.
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        done: bool,
+        /// claude, codex or none.
+        #[arg(long)]
+        harness: Option<String>,
+    },
+    /// The worktrees of a repository: branch, uncommitted files, whether the base holds it.
+    Worktrees {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The branches and worktrees a repository has piled up: those the base holds, those whose remote branch is gone,
+    /// those left untouched, the copies Organizar brought, the worktrees whose folder is gone. `--all`: every repository
+    /// under the home, most first. `--sweep` deletes only what loses nothing: the branches the base holds that no
+    /// worktree has checked out, and the worktree records whose folder is gone.
+    Janitor {
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        all: bool,
+        /// A branch the base does not hold is old after this many days without a commit.
+        #[arg(long, default_value_t = 90)]
+        stale_days: i64,
+        #[arg(long)]
+        sweep: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// List indexed repositories.
     Repos,
@@ -680,6 +722,50 @@ fn execute(cli: Cli) -> Result<()> {
                 dry_run,
             };
             newproject::new(&mut idx, &home, &args)?;
+        }
+        Cmd::Feature {
+            name,
+            repo,
+            from,
+            done,
+            harness,
+        } => {
+            let home = newproject::home(&db, None).ok();
+            workspace::feature(
+                home.as_deref(),
+                repo.as_deref(),
+                &name,
+                from.as_deref(),
+                done,
+                harness.as_deref(),
+            )?;
+        }
+        Cmd::Worktrees { repo, json } => {
+            let home = newproject::home(&db, None).ok();
+            println!(
+                "{}",
+                workspace::worktrees(home.as_deref(), repo.as_deref(), json)?
+            );
+        }
+        Cmd::Janitor {
+            repo,
+            all,
+            stale_days,
+            sweep,
+            json,
+        } => {
+            let home = newproject::home(&db, None).ok();
+            println!(
+                "{}",
+                workspace::janitor(
+                    home.as_deref(),
+                    repo.as_deref(),
+                    all,
+                    stale_days,
+                    sweep,
+                    json
+                )?
+            );
         }
         Cmd::Scan {
             path,

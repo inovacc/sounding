@@ -1,0 +1,368 @@
+//! Feature worktrees (operator, 2026-11-14: *"cuando yo quiero crear una feature, él crea el worktree, él se encarga de
+//! todo eso"*). A feature is a branch `feat/<name>` from the repository's base branch, checked out in its own folder
+//! `<worktrees>\<repo>-<name>`; `done` removes the folder once nothing in it would be lost and deletes the branch once
+//! the base holds it. Written with libgit2, as Organizar writes; the shared git crate has no checkout yet.
+
+use std::path::{Path, PathBuf};
+
+use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions, WorktreePruneOptions};
+use serde::Serialize;
+
+use crate::ProjectError;
+
+/// The folder feature worktrees go in: `<home>-worktrees` beside the home when it exists (`B:\platform-worktrees`),
+/// else `<home>\worktrees`.
+#[must_use]
+pub fn worktrees_root(home: &Path) -> PathBuf {
+    let beside = home.with_file_name(format!(
+        "{}-worktrees",
+        home.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    ));
+    if beside.is_dir() {
+        beside
+    } else {
+        home.join("worktrees")
+    }
+}
+
+/// The main repository of `path`: the repository itself, or for a linked worktree the one it belongs to.
+///
+/// # Errors
+/// Fails when `path` is in no repository.
+pub fn main_repository(path: &Path) -> Result<Repository, ProjectError> {
+    let repo = Repository::discover(path)?;
+    if repo.is_worktree() {
+        let common = repo.commondir().to_path_buf();
+        let top = common.parent().unwrap_or(&common).to_path_buf();
+        return Ok(Repository::open(top)?);
+    }
+    Ok(repo)
+}
+
+/// The branch new work starts from: what `origin/HEAD` names, else the branch the main checkout is on, else `main`.
+#[must_use]
+pub fn base_branch(repo: &Repository) -> String {
+    if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
+        && let Some(t) = r.symbolic_target()
+        && let Some(name) = t.strip_prefix("refs/remotes/origin/")
+        && repo.find_branch(name, BranchType::Local).is_ok()
+    {
+        return name.to_owned();
+    }
+    if let Ok(h) = repo.head()
+        && h.is_branch()
+        && let Some(n) = h.shorthand()
+    {
+        return n.to_owned();
+    }
+    "main".to_owned()
+}
+
+fn repo_name(repo: &Repository) -> String {
+    repo.workdir()
+        .and_then(|w| w.file_name())
+        .map_or_else(|| "repo".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// A feature worktree that [`start`] made or [`list`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Feature {
+    /// The worktree's name in git (`.git\worktrees\<name>`).
+    pub name: String,
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    /// The folder no longer exists: git still lists it until it is pruned.
+    pub missing: bool,
+    /// Files changed and not committed, untracked included; `None` when the folder could not be read.
+    pub dirty: Option<usize>,
+    /// The base branch already holds the branch's tip.
+    pub merged: bool,
+    /// Commits on the branch the base lacks.
+    pub ahead: usize,
+}
+
+/// Makes branch `feat/<name>` from `from` (or the base branch) and checks it out in `<root>\<repo>-<name>`.
+///
+/// # Errors
+/// Fails when the name is not valid, the branch or the folder already exists, or git fails.
+pub fn start(
+    repo: &Repository,
+    name: &str,
+    from: Option<&str>,
+    root: &Path,
+) -> Result<Feature, ProjectError> {
+    if !crate::valid_name(name) {
+        return Err(ProjectError::BadName(name.to_owned()));
+    }
+    let base = from.map_or_else(|| base_branch(repo), str::to_owned);
+    let branch_name = format!("feat/{name}");
+    let dir = root.join(format!("{}-{name}", repo_name(repo)));
+    if dir.exists() {
+        return Err(ProjectError::Exists(dir));
+    }
+    std::fs::create_dir_all(root).map_err(|source| ProjectError::Io {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let tip = repo.revparse_single(&base)?.peel_to_commit()?;
+    let branch = repo.branch(&branch_name, &tip, false)?;
+    let mut opts = WorktreeAddOptions::new();
+    opts.reference(Some(branch.get()));
+    let wt_name = format!("{}-{name}", repo_name(repo));
+    if let Err(e) = repo.worktree(&wt_name, &dir, Some(&opts)) {
+        // leave nothing half made: the branch was made just now and holds nothing new
+        if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
+            let _ = b.delete();
+        }
+        return Err(e.into());
+    }
+    Ok(Feature {
+        name: wt_name,
+        path: dir,
+        branch: Some(branch_name),
+        missing: false,
+        dirty: Some(0),
+        merged: true,
+        ahead: 0,
+    })
+}
+
+/// Uncommitted files of the checkout at `dir`, untracked included and ignored left out.
+fn dirty_files(dir: &Path) -> Option<usize> {
+    let r = Repository::open(dir).ok()?;
+    let mut o = StatusOptions::new();
+    o.include_untracked(true)
+        .include_ignored(false)
+        .exclude_submodules(true);
+    Some(r.statuses(Some(&mut o)).ok()?.len())
+}
+
+/// How the branch `name` stands against `base`: whether the base holds its tip, and how many commits it has beyond.
+fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
+    let (Ok(b), Ok(t)) = (
+        repo.revparse_single(base).and_then(|o| o.peel_to_commit()),
+        repo.find_branch(name, BranchType::Local)
+            .and_then(|b| b.get().peel_to_commit()),
+    ) else {
+        return (false, 0);
+    };
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
+    let ahead = repo
+        .graph_ahead_behind(t.id(), b.id())
+        .map_or(0, |(a, _)| a);
+    (merged, ahead)
+}
+
+/// The linked worktrees of `repo`, each with its branch and how it stands.
+///
+/// # Errors
+/// Fails when git cannot list them.
+pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
+    let base = base_branch(repo);
+    let mut out = Vec::new();
+    for name in repo.worktrees()?.iter().flatten() {
+        let Ok(wt) = repo.find_worktree(name) else {
+            continue;
+        };
+        let path = wt.path().to_path_buf();
+        let missing = !path.exists();
+        let branch = if missing {
+            None
+        } else {
+            Repository::open(&path)
+                .ok()
+                .and_then(|r| r.head().ok().and_then(|h| h.shorthand().map(str::to_owned)))
+        };
+        let (merged, ahead) = branch
+            .as_deref()
+            .map_or((false, 0), |b| against_base(repo, b, &base));
+        out.push(Feature {
+            name: name.to_owned(),
+            dirty: if missing { None } else { dirty_files(&path) },
+            path,
+            branch,
+            missing,
+            merged,
+            ahead,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// What [`done`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Done {
+    pub worktree: String,
+    pub removed_folder: bool,
+    pub deleted_branch: Option<String>,
+    /// Why something was kept; empty when everything went.
+    pub kept: Vec<String>,
+}
+
+/// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
+/// when nothing in it is uncommitted, and deletes its branch when the base holds the branch's tip. Nothing that is not
+/// held elsewhere is removed: an uncommitted file keeps the folder, an unmerged commit keeps the branch.
+///
+/// # Errors
+/// Fails when no such worktree exists or git fails.
+pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+    let all = list(repo)?;
+    let suffix = format!("-{name}");
+    let f = all
+        .iter()
+        .find(|f| f.name == name || f.name.ends_with(&suffix))
+        .ok_or_else(|| git2::Error::from_str(&format!("no hay un worktree «{name}»")))?;
+    let mut out = Done {
+        worktree: f.name.clone(),
+        removed_folder: false,
+        deleted_branch: None,
+        kept: Vec::new(),
+    };
+    match f.dirty {
+        Some(0) => {}
+        Some(n) => {
+            out.kept.push(format!(
+                "{} tiene {n} archivos sin commit: el worktree se queda",
+                f.path.display()
+            ));
+            return Ok(out);
+        }
+        None if f.missing => {}
+        None => {
+            out.kept.push(format!(
+                "no se pudo leer {}: el worktree se queda",
+                f.path.display()
+            ));
+            return Ok(out);
+        }
+    }
+    if !f.missing {
+        std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
+            path: f.path.clone(),
+            source,
+        })?;
+        out.removed_folder = true;
+    }
+    let wt = repo.find_worktree(&f.name)?;
+    let mut p = WorktreePruneOptions::new();
+    p.working_tree(true);
+    wt.prune(Some(&mut p))?;
+    if let Some(b) = &f.branch {
+        if f.merged {
+            repo.find_branch(b, BranchType::Local)?.delete()?;
+            out.deleted_branch = Some(b.clone());
+        } else {
+            out.kept.push(format!(
+                "la rama {b} tiene {} commits que {} no tiene: se queda",
+                f.ahead,
+                base_branch(repo)
+            ));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sounding-wt-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).expect("mkdir");
+        d
+    }
+
+    fn commit(repo: &Repository, dir: &Path, file: &str, text: &str) {
+        fs::write(dir.join(file), text).expect("write");
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new(file)).expect("add");
+        idx.write().expect("write");
+        let tree = repo
+            .find_tree(idx.write_tree().expect("tree"))
+            .expect("tree");
+        let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+        let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, "c", &tree, &parents)
+            .expect("commit");
+    }
+
+    fn main_repo(base: &Path) -> (PathBuf, Repository) {
+        let dir = base.join("app");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.initial_head("main");
+        let r = Repository::init_opts(&dir, &o).expect("init");
+        commit(&r, &dir, "a.txt", "a\n");
+        (dir, r)
+    }
+
+    #[test]
+    fn a_feature_gets_its_branch_and_folder_and_done_removes_both_once_merged() {
+        let base = scratch("merged");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "login", None, &root).expect("start");
+        assert_eq!(f.branch.as_deref(), Some("feat/login"));
+        assert_eq!(f.path, root.join("app-login"));
+        assert!(f.path.join("a.txt").is_file(), "checked out");
+        let listed = list(&repo).expect("list");
+        assert_eq!(listed.len(), 1);
+        assert!(
+            listed[0].merged && listed[0].dirty == Some(0),
+            "{listed:#?}"
+        );
+        let d = done(&repo, "login").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert_eq!(d.deleted_branch.as_deref(), Some("feat/login"));
+        assert!(!f.path.exists());
+        assert!(repo.find_branch("feat/login", BranchType::Local).is_err());
+        assert!(list(&repo).expect("list").is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_uncommitted_work_and_an_unmerged_branch() {
+        let base = scratch("kept");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "pay", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open wt");
+        commit(&wt, &f.path, "b.txt", "b\n");
+        fs::write(f.path.join("c.txt"), "loose\n").expect("write");
+        let d = done(&repo, "pay").expect("done");
+        assert!(!d.removed_folder && d.deleted_branch.is_none(), "{d:#?}");
+        assert!(f.path.join("c.txt").exists(), "the uncommitted file stays");
+        fs::remove_file(f.path.join("c.txt")).expect("rm");
+        let d = done(&repo, "pay").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(
+            d.deleted_branch.is_none(),
+            "an unmerged commit keeps the branch: {d:#?}"
+        );
+        assert!(repo.find_branch("feat/pay", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_base_is_what_origin_head_names_else_the_checked_out_branch() {
+        let base = scratch("base");
+        let (_dir, repo) = main_repo(&base);
+        assert_eq!(base_branch(&repo), "main");
+        let tip = repo.head().expect("head").peel_to_commit().expect("c");
+        repo.branch("monorepo", &tip, false).expect("branch");
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/monorepo",
+            true,
+            "t",
+        )
+        .expect("origin head");
+        assert_eq!(base_branch(&repo), "monorepo");
+        let _ = fs::remove_dir_all(base);
+    }
+}

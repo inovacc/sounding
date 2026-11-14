@@ -6,6 +6,8 @@
 
 mod bootstrap;
 mod catalog;
+pub mod janitor;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 
