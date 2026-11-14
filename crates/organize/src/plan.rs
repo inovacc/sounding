@@ -196,6 +196,10 @@ pub struct PlanOptions {
     /// Organizations that live under a root of their own instead of the destination (`org`, `root`); empty means
     /// "read them from the index" (operator, 2026-11-13: B:\platform for the person's own organizations).
     pub homes: Vec<(String, PathBuf)>,
+    /// Plan only the projects with a repository under this folder, each with all its copies wherever they are
+    /// (`--under`). The rest of the index is not read: a plan of one folder no longer costs a plan of every disk
+    /// (BUG-13). `None` plans everything.
+    pub only: Option<PathBuf>,
 }
 
 impl Default for PlanOptions {
@@ -203,6 +207,7 @@ impl Default for PlanOptions {
         Self {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: Vec::new(),
+            only: None,
         }
     }
 }
@@ -229,6 +234,75 @@ pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
     plan_with(index, dest, &opts)
 }
 
+/// The plan of the projects with a repository under `folder` (a disk too), each with all its copies: [`plan`] limited
+/// to them, without reading the rest of the index.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    let mut opts = PlanOptions::default();
+    if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
+        opts.owner = owner;
+    }
+    opts.only = Some(folder.to_path_buf());
+    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+}
+
+/// The rows of the projects with a repository under `folder`: those rows, every row that shares an origin or a root
+/// commit with one already kept (repeated until nothing is added, so a copy without origin that joins a project by
+/// its root commit comes too), and the repositories the kept ones are nested in.
+fn related(rows: Vec<RepositoryRow>, folder: &Path) -> Vec<RepositoryRow> {
+    let folder = folder.to_string_lossy();
+    let key = |r: &RepositoryRow| {
+        r.origin
+            .as_deref()
+            .and_then(normalize_origin)
+            .map(|o| o.key)
+    };
+    let mut keep: Vec<bool> = rows
+        .iter()
+        .map(|r| crate::release::under(&r.root, &folder))
+        .collect();
+    loop {
+        let keys: HashSet<String> = rows
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .filter_map(|(r, _)| key(r))
+            .collect();
+        let roots: HashSet<&str> = rows
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .filter_map(|(r, _)| r.root_commit.as_deref())
+            .collect();
+        let parents: HashSet<i64> = rows
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .filter_map(|(r, _)| r.nested_in)
+            .collect();
+        let mut added = false;
+        for (i, r) in rows.iter().enumerate() {
+            if !keep[i]
+                && (key(r).is_some_and(|k| keys.contains(&k))
+                    || r.root_commit.as_deref().is_some_and(|c| roots.contains(c))
+                    || parents.contains(&r.id))
+            {
+                keep[i] = true;
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    rows.into_iter()
+        .zip(keep)
+        .filter_map(|(r, k)| k.then_some(r))
+        .collect()
+}
+
 /// [`plan`] with options. Decides from the index; reads the disk only for the two things in the module doc.
 ///
 /// # Errors
@@ -250,6 +324,7 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 .into_iter()
                 .map(|(o, r)| (o, PathBuf::from(r)))
                 .collect(),
+            only: opts.only.clone(),
         };
         &loaded
     } else {
@@ -273,6 +348,10 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         ));
         return Ok(plan);
     }
+    let rows = match &opts.only {
+        Some(folder) => related(rows, folder),
+        None => rows,
+    };
 
     let mut items = Vec::new();
     let mut eligible = Vec::new();
@@ -1425,6 +1504,7 @@ mod tests {
         let opts = PlanOptions {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: vec![("inovacc".to_owned(), PathBuf::from(r"B:\platform"))],
+            only: None,
         };
         let dest = Path::new(r"D:\repos");
         assert_eq!(opts.root_for(dest, "InovAcc"), Path::new(r"B:\platform"));

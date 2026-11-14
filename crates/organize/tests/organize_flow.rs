@@ -1909,6 +1909,12 @@ fn a_plan_scoped_to_a_folder_keeps_the_projects_with_a_copy_there_and_all_their_
         "{roots:?}"
     );
     assert_eq!(s.by_action.values().sum::<usize>(), 1);
+
+    // the plan of the folder alone, which reads only its projects, says the same as the full plan scoped to it
+    let u = organize::plan_under(&idx, &dest, &src).expect("plan under");
+    assert_eq!(format!("{:?}", u.items), format!("{:?}", s.items));
+    assert_eq!(u.by_action, s.by_action);
+    assert_eq!(u.by_class, s.by_class);
 }
 
 #[test]

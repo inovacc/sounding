@@ -991,10 +991,10 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Plan { dest, under, json } => {
-            let mut plan = organize::plan(&idx, &dest)?;
-            if let Some(folder) = &under {
-                plan = organize::scoped(&plan, folder);
-            }
+            let plan = match &under {
+                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
+                None => organize::plan(&idx, &dest)?,
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
@@ -1057,7 +1057,7 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Release { folder, dest, json } => {
-            let plan = organize::plan(&idx, &dest)?;
+            let plan = organize::plan_under(&idx, &dest, &folder)?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }
@@ -1100,7 +1100,7 @@ fn execute(cli: Cli) -> Result<()> {
                 }
                 return Ok(());
             };
-            let plan = organize::plan(&idx, &dest)?;
+            let plan = organize::plan_under(&idx, &dest, &folder)?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }
@@ -1122,10 +1122,10 @@ fn execute(cli: Cli) -> Result<()> {
             under,
             shard,
         } => {
-            let mut plan = organize::plan(&idx, &dest)?;
-            if let Some(folder) = &under {
-                plan = organize::scoped(&plan, folder);
-            }
+            let mut plan = match &under {
+                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
+                None => organize::plan(&idx, &dest)?,
+            };
             let (part, parts) = shard.unwrap_or((0, 1));
             if parts > 1 {
                 plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
