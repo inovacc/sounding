@@ -5,6 +5,10 @@
 //! A pair with one history (same root commit or same origin) is a copy of one project, which Organizar already brings
 //! together; a pair with two histories is two projects doing the same, which is what this report is for.
 //! Reads the index only.
+//!
+//! Both stages are estimates. The share is the fraction of 128 MinHash slots two fingerprints agree on (about ±0.04).
+//! Candidates come from 64 bands of 2 slots ([`BANDS`]): a pair at 0.4 is missed about once in 70 000, one at 0.3 about
+//! once in 400; below that the report does not promise to find it.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,10 +17,12 @@ use serde::Serialize;
 /// Slots of a fingerprint; the share two fingerprints agree on estimates the Jaccard share of their contents, to about
 /// ±0.04 at this size.
 const SLOTS: usize = 128;
-/// Bands of the hashing that finds candidates (`SLOTS / BANDS` slots each): with 4 slots per band, pairs from about a
-/// 0.4 share up are found.
-const BANDS: usize = 32;
-/// A bucket larger than this is many copies of one tree; its pairs are taken from its first members only.
+/// Bands of the hashing that finds candidates (`SLOTS / BANDS` slots each): with 2 slots per band a pair at share `s` is
+/// compared with probability `1 - (1 - s^2)^64`: 0.93 at 0.2, 0.998 at 0.3, 0.99999 at 0.4.
+const BANDS: usize = 64;
+/// A bucket larger than this is many copies of one tree: every pair is compared among its first members, and each later
+/// member is compared with all of those first ones, so it still joins its group (a pair of two later members is then
+/// found only through that group, not as a pair of its own).
 const BUCKET_CAP: usize = 64;
 
 /// The empty file: shared by everything, says nothing.
@@ -231,10 +237,15 @@ pub fn analyze(
             buckets.entry(key).or_default().push(i);
         }
         for members in buckets.values() {
-            let m = &members[..members.len().min(BUCKET_CAP)];
-            for (x, &a) in m.iter().enumerate() {
-                for &b in &m[x + 1..] {
+            let head = &members[..members.len().min(BUCKET_CAP)];
+            for (x, &a) in head.iter().enumerate() {
+                for &b in &head[x + 1..] {
                     candidates.insert((a.min(b), a.max(b)), ());
+                }
+            }
+            for &late in &members[head.len()..] {
+                for &a in head {
+                    candidates.insert((a.min(late), a.max(late)), ());
                 }
             }
         }
@@ -447,6 +458,33 @@ mod tests {
         assert!(g.pairs[0].share > 0.85, "{g:#?}");
         assert_eq!(g.histories, 2);
         assert!(g.advice.contains("casi el mismo código"), "{g:#?}");
+    }
+
+    #[test]
+    fn a_bucket_larger_than_the_cap_still_brings_every_member_into_its_group() {
+        let n = BUCKET_CAP + 6;
+        let repos: Vec<Repo> = (0..n)
+            .map(|i| {
+                let id = i64::try_from(i).unwrap_or(0);
+                Repo {
+                    id,
+                    root: format!("r{i:03}"),
+                    origin_key: None,
+                    root_commit: Some(format!("h{i}")),
+                }
+            })
+            .collect();
+        let files: Vec<(i64, String)> = repos
+            .iter()
+            .flat_map(|r| (0..30).map(move |b| (r.id, blob(b))))
+            .collect();
+        let r = run(&repos, &files, Options::default());
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(
+            r.groups[0].members.len(),
+            n,
+            "every member past the cap joins"
+        );
     }
 
     #[test]

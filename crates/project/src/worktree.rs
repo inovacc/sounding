@@ -138,6 +138,42 @@ fn dirty_files(dir: &Path) -> Option<usize> {
     Some(r.statuses(Some(&mut o)).ok()?.len())
 }
 
+/// Ignored folders a build or a package manager makes again: removing them loses nothing.
+const REGENERABLE: [&str; 9] = [
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".gradle",
+    ".next",
+    ".turbo",
+    ".pytest_cache",
+];
+
+/// The files and folders in `dir` that git ignores and no build makes again (a `.env`, local data): uncommitted work
+/// that the uncommitted count does not see. Ignored folders are listed whole, not walked.
+fn ignored_work(dir: &Path) -> Option<Vec<String>> {
+    let r = Repository::open(dir).ok()?;
+    let mut o = StatusOptions::new();
+    o.include_untracked(false)
+        .include_ignored(true)
+        .recurse_ignored_dirs(false)
+        .exclude_submodules(true);
+    let st = r.statuses(Some(&mut o)).ok()?;
+    Some(
+        st.iter()
+            .filter(|e| e.status().contains(git2::Status::IGNORED))
+            .filter_map(|e| e.path().map(str::to_owned))
+            .filter(|p| {
+                !p.trim_end_matches('/')
+                    .split('/')
+                    .any(|c| REGENERABLE.contains(&c))
+            })
+            .collect(),
+    )
+}
+
 /// How the branch `name` stands against `base`: whether the base holds its tip, and how many commits it has beyond.
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     let (Ok(b), Ok(t)) = (
@@ -239,6 +275,29 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         }
     }
     if !f.missing {
+        match ignored_work(&f.path) {
+            Some(v) if v.is_empty() => {}
+            Some(v) => {
+                out.kept.push(format!(
+                    "{} tiene archivos que git ignora y ningún build rehace ({}{}): el worktree se queda",
+                    f.path.display(),
+                    v.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                    if v.len() > 5 {
+                        format!(" y {} más", v.len() - 5)
+                    } else {
+                        String::new()
+                    }
+                ));
+                return Ok(out);
+            }
+            None => {
+                out.kept.push(format!(
+                    "no se pudo leer {}: el worktree se queda",
+                    f.path.display()
+                ));
+                return Ok(out);
+            }
+        }
         std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
             path: f.path.clone(),
             source,
@@ -345,6 +404,31 @@ mod tests {
             "an unmerged commit keeps the branch: {d:#?}"
         );
         assert!(repo.find_branch("feat/pay", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_ignored_work_and_removes_only_what_a_build_makes_again() {
+        let base = scratch("ignored");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", ".env\nlocal/\ntarget/\n");
+        let root = base.join("wts");
+        let f = start(&repo, "env", None, &root).expect("start");
+        fs::write(f.path.join(".env"), "SECRET_PLACEHOLDER=1\n").expect("write");
+        fs::create_dir_all(f.path.join("target").join("debug")).expect("mkdir");
+        fs::write(f.path.join("target").join("debug").join("x"), "x").expect("write");
+        let d = done(&repo, "env").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(d.kept[0].contains(".env"), "{d:#?}");
+        assert!(f.path.join(".env").exists());
+        fs::remove_file(f.path.join(".env")).expect("rm");
+        fs::create_dir_all(f.path.join("local")).expect("mkdir");
+        fs::write(f.path.join("local").join("data.db"), "d").expect("write");
+        let d = done(&repo, "env").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("local/"), "{d:#?}");
+        fs::remove_dir_all(f.path.join("local")).expect("rm");
+        let d = done(&repo, "env").expect("done");
+        assert!(d.removed_folder, "target/ alone is rebuilt: {d:#?}");
         let _ = fs::remove_dir_all(base);
     }
 

@@ -536,10 +536,12 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
             .map_or(String::new(), |e| format!("{e}."))
     ));
     fs::write(&tmp, bytes).map_err(io("escribiendo", &tmp))?;
-    if path.exists() {
-        fs::remove_file(path).map_err(io("reemplazando", path))?;
-    }
-    fs::rename(&tmp, path).map_err(io("renombrando a", path))
+    // std's rename replaces an existing file on Windows too (MoveFileExW with MOVEFILE_REPLACE_EXISTING), so the
+    // destination is never removed first: a failed rename leaves the previous file whole.
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        io("renombrando a", path)(e)
+    })
 }
 
 /// Reads a host-side JSON file as an object; missing or blank is an empty object; anything else stops (`07` R-7.4).
