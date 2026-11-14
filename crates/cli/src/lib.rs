@@ -246,6 +246,10 @@ enum Cmd {
         /// Delete the folders that go.
         #[arg(long)]
         delete: bool,
+        /// List only the repositories of this verdict (`se queda`, `espera`, `se va`, `borrado`); the counts by
+        /// reason and by folder are printed whole.
+        #[arg(long)]
+        fate: Option<String>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
@@ -1072,8 +1076,14 @@ fn execute(cli: Cli) -> Result<()> {
             folder,
             dest,
             delete,
+            fate,
             json,
         } => {
+            if let Some(f) = &fate
+                && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
+            {
+                anyhow::bail!("--fate no es un veredicto: {f} (se queda, espera, se va, borrado)");
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -1081,7 +1091,7 @@ fn execute(cli: Cli) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&k)?);
             } else {
-                print!("{}", render_keep(&k));
+                print!("{}", render_keep(&k, fate.as_deref()));
             }
         }
         Cmd::Map {
@@ -1428,7 +1438,7 @@ fn render_survey(s: &git::Survey) -> String {
     out
 }
 
-fn render_keep(k: &organize::Keep) -> String {
+fn render_keep(k: &organize::Keep, only: Option<&str>) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let total = k.repos.len().max(1);
@@ -1445,7 +1455,33 @@ fn render_keep(k: &organize::Keep) -> String {
         let pct = n as f64 * 100.0 / total as f64;
         let _ = writeln!(out, "  {:<10} {n:>6} {pct:>6.1}%", fate.as_str());
     }
+    let _ = writeln!(out, "Por motivo:");
     for fate in organize::Fate::ALL {
+        let Some(kinds) = k.by_reason.get(fate.as_str()) else {
+            continue;
+        };
+        let mut kinds: Vec<(&String, &usize)> = kinds.iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        for (kind, n) in kinds {
+            let _ = writeln!(out, "  {:<10} {n:>6}  {kind}", fate.as_str());
+        }
+    }
+    let _ = writeln!(out, "Por carpeta:");
+    for (dir, counts) in &k.by_folder {
+        let parts: Vec<String> = organize::Fate::ALL
+            .iter()
+            .filter_map(|f| {
+                counts
+                    .get(f.as_str())
+                    .map(|n| format!("{} {n}", f.as_str()))
+            })
+            .collect();
+        let _ = writeln!(out, "  {dir}: {}", parts.join(", "));
+    }
+    for fate in organize::Fate::ALL {
+        if only.is_some_and(|o| o != fate.as_str()) {
+            continue;
+        }
         for r in k.repos.iter().filter(|r| r.verdict == fate) {
             let _ = writeln!(out, "{} [{}] {}", r.root, fate.as_str(), r.why.join("; "));
         }

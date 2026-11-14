@@ -22,7 +22,7 @@ pub use apply::{
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
-pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep};
+pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep, reason_kind};
 pub use map::{Area, DriveMap, Place, Placed, map};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,

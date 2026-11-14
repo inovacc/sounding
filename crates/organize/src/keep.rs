@@ -11,7 +11,7 @@
 //! deleted. Without `delete` it only answers. With it, it removes the folders that go and their rows from the index;
 //! it never writes under the destination and never touches a repository that stays or waits.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -135,6 +135,10 @@ pub struct Keep {
     pub active_days: i64,
     /// Count per verdict word, every verdict present.
     pub by_verdict: BTreeMap<String, usize>,
+    /// Per verdict, how many repositories carry each kind of reason ([`reason_kind`]).
+    pub by_reason: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Per folder directly under `folder`, the count per verdict.
+    pub by_folder: BTreeMap<String, BTreeMap<String, usize>>,
     pub repos: Vec<Judged>,
 }
 
@@ -254,16 +258,81 @@ pub fn keep(
         .into_iter()
         .map(|v| (v.as_str().to_owned(), 0))
         .collect();
+    let mut by_reason: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    let mut by_folder: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for r in &repos {
         *by_verdict.entry(r.verdict.as_str().to_owned()).or_default() += 1;
+        let kinds: BTreeSet<&str> = r.why.iter().map(|w| reason_kind(w)).collect();
+        for kind in kinds {
+            *by_reason
+                .entry(r.verdict.as_str().to_owned())
+                .or_default()
+                .entry(kind.to_owned())
+                .or_default() += 1;
+        }
+        *by_folder
+            .entry(first_folder(&r.root, &folder_s))
+            .or_default()
+            .entry(r.verdict.as_str().to_owned())
+            .or_default() += 1;
     }
     Ok(Keep {
         folder: folder_s,
         dest: dest_s,
         active_days: ACTIVE_DAYS,
         by_verdict,
+        by_reason,
+        by_folder,
         repos,
     })
+}
+
+/// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
+/// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
+pub fn reason_kind(why: &str) -> &'static str {
+    const KINDS: [(&str, &str); 17] = [
+        ("sin cambios, sin stashes", "nada que no esté en el destino"),
+        ("archivos sin commit", "archivos sin commit"),
+        (" stashes", "stashes"),
+        ("commit propio hace", "commit propio reciente"),
+        ("en su casa:", "en su casa"),
+        ("dentro de ", "dentro de otro repositorio"),
+        (
+            "contiene repositorios sin indexar",
+            "contiene repositorios sin indexar",
+        ),
+        ("contiene ", "contiene un repositorio que no se va"),
+        (
+            "archivos que git ignora",
+            "archivos ignorados que nadie guarda",
+        ),
+        ("tiene worktrees fuera", "worktrees fuera de su carpeta"),
+        ("no se pudieron leer sus refs", "refs ilegibles"),
+        ("tiene su historia", "su historia no está en el destino"),
+        ("no tiene historia ni archivos", "vacío"),
+        (" no tiene: ", "al destino le faltan refs"),
+        ("no se pudo borrar", "no se pudo borrar"),
+        ("cambió al volver a mirarlo", "cambió al volver a mirarlo"),
+        ("no se pudo", "ilegible"),
+    ];
+    KINDS
+        .iter()
+        .find(|(needle, _)| why.contains(needle))
+        .map_or("otro", |(_, kind)| kind)
+}
+
+/// The first folder of `root` below `folder` (`root` itself when it is `folder`).
+fn first_folder(root: &str, folder: &str) -> String {
+    let rest = root
+        .get(folder.len()..)
+        .unwrap_or_default()
+        .trim_start_matches(['\\', '/']);
+    let first = rest.split(['\\', '/']).next().unwrap_or_default();
+    if first.is_empty() {
+        root.to_owned()
+    } else {
+        Path::new(folder).join(first).to_string_lossy().into_owned()
+    }
 }
 
 /// Whether `inner` lies strictly under `outer`.

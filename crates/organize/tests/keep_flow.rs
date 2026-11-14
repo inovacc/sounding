@@ -252,3 +252,34 @@ fn a_repository_in_its_organizations_home_stays_there() {
     assert_eq!(fate_of(&k, &loose), Fate::Deleted, "{:?}", k.repos);
     assert!(home.exists(), "a repository in its home is never deleted");
 }
+
+#[test]
+fn every_reason_keep_writes_has_a_kind() {
+    for why in [
+        "3 archivos sin commit (a, b)",
+        "2 stashes",
+        "commit propio hace 4 días",
+        r"en su casa: b:\platform\me",
+        r"dentro de B:\x, que se queda",
+        r"contiene repositorios sin indexar: B:\x\y",
+        r"contiene B:\x\y, que espera",
+        "archivos que git ignora y ningún repositorio guarda: .env",
+        r"tiene worktrees fuera de su carpeta: C:\w",
+        "no se pudieron leer sus refs: x",
+        r"ningún repositorio de D:\repos tiene su historia",
+        "no tiene historia ni archivos",
+        r"D:\repos no tiene: main",
+        "sin cambios, sin stashes y sin commit propio en 90 días; 3 refs en el destino",
+        "no se pudo borrar: acceso denegado",
+        "cambió al volver a mirarlo",
+        "no se pudo abrir: x",
+    ] {
+        assert_ne!(organize::reason_kind(why), "otro", "{why}");
+    }
+    assert_eq!(
+        organize::reason_kind(
+            "sin cambios, sin stashes y sin commit propio en 90 días; 1 refs en el destino"
+        ),
+        "nada que no esté en el destino"
+    );
+}
