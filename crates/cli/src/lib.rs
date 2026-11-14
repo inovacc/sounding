@@ -663,10 +663,16 @@ fn scan_from_almanac(
         ..ScanOutcome::default()
     };
     let mut skipped = 0usize;
+    let mut gone: Vec<PathBuf> = Vec::new();
     let total = roots.len();
     for (n, root) in roots.iter().enumerate() {
         if almanac::is_known(&known, root) {
             skipped += 1;
+            continue;
+        }
+        // Almanac's index is as old as its last scan: a folder moved or removed since then is not a failure here
+        if !root.exists() {
+            gone.push(root.clone());
             continue;
         }
         print!("[{}/{total}] ", n + 1);
@@ -685,13 +691,17 @@ fn scan_from_almanac(
             Read::Failed(e) => println!("fail  {}  {e}", root.display()),
         }
     }
+    for g in gone.iter().take(10) {
+        println!("gone  {}", g.display());
+    }
     println!(
-        "{} repositories found by almanac on {drive}, {} indexed, {} unreadable (recorded), {} failed, {} already in the index, index {}",
+        "{} repositories found by almanac on {drive}, {} indexed, {} unreadable (recorded), {} failed, {} already in the index, {} no longer on disk (almanac's index predates their move: `almanac scan {drive}` refreshes it), index {}",
         out.found,
         out.indexed,
         out.unreadable,
         out.failed.len(),
         skipped,
+        gone.len(),
         db.display()
     );
     if out.found == 0 {

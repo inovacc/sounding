@@ -1,6 +1,9 @@
-//! Almanac as a source of repositories: `almanac search HEAD --drive <D> --exact --literal --format json` lists every
-//! file named `HEAD` of a drive, and the ones whose folder is `.git` (or a bare `X.git` holding `objects`) name a
-//! repository root. Only the index of Almanac is read; nothing here writes anywhere.
+//! Almanac as a source of repositories, marked the way Almanac marks them (operator, 2026-11-14: *"verifica cómo se
+//! hace para marcar repositorios. Cópialo"*): `almanac index repos --drive <D> --format json` lists every folder its
+//! scan found holding a `.git` entry, a directory or a `.git` FILE (linked worktrees, submodules), which Almanac reads
+//! with gix (`crates/almanac/src/git/mod.rs`, BL-74). Almanac leaves bare repositories out, so they still come from
+//! `almanac search HEAD --drive <D> --exact --literal --format json`: a `HEAD` file in a bare `X.git` holding
+//! `objects`. Only the index of Almanac is read; nothing here writes anywhere.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -67,7 +70,8 @@ fn run_almanac(args: &[String]) -> Result<String> {
     })?;
     if !out.status.success() {
         bail!(
-            "almanac search failed ({}): {}",
+            "almanac {} failed ({}): {}",
+            args.first().map_or("", String::as_str),
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         );
@@ -75,12 +79,62 @@ fn run_almanac(args: &[String]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Every repository root Almanac's index holds on `drive` (a letter, mount, id or `label:foo`), found by paging
-/// through `almanac search HEAD --drive <drive> --exact --literal --limit 1000 --offset N --format json`.
+/// The repository roots in `almanac index repos --format json` output, each `path` (relative to the drive, with `/`)
+/// joined to `mount` (`F:\`).
+///
+/// # Errors
+/// Fails when `json` is not the object `almanac index repos` prints.
+pub fn roots_from_index_repos(json: &str, mount: &Path) -> Result<Vec<PathBuf>> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).context("almanac index repos did not print JSON")?;
+    let repos = value
+        .get("repos")
+        .and_then(serde_json::Value::as_array)
+        .context("almanac's JSON has no `repos`")?;
+    let set: BTreeSet<PathBuf> = repos
+        .iter()
+        .filter_map(|r| r.get("path").and_then(serde_json::Value::as_str))
+        .map(|p| {
+            p.split('/')
+                .filter(|c| !c.is_empty())
+                .fold(mount.to_path_buf(), |acc, c| acc.join(c))
+        })
+        .filter(|p| p != mount)
+        .collect();
+    Ok(set.into_iter().collect())
+}
+
+/// Every repository root Almanac's index holds on `drive`: what `almanac index repos` marks (a `.git` folder or
+/// file), and the bare repositories [`head_search_repos`] finds. `index repos` names paths relative to the drive, so
+/// it is asked only when `drive` is a letter; for an id or a label only the `HEAD` search runs.
 ///
 /// # Errors
 /// Fails when `almanac` is not on the PATH, fails, or prints something other than JSON.
 pub fn almanac_repos(drive: &str) -> Result<Vec<PathBuf>> {
+    let letter = drive.trim().trim_end_matches([':', '\\', '/']);
+    let mut set: BTreeSet<PathBuf> = head_search_repos(drive)?.into_iter().collect();
+    if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()) {
+        let mount = PathBuf::from(format!("{}:\\", letter.to_ascii_uppercase()));
+        let args: Vec<String> = ["index", "repos", "--drive", letter, "--format", "json"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        set.extend(roots_from_index_repos(&run_almanac(&args)?, &mount)?);
+    }
+    // the HEAD search names roots with the drive's casing; keep one per path regardless of case
+    let mut seen = HashSet::new();
+    Ok(set
+        .into_iter()
+        .filter(|p| seen.insert(key(&p.to_string_lossy())))
+        .collect())
+}
+
+/// Every repository root found by paging through
+/// `almanac search HEAD --drive <drive> --exact --literal --limit 1000 --offset N --format json`.
+///
+/// # Errors
+/// Fails when `almanac` is not on the PATH, fails, or prints something other than JSON.
+pub fn head_search_repos(drive: &str) -> Result<Vec<PathBuf>> {
     let drive = drive.trim().trim_end_matches([':', '\\', '/']);
     if drive.is_empty() {
         bail!("indica la unidad, por ejemplo F");
@@ -181,6 +235,26 @@ mod tests {
         assert_eq!(root_of_head(&bare.join("HEAD")), Some(bare));
         assert_eq!(root_of_head(&empty.join("HEAD")), None);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn index_repos_names_worktrees_and_submodules_the_head_search_misses() {
+        let json = r#"{"repos":[
+          {"path":"03_Development/app","read_error":null},
+          {"path":"03_Development/app/.worktrees/feat","read_error":null},
+          {"path":"03_Development/agent-a0c4ce76","read_error":"gitdir gone"},
+          {"path":"03_Development/app","read_error":null}
+        ]}"#;
+        let roots = roots_from_index_repos(json, Path::new(r"F:\")).expect("json");
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from(r"F:\03_Development\agent-a0c4ce76"),
+                PathBuf::from(r"F:\03_Development\app"),
+                PathBuf::from(r"F:\03_Development\app\.worktrees\feat"),
+            ]
+        );
+        assert!(roots_from_index_repos("{}", Path::new(r"F:\")).is_err());
     }
 
     #[test]
