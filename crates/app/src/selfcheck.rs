@@ -163,6 +163,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("lumi:duplicates_report", "Lumi: herramienta propia"),
     ("lumi:repository_states", "Lumi: herramienta propia"),
     ("lumi:organize_plan", "Lumi: herramienta propia"),
+    ("lumi:organize_release", "Lumi: herramienta propia"),
     ("lumi:organize_apply", "Lumi: herramienta propia"),
     ("lumi:organize_progress", "Lumi: herramienta propia"),
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
@@ -178,6 +179,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:duplicates", "Línea de órdenes"),
     ("cli:states", "Línea de órdenes"),
     ("cli:plan", "Línea de órdenes"),
+    ("cli:release", "Línea de órdenes"),
     ("cli:apply", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
@@ -196,8 +198,12 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "lumi:add_folder"
         | "lumi:add_from_almanac"
         | "ventana:almanac_add" => "escribe en el índice",
-        "ventana:organize_plan" => "calcula el plan contra un destino elegido por la persona; lo ejercita lumi:organize_plan",
-        "ventana:organize_progress" => "lee las mismas filas que lumi:organize_progress, que lo ejercita",
+        "ventana:organize_plan" => {
+            "calcula el plan contra un destino elegido por la persona; lo ejercita lumi:organize_plan"
+        }
+        "ventana:organize_progress" => {
+            "lee las mismas filas que lumi:organize_progress, que lo ejercita"
+        }
         "cli:apply" | "lumi:organize_apply" | "ventana:organize_apply" => {
             "crea repositorios bajo el destino, fuera del índice: solo con el permiso de la persona"
         }
@@ -1252,6 +1258,20 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
+                "cli:release" => {
+                    let dest = std::env::temp_dir().join("sounding-selfcheck-plan").to_string_lossy().into_owned();
+                    let folder = std::env::temp_dir().join("sounding-selfcheck-release");
+                    let _ = std::fs::create_dir_all(&folder);
+                    let folder = folder.to_string_lossy().into_owned();
+                    match blocking(move || own(&["release", &folder, "--dest", &dest, "--json"], None)).await {
+                        Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
+                            Ok(j) if j["releasable"].is_boolean() => pass(format!("{} repositorios en la carpeta", j["repos"].as_array().map_or(0, Vec::len))),
+                            Ok(j) => fail(format!("respuesta inesperada: {j}")),
+                            Err(_) => fail("la salida no es JSON".to_owned()),
+                        },
+                        Ok(Err(e)) | Err(e) => fail(e),
+                    }
+                }
                 "cli:plan" => {
                     let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
                     let dest = dest.to_string_lossy().into_owned();
@@ -1268,6 +1288,16 @@ pub(crate) async fn run(
                     let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
                     match lumi_tool(app, &rows, r.id, "organize_plan", json!({ "dest": dest.to_string_lossy() })).await {
                         Ok((v, ..)) if v["by_action"].is_object() => pass(format!("{} proyectos en el plan", v["items_total"])),
+                        Ok((v, ..)) => fail(format!("respuesta inesperada: {v}")),
+                        Err(e) => fail(e),
+                    }
+                }
+                "lumi:organize_release" => {
+                    let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
+                    let folder = std::env::temp_dir().join("sounding-selfcheck-release");
+                    let _ = std::fs::create_dir_all(&folder);
+                    match lumi_tool(app, &rows, r.id, "organize_release", json!({ "folder": folder.to_string_lossy(), "dest": dest.to_string_lossy() })).await {
+                        Ok((v, ..)) if v["releasable"].is_boolean() => pass(format!("{} repositorios en la carpeta", v["repositories"])),
                         Ok((v, ..)) => fail(format!("respuesta inesperada: {v}")),
                         Err(e) => fail(e),
                     }

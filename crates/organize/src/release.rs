@@ -1,0 +1,345 @@
+//! Whether a source folder can be let go (`liberar`, phase 9 of the consolidation, operator 2026-11-14: "eso tiene que
+//! ser una lógica del propio Sounding"): every repository under it is held by the destination, as the plan says, and
+//! nothing else under it would be lost. Read-only: it reads the plan, the index, the folder and the repositories'
+//! status; it never deletes. The person decides; this only says what deleting the folder would lose.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::StatusOptions;
+use index::Index;
+use serde::Serialize;
+
+use crate::OrganizeError;
+use crate::plan::{Action, Class, Item, Plan};
+
+/// Paths of files outside every repository, and ignored entries per repository, listed before the answer says it
+/// was cut.
+const SAMPLE: usize = 20;
+
+/// What the destination holds of one repository under the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum RepoState {
+    /// Every branch, tag, stash and uncommitted change of it is in the destination.
+    #[serde(rename = "en el destino")]
+    Kept,
+    /// The destination lacks something of it: the plan still has to write it.
+    #[serde(rename = "falta")]
+    Missing,
+    /// It holds nothing to keep: no history and no files.
+    #[serde(rename = "nada que guardar")]
+    NothingToKeep,
+    /// It could not be compared (unreadable, left out of the plan): deleting it may lose something.
+    #[serde(rename = "desconocido")]
+    Unknown,
+}
+
+impl RepoState {
+    /// The word the answer prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RepoState::Kept => "en el destino",
+            RepoState::Missing => "falta",
+            RepoState::NothingToKeep => "nada que guardar",
+            RepoState::Unknown => "desconocido",
+        }
+    }
+}
+
+/// One repository under the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepoRelease {
+    pub root: String,
+    /// The plan's project key; `None` when no plan item names this repository.
+    pub project: Option<String>,
+    pub target: Option<String>,
+    pub state: RepoState,
+    /// What the destination lacks of it, or why it is unknown; one phrase each.
+    pub missing: Vec<String>,
+    /// Entries git ignores (build output, `.env`): no repository keeps them, so deleting the folder loses them. They do
+    /// not block the verdict; they are named so the person sees them. Cut at [`SAMPLE`].
+    pub ignored: Vec<String>,
+    pub ignored_total: usize,
+}
+
+/// The answer for one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Release {
+    pub folder: String,
+    pub dest: String,
+    /// True when deleting the folder loses nothing but the ignored entries: every repository is `en el destino` or
+    /// `nada que guardar`, every repository on disk is indexed, and no file lies outside a repository.
+    pub releasable: bool,
+    pub repos: Vec<RepoRelease>,
+    pub by_state: BTreeMap<String, usize>,
+    /// Folders with a `.git` under the folder that the index does not hold: nothing is known of them.
+    pub not_indexed: Vec<String>,
+    /// Files outside every repository: no repository keeps them.
+    pub outside_files: u64,
+    pub outside_bytes: u64,
+    pub outside_sample: Vec<String>,
+    /// Folders the walk could not read.
+    pub unreadable: Vec<String>,
+}
+
+/// Whether `folder` can be let go against `plan` (made for the destination with the same index).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn release(index: &Index, plan: &Plan, folder: &Path) -> Result<Release, OrganizeError> {
+    let folder_s = folder.to_string_lossy().into_owned();
+    let mut repos: BTreeMap<String, RepoRelease> = BTreeMap::new();
+    for item in &plan.items {
+        for root in roots_of(item) {
+            if under(&root, &folder_s) {
+                let r = judge(index, item, &root)?;
+                repos.entry(norm(&root)).or_insert(r);
+            }
+        }
+    }
+    let rows = index.repositories()?;
+    for row in rows.iter().filter(|r| under(&r.root, &folder_s)) {
+        repos.entry(norm(&row.root)).or_insert_with(|| RepoRelease {
+            root: row.root.clone(),
+            project: None,
+            target: None,
+            state: RepoState::Unknown,
+            missing: vec!["está en el índice pero el plan no lo nombra".to_owned()],
+            ignored: Vec::new(),
+            ignored_total: 0,
+        });
+    }
+    for u in index.unreadable()? {
+        if under(&u.root, &folder_s) && !repos.contains_key(&norm(&u.root)) {
+            repos.insert(
+                norm(&u.root),
+                RepoRelease {
+                    root: u.root.clone(),
+                    project: None,
+                    target: None,
+                    state: RepoState::Unknown,
+                    missing: vec![format!("no se pudo leer: {}", u.detail)],
+                    ignored: Vec::new(),
+                    ignored_total: 0,
+                },
+            );
+        }
+    }
+
+    let known: HashSet<String> = repos.keys().cloned().collect();
+    let mut walk = Walk::default();
+    walk.visit(folder, &known);
+
+    for r in repos.values_mut() {
+        if matches!(r.state, RepoState::Kept | RepoState::Missing) {
+            (r.ignored, r.ignored_total) = ignored(Path::new(&r.root));
+        }
+    }
+    let repos: Vec<RepoRelease> = repos.into_values().collect();
+    let mut by_state = BTreeMap::new();
+    for r in &repos {
+        let word = r.state.as_str().to_owned();
+        *by_state.entry(word).or_insert(0) += 1;
+    }
+    let releasable = repos
+        .iter()
+        .all(|r| matches!(r.state, RepoState::Kept | RepoState::NothingToKeep))
+        && walk.not_indexed.is_empty()
+        && walk.outside_files == 0
+        && walk.unreadable.is_empty();
+    Ok(Release {
+        folder: folder_s,
+        dest: plan.dest.clone(),
+        releasable,
+        repos,
+        by_state,
+        not_indexed: walk.not_indexed,
+        outside_files: walk.outside_files,
+        outside_bytes: walk.outside_bytes,
+        outside_sample: walk.outside_sample,
+        unreadable: walk.unreadable,
+    })
+}
+
+/// Every repository a plan item stands for: its source and its other copies.
+fn roots_of(item: &Item) -> Vec<String> {
+    let mut out = vec![item.source.clone()];
+    out.extend(item.copies.iter().map(|c| c.root.clone()));
+    out
+}
+
+/// What the destination holds of `root`, one repository of `item`.
+fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, OrganizeError> {
+    let mut r = RepoRelease {
+        root: root.to_owned(),
+        project: Some(item.key.clone()),
+        target: item.target.clone(),
+        state: RepoState::Kept,
+        missing: Vec::new(),
+        ignored: Vec::new(),
+        ignored_total: 0,
+    };
+    match item.action {
+        Action::Present => {}
+        Action::AddBranches => {
+            let own: Vec<String> = item
+                .branches
+                .iter()
+                .filter(|b| same(&b.source, root))
+                .map(|b| format!("{} ({})", b.name, add_word(b)))
+                .collect();
+            if !own.is_empty() {
+                r.state = RepoState::Missing;
+                r.missing = own;
+            }
+        }
+        Action::Create => {
+            r.state = RepoState::Missing;
+            r.missing.push(format!(
+                "el destino {} no existe todavía",
+                item.target.as_deref().unwrap_or("?")
+            ));
+        }
+        Action::Recoverable => {
+            r.state = if item.target.is_some() {
+                RepoState::Missing
+            } else {
+                RepoState::Unknown
+            };
+            r.missing.push(item.reason.clone());
+        }
+        Action::Conflict => {
+            r.state = RepoState::Missing;
+            r.missing.push(item.reason.clone());
+        }
+        Action::Skip => match item.class {
+            Class::Nothing => r.state = RepoState::NothingToKeep,
+            Class::LinkedWorktree => {
+                // Its branches live in the main repository, which the plan brings; its uncommitted work and
+                // stashes do not travel with it.
+                let row = index
+                    .repositories()?
+                    .into_iter()
+                    .find(|row| same(&row.root, root));
+                match row.and_then(|row| row.dirty_count) {
+                    Some(0) => {}
+                    Some(n) => {
+                        r.state = RepoState::Missing;
+                        r.missing.push(format!(
+                            "worktree enlazado con {n} archivos sin commit que Organizar no trae"
+                        ));
+                    }
+                    None => {
+                        r.state = RepoState::Unknown;
+                        r.missing
+                            .push("worktree enlazado cuyo estado no se leyó".to_owned());
+                    }
+                }
+            }
+            _ => {
+                r.state = RepoState::Unknown;
+                r.missing.push(item.reason.clone());
+            }
+        },
+    }
+    Ok(r)
+}
+
+fn add_word(b: &crate::plan::BranchAdd) -> &'static str {
+    match b.kind {
+        crate::plan::AddKind::Branch => "rama",
+        crate::plan::AddKind::Stash => "stash",
+        crate::plan::AddKind::Wip => "cambios sin commit",
+        crate::plan::AddKind::Recovered => "historia recuperada",
+        crate::plan::AddKind::Advance => "avance de rama",
+    }
+}
+
+/// Entries git ignores in the repository at `root`, without descending into an ignored folder.
+fn ignored(root: &Path) -> (Vec<String>, usize) {
+    let Ok(repo) = git::open_repository(root) else {
+        return (Vec::new(), 0);
+    };
+    let mut opts = StatusOptions::new();
+    opts.include_ignored(true)
+        .include_untracked(false)
+        .recurse_ignored_dirs(false)
+        .exclude_submodules(true);
+    let Ok(st) = repo.statuses(Some(&mut opts)) else {
+        return (Vec::new(), 0);
+    };
+    let all: Vec<String> = st
+        .iter()
+        .filter(|e| e.status().is_ignored())
+        .filter_map(|e| e.path().map(str::to_owned))
+        .collect();
+    let total = all.len();
+    (all.into_iter().take(SAMPLE).collect(), total)
+}
+
+/// The walk of the folder: repositories on disk the index lacks, and files outside every repository.
+#[derive(Default)]
+struct Walk {
+    not_indexed: Vec<String>,
+    outside_files: u64,
+    outside_bytes: u64,
+    outside_sample: Vec<String>,
+    unreadable: Vec<String>,
+}
+
+impl Walk {
+    fn visit(&mut self, start: &Path, known: &HashSet<String>) {
+        // (folder, inside a repository)
+        let mut stack: Vec<(PathBuf, bool)> = vec![(start.to_path_buf(), false)];
+        while let Some((dir, inside)) = stack.pop() {
+            let key = norm(&dir.to_string_lossy());
+            let is_repo = dir.join(".git").exists();
+            if is_repo && !known.contains(&key) {
+                self.not_indexed.push(dir.to_string_lossy().into_owned());
+            }
+            let inside = inside || is_repo || known.contains(&key);
+            let entries = match fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(_) => {
+                    self.unreadable.push(dir.to_string_lossy().into_owned());
+                    continue;
+                }
+            };
+            for e in entries.flatten() {
+                let Ok(ft) = e.file_type() else { continue };
+                let path = e.path();
+                if ft.is_dir() {
+                    if e.file_name() != ".git" {
+                        stack.push((path, inside));
+                    }
+                } else if !inside {
+                    self.outside_files += 1;
+                    self.outside_bytes += e.metadata().map(|m| m.len()).unwrap_or(0);
+                    if self.outside_sample.len() < SAMPLE {
+                        self.outside_sample
+                            .push(path.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        self.not_indexed.sort();
+        self.outside_sample.sort();
+    }
+}
+
+/// A path compared the way Windows does: one separator, no trailing one, without regard to case.
+fn norm(p: &str) -> String {
+    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+fn same(a: &str, b: &str) -> bool {
+    norm(a) == norm(b)
+}
+
+/// Whether `root` is `folder` or lies under it.
+fn under(root: &str, folder: &str) -> bool {
+    let (r, f) = (norm(root), norm(folder));
+    r == f || r.starts_with(&format!("{f}\\"))
+}

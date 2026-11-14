@@ -54,6 +54,8 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("repository_states", Effect::ReadOnly),
     // Organizar slice 2: the plan reads the index and the destination and writes nothing.
     ("organize_plan", Effect::ReadOnly),
+    // Phase 9: whether a source folder can be let go; computes the plan and reads the folder, deletes nothing.
+    ("organize_release", Effect::ReadOnly),
     // Organizar slice 3: creates repositories and refs under the destination; it never overwrites an existing target
     // and never writes a source. Operator, 2026-11-12: "remapear una organización con repositorios no es una tarea
     // destructiva… el PIN no era necesario", so it runs like the read-only tools: no PIN, no grant.
@@ -268,6 +270,7 @@ mod tests {
             "duplicates_report",
             "repository_states",
             "organize_plan",
+            "organize_release",
         ] {
             assert_eq!(effect_of(tool), Effect::ReadOnly, "{tool}");
             assert_eq!(

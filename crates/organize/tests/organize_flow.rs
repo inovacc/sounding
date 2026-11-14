@@ -1363,3 +1363,81 @@ fn walk_dirs(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn a_folder_is_releasable_only_when_the_destination_holds_all_of_it_and_nothing_lies_outside_a_repository()
+ {
+    let src = scratch("release-src");
+    let dest = scratch("release-dest");
+    let dir = src.join("proj");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    commit(&r, &dir, "a.txt", "1\n", 1_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    // before apply: the destination does not hold it
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+
+    // after apply: everything is held
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Kept);
+
+    // a file outside every repository blocks it and is named
+    fs::write(src.join("notes.txt"), "x").expect("write");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable);
+    assert_eq!(rel.outside_files, 1);
+    assert!(rel.outside_sample[0].ends_with("notes.txt"), "{rel:#?}");
+    fs::remove_file(src.join("notes.txt")).expect("rm");
+
+    // a repository on disk the index does not hold blocks it and is named
+    let other = src.join("other");
+    fs::create_dir_all(&other).expect("mkdir");
+    let o = Repository::init(&other).expect("init");
+    commit(&o, &other, "b.txt", "2\n", 2_000);
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable);
+    assert_eq!(rel.not_indexed.len(), 1, "{rel:#?}");
+    assert!(rel.not_indexed[0].ends_with("other"));
+}
+
+#[test]
+fn a_copy_with_a_commit_the_destination_lacks_is_missing_and_names_the_branch() {
+    let src = scratch("release-copy-src");
+    let dest = scratch("release-copy-dest");
+    let (a, b) = two_copies(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    // the second copy moves on after the apply
+    let rb = Repository::open(&b).expect("open");
+    commit(&rb, &b, "late.txt", "late\n", 9_000);
+    drop(rb);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    let missing: Vec<_> = rel
+        .repos
+        .iter()
+        .filter(|r| r.state == organize::RepoState::Missing)
+        .collect();
+    assert_eq!(missing.len(), 1, "{rel:#?}");
+    // the copy that moved on is the one named, with the branch it still has to bring
+    let late = b.to_string_lossy().to_lowercase();
+    let named = missing[0].root.to_lowercase();
+    assert!(
+        named == late || named == a.to_string_lossy().to_lowercase(),
+        "{rel:#?}"
+    );
+    assert!(!missing[0].missing.is_empty());
+}

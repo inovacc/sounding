@@ -40,7 +40,9 @@ pub fn root_of_head(head: &Path) -> Option<PathBuf> {
     if name.eq_ignore_ascii_case(".git") {
         return folder.parent().map(Path::to_path_buf);
     }
-    if name.len() > 4 && name.to_ascii_lowercase().ends_with(".git") && folder.join("objects").is_dir()
+    if name.len() > 4
+        && name.to_ascii_lowercase().ends_with(".git")
+        && folder.join("objects").is_dir()
     {
         return Some(folder.to_path_buf());
     }
@@ -87,8 +89,18 @@ pub fn almanac_repos(drive: &str) -> Result<Vec<PathBuf>> {
     let mut offset = 0usize;
     loop {
         let args: Vec<String> = [
-            "search", "HEAD", "--drive", drive, "--exact", "--literal", "--limit",
-            &PAGE.to_string(), "--offset", &offset.to_string(), "--format", "json",
+            "search",
+            "HEAD",
+            "--drive",
+            drive,
+            "--exact",
+            "--literal",
+            "--limit",
+            &PAGE.to_string(),
+            "--offset",
+            &offset.to_string(),
+            "--format",
+            "json",
         ]
         .iter()
         .map(|s| (*s).to_owned())

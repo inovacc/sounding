@@ -544,10 +544,13 @@ pub(crate) fn ask(
                 "github_pull_requests" => Some("Lumi consultó pull requests"),
                 "github_issues" => Some("Lumi consultó issues"),
                 "add_folder" => Some("Lumi añadió una carpeta al índice local"),
-                "add_from_almanac" => Some("Lumi añadió al índice local los repositorios que Almanac conoce"),
+                "add_from_almanac" => {
+                    Some("Lumi añadió al índice local los repositorios que Almanac conoce")
+                }
                 "duplicates_report" => Some("Lumi calculó las copias repetidas del índice"),
                 "repository_states" => Some("Lumi clasificó el estado de los repositorios"),
                 "organize_plan" => Some("Lumi calculó el plan de destino de Organizar"),
+                "organize_release" => Some("Lumi revisó si una carpeta de origen se puede liberar"),
                 "organize_apply" => Some("Lumi arrancó el apply de Organizar bajo el destino"),
                 "organize_progress" => Some("Lumi consultó el avance de Organizar"),
                 "organize_set_home" => Some("Lumi fijó la carpeta propia de unas organizaciones"),
@@ -699,6 +702,14 @@ pub(crate) fn function_declarations() -> serde_json::Value {
             }, "required": ["dest"] }
         },
         {
+            "name": "organize_release",
+            "description": "Dice si una carpeta de origen se puede liberar: cada repositorio bajo ella está entero en el destino según el plan de Organizar (en el destino, falta con qué falta, nada que guardar, desconocido), qué carpetas con .git no están en el índice, qué archivos quedan fuera de todo repositorio y qué entradas ignora git en cada repositorio. Solo lectura: calcula el plan y lee la carpeta; nunca borra. Borrar es decisión de la persona.",
+            "parameters": { "type": "OBJECT", "properties": {
+                "folder": { "type": "STRING", "description": "Carpeta a liberar, por ejemplo B:\\rust." },
+                "dest": { "type": "STRING", "description": "Carpeta destino, por ejemplo D:\\repos." }
+            }, "required": ["folder", "dest"] }
+        },
+        {
             "name": "organize_apply",
             "description": "Aplica el plan de Organizar: crea bajo el destino un repositorio por proyecto desde la copia canónica, trae las demás copias como ramas copia/<carpeta>/<rama> (con sus stashes y cambios sin confirmar como commits) y, si el destino ya existe, solo añade las refs que faltan sin sobrescribir. Escribe fuera del índice, solo bajo el destino; nunca escribe, borra ni hace push en las copias de origen. Reanudable. No es destructivo: corre sin PIN ni permiso. Arranca en segundo plano, en varias partes a la vez (repartidas por destino, ninguna escribe el destino de otra), y responde enseguida; sigue el avance con organize_progress. Se niega si ya hay un apply corriendo en ese destino.",
             "parameters": { "type": "OBJECT", "properties": {
@@ -836,6 +847,15 @@ pub(crate) fn run_tool(
                 args["dest"].as_str().unwrap_or_default(),
             )
         }
+        "organize_release" => {
+            let state = app.state::<crate::AppState>();
+            crate::organize_tools::organize_release(
+                &state.index,
+                Some(&state.index_path),
+                args["folder"].as_str().unwrap_or_default(),
+                args["dest"].as_str().unwrap_or_default(),
+            )
+        }
         "organize_apply" => {
             let state = app.state::<crate::AppState>();
             crate::organize_tools::organize_apply(
@@ -850,7 +870,11 @@ pub(crate) fn run_tool(
             let state = app.state::<crate::AppState>();
             let orgs: Vec<String> = args["orgs"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
                 .unwrap_or_default();
             crate::organize_tools::organize_set_home(
                 &state.index,

@@ -9,10 +9,10 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+pub use almanac::almanac_repos;
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use index::Index;
-pub use almanac::almanac_repos;
 use organize::{Project, Report, Verdict};
 
 #[derive(Parser)]
@@ -33,7 +33,10 @@ enum Cmd {
     /// Scan one repository, or every repository found under a folder.
     Scan {
         /// The folder to search; not used with `--from-almanac`.
-        #[arg(required_unless_present = "from_almanac", conflicts_with = "from_almanac")]
+        #[arg(
+            required_unless_present = "from_almanac",
+            conflicts_with = "from_almanac"
+        )]
         path: Option<PathBuf>,
         /// Take the repositories from Almanac's index of this drive (`F`, `label:foo`): each one is scanned into the
         /// index, one already in the index is skipped, so a stopped run resumes. Needs `almanac` on the PATH.
@@ -61,6 +64,17 @@ enum Cmd {
         #[arg(long)]
         dest: PathBuf,
         /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Whether `folder` can be let go: every repository under it held by `--dest` (as the plan says), every
+    /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
+    /// the index, the destination and the folder; deletes nothing.
+    Release {
+        folder: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -492,7 +506,12 @@ where
 
 /// `sounding scan --from-almanac <drive>`: scans each repository root Almanac lists into the index, skipping those the
 /// index already holds (a run that stopped resumes where it was).
-fn scan_from_almanac(idx: &mut Index, drive: &str, limits: git::ScanLimits, db: &Path) -> Result<()> {
+fn scan_from_almanac(
+    idx: &mut Index,
+    drive: &str,
+    limits: git::ScanLimits,
+    db: &Path,
+) -> Result<()> {
     let roots = almanac::almanac_repos(drive)?;
     let known = almanac::known_roots(idx)?;
     let mut out = ScanOutcome {
@@ -510,8 +529,15 @@ fn scan_from_almanac(idx: &mut Index, drive: &str, limits: git::ScanLimits, db: 
         let read = read_repo(root, limits);
         store_read(idx, root, &read, &mut out)?;
         match &read {
-            Read::Snapshot(snap) => println!("ok    {}  commits={}", root.display(), snap.commits.len()),
-            Read::Unreadable(u) => println!("skip  {}  {}  {}", root.display(), u.state.as_str(), u.detail),
+            Read::Snapshot(snap) => {
+                println!("ok    {}  commits={}", root.display(), snap.commits.len())
+            }
+            Read::Unreadable(u) => println!(
+                "skip  {}  {}  {}",
+                root.display(),
+                u.state.as_str(),
+                u.detail
+            ),
             Read::Failed(e) => println!("fail  {}  {e}", root.display()),
         }
     }
@@ -605,6 +631,18 @@ fn execute(cli: Cli) -> Result<()> {
                 anyhow::bail!("el destino no es aceptable");
             }
         }
+        Cmd::Release { folder, dest, json } => {
+            let plan = organize::plan(&idx, &dest)?;
+            if let Some(why) = &plan.refused {
+                anyhow::bail!("el destino no es aceptable: {why}");
+            }
+            let rel = organize::release(&idx, &plan, &folder)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rel)?);
+            } else {
+                print!("{}", render_release(&rel));
+            }
+        }
         Cmd::Apply { dest, only, shard } => {
             let mut plan = organize::plan(&idx, &dest)?;
             let (part, parts) = shard.unwrap_or((0, 1));
@@ -612,15 +650,16 @@ fn execute(cli: Cli) -> Result<()> {
                 plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
             }
             let label = format!("{}/{parts}", part + 1);
-            let outcome = organize::apply_part(&idx, &plan, only.as_deref(), &label, &mut |event| {
-                match event {
-                    organize::Event::Project { key } => println!("proyecto {key}"),
-                    organize::Event::Step { step, skipped, .. } => {
-                        println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
+            let outcome =
+                organize::apply_part(&idx, &plan, only.as_deref(), &label, &mut |event| {
+                    match event {
+                        organize::Event::Project { key } => println!("proyecto {key}"),
+                        organize::Event::Step { step, skipped, .. } => {
+                            println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
+                        }
                     }
-                }
-                organize::ControlFlow::Continue(())
-            })?;
+                    organize::ControlFlow::Continue(())
+                })?;
             let mut failed = 0;
             for p in &outcome.projects {
                 println!(
@@ -736,6 +775,61 @@ fn execute(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The release answer as text: the verdict, the counts, then what keeps the folder.
+fn render_release(rel: &organize::Release) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let verdict = if rel.releasable {
+        "se puede liberar"
+    } else {
+        "no se puede liberar"
+    };
+    let _ = writeln!(out, "{}: {verdict} (destino {})", rel.folder, rel.dest);
+    for (state, n) in &rel.by_state {
+        let _ = writeln!(out, "  {state}: {n}");
+    }
+    for r in rel.repos.iter().filter(|r| {
+        !matches!(
+            r.state,
+            organize::RepoState::Kept | organize::RepoState::NothingToKeep
+        )
+    }) {
+        let _ = writeln!(
+            out,
+            "{} [{}] {}",
+            r.root,
+            r.state.as_str(),
+            r.missing.join("; ")
+        );
+    }
+    for p in &rel.not_indexed {
+        let _ = writeln!(out, "{p} [no está en el índice]");
+    }
+    if rel.outside_files > 0 {
+        let _ = writeln!(
+            out,
+            "{} archivos fuera de todo repositorio ({} bytes), por ejemplo:",
+            rel.outside_files, rel.outside_bytes
+        );
+        for f in &rel.outside_sample {
+            let _ = writeln!(out, "  {f}");
+        }
+    }
+    for p in &rel.unreadable {
+        let _ = writeln!(out, "{p} [no se pudo leer]");
+    }
+    for r in rel.repos.iter().filter(|r| r.ignored_total > 0) {
+        let _ = writeln!(
+            out,
+            "{}: {} entradas que git ignora (no las guarda ningún repositorio): {}",
+            r.root,
+            r.ignored_total,
+            r.ignored.join(", ")
+        );
+    }
+    out
 }
 
 #[cfg(test)]

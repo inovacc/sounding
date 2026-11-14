@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:007 (RFC 3339) 2026-11-12T23:10:00Z -->
+<!-- rev:008 (RFC 3339) 2026-11-14T02:39:44Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -159,6 +159,25 @@ El apply escribe cada proyecto en pasos (`init`, `mirror`, `head`, `origin`, `re
 verifica las refs que escribió contra las de la fuente, y una nueva corrida salta los pasos hechos cuyo resultado sigue en
 el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro destino no se toca y se informa como conflicto.
 
+### 3.9 Liberar una carpeta de origen (2026-11-14)
+
+Operador, 2026-11-14: decidir si una carpeta de origen se puede borrar «tiene que ser una lógica del propio Sounding».
+`organize::release(índice, plan, carpeta)` responde, sin borrar nada, si borrar la carpeta perdería algo:
+
+- Cada repositorio bajo la carpeta (del plan, del índice y de las carpetas ilegibles) recibe un estado: `en el destino`
+  (el plan lo da por `ya está`, o en `añadir ramas` ninguna ref a añadir sale de él), `falta` (`crear`, `conflicto`,
+  `recuperable` con destino, o las refs suyas que el plan aún tiene que escribir, nombradas), `nada que guardar` (clase
+  `nada`) o `desconocido` (ilegible, fuera del plan). Un worktree enlazado está `en el destino` si no tiene cambios sin
+  confirmar (sus ramas viven en el repositorio principal) y `falta` si los tiene: Organizar no los trae.
+- Un recorrido de la carpeta nombra las carpetas con `.git` que el índice no tiene y cuenta los archivos que están fuera de
+  todo repositorio (con una muestra de rutas).
+- De cada repositorio se nombran las entradas que git ignora (compilados, `.env`): no las guarda ningún repositorio, así
+  que borrar la carpeta las pierde. No impiden el veredicto; se muestran para que la persona decida.
+
+`releasable` es verdadero solo si todos los repositorios están `en el destino` o en `nada que guardar`, no hay carpetas con
+`.git` fuera del índice, ni archivos fuera de repositorios, ni carpetas ilegibles. Borrar sigue siendo decisión de la
+persona (R-23).
+
 ### 3.7 Lo que nunca hace
 
 - R-21 No escribe, no hace fetch dentro, no hace checkout, commit, stash ni borrado en ningún repositorio indexado.
@@ -180,6 +199,7 @@ el destino. Un fallo detiene solo ese proyecto. Una ref que existe con otro dest
 | Lumi | `organize_plan(dest)` (solo lectura) y `organize_apply(dest, only?)` (`Gated`: PIN activo y permiso de la persona), `crates/app/src/organize_tools.rs` | 2, 3 |
 | Lumi | herramientas de solo lectura `add_folder(path, depth?)` (descubre e indexa con el código de `sounding scan`), `duplicates_report()` y `repository_states(path?)`; `crates/app/src/organize_tools.rs`. | 1 |
 | Índice | columna `linked_worktree` y tabla `unreadable_repositories` (migración nueva): una carpeta con `.git` que no se pudo abrir se registra con su estado (`empty`, `partial_recoverable`: historia recuperable si hay objetos, `broken_refs`, `broken_gitfile`, `broken_lock`) en vez de descartarse; clasifica `git::diagnose` | 1 |
+| CLI y Lumi | `sounding release <carpeta> --dest <destino> [--json]` y `organize_release(folder, dest)` (solo lectura): si la carpeta se puede liberar y qué la retiene (3.9) | 9 |
 | CLI | `sounding states [ruta] [--json]`: repositorios del índice por estado (con origin, sin origin con commits, sin commits, worktree enlazado) y carpetas ilegibles por estado | 1 |
 | Scan | `sounding scan <disco> --depth 0` significa sin límite de profundidad (hoy el tope es 3, `crates/cli/src/lib.rs:34`), saltando `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions`, `Trash` (tabla `SKIPPED_DIRS`, la única; un gitfile hacia un gitdir ausente no se salta: se registra como `broken_gitfile` y no se importa), y sin entrar en el árbol de un repositorio ya encontrado (`discover`, `crates/git/src/lib.rs:126`, ya lo hace) | 1 |
 

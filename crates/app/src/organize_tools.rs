@@ -53,14 +53,19 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
     let total = roots.len() as u64;
     busy.progress(0, total, None);
     let mut stored: Result<(), String> = Ok(());
-    cli::read_many(&roots, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
-        if stored.is_ok() {
-            stored = locked(index, |idx| {
-                cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
-            });
-        }
-        busy.progress(done as u64, total, Some(&root.to_string_lossy()));
-    });
+    cli::read_many(
+        &roots,
+        cli::READERS,
+        git::ScanLimits::default(),
+        &mut |done, root, read| {
+            if stored.is_ok() {
+                stored = locked(index, |idx| {
+                    cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
+                });
+            }
+            busy.progress(done as u64, total, Some(&root.to_string_lossy()));
+        },
+    );
     if let Err(error) = stored {
         return json!({ "error": error, "found": outcome.found, "indexed": outcome.indexed });
     }
@@ -122,15 +127,24 @@ pub(crate) fn add_from_almanac(
     busy.progress(already as u64, total as u64, None);
     on_progress(already, total);
     let mut stored: Result<(), String> = Ok(());
-    cli::read_many(&fresh, cli::READERS, git::ScanLimits::default(), &mut |done, root, read| {
-        if stored.is_ok() {
-            stored = locked(index, |idx| {
-                cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
-            });
-        }
-        busy.progress((already + done) as u64, total as u64, Some(&root.to_string_lossy()));
-        on_progress(already + done, total);
-    });
+    cli::read_many(
+        &fresh,
+        cli::READERS,
+        git::ScanLimits::default(),
+        &mut |done, root, read| {
+            if stored.is_ok() {
+                stored = locked(index, |idx| {
+                    cli::store_read(idx, root, &read, &mut outcome).map_err(|e| format!("{e:#}"))
+                });
+            }
+            busy.progress(
+                (already + done) as u64,
+                total as u64,
+                Some(&root.to_string_lossy()),
+            );
+            on_progress(already + done, total);
+        },
+    );
     if let Err(error) = stored {
         return json!({ "error": error, "found": total, "indexed": outcome.indexed });
     }
@@ -273,7 +287,8 @@ pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: 
             .map(item_json)
             .collect()
     };
-    let count = |keep: &dyn Fn(&&organize::Item) -> bool| plan.items.iter().filter(|i| keep(i)).count();
+    let count =
+        |keep: &dyn Fn(&&organize::Item) -> bool| plan.items.iter().filter(|i| keep(i)).count();
     let is = |a: organize::Action| move |i: &&organize::Item| i.action == a;
     json!({
         "dest": plan.dest,
@@ -288,6 +303,70 @@ pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: 
         "recoverable_total": count(&is(organize::Action::Recoverable)),
         "nested_outside_plan": plan.nested.len(),
         "next": "organize_apply(dest) escribe el plan solo bajo el destino, sin PIN ni permiso: no sobrescribe nada y nunca escribe en las copias de origen.",
+    })
+}
+
+/// Whether a source folder can be let go: every repository under it held by the destination, every repository on
+/// disk indexed, no file outside a repository. Read-only: it computes the plan and reads the folder; it never deletes.
+pub(crate) fn organize_release(
+    index: &Mutex<Index>,
+    own_path: Option<&str>,
+    folder: &str,
+    dest: &str,
+) -> Value {
+    let (folder, dest) = (folder.trim(), dest.trim());
+    if folder.is_empty() || dest.is_empty() {
+        return json!({ "error": "Indica la carpeta a liberar y la carpeta destino, por ejemplo D:\\repos." });
+    }
+    let rel = with_index(index, own_path, |idx| {
+        let plan = organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))?;
+        if let Some(why) = &plan.refused {
+            return Err(format!("Destino rechazado: {why}"));
+        }
+        organize::release(idx, &plan, Path::new(folder)).map_err(|e| crate::report(&e))
+    });
+    let rel = match rel {
+        Ok(r) => r,
+        Err(error) => return json!({ "error": error }),
+    };
+    let pending: Vec<&organize::RepoRelease> = rel
+        .repos
+        .iter()
+        .filter(|r| {
+            !matches!(
+                r.state,
+                organize::RepoState::Kept | organize::RepoState::NothingToKeep
+            )
+        })
+        .collect();
+    let with_ignored: Vec<Value> = rel
+        .repos
+        .iter()
+        .filter(|r| r.ignored_total > 0)
+        .take(MAX_PLAN_ITEMS)
+        .map(|r| json!({ "root": r.root, "ignored": r.ignored, "ignored_total": r.ignored_total }))
+        .collect();
+    json!({
+        "folder": rel.folder,
+        "dest": rel.dest,
+        "releasable": rel.releasable,
+        "repositories": rel.repos.len(),
+        "by_state": rel.by_state,
+        "pending": pending.iter().take(MAX_PLAN_ITEMS).map(|r| json!({
+            "root": r.root, "state": r.state, "project": r.project, "target": r.target, "missing": r.missing,
+        })).collect::<Vec<_>>(),
+        "pending_total": pending.len(),
+        "not_indexed": rel.not_indexed,
+        "outside_files": rel.outside_files,
+        "outside_bytes": rel.outside_bytes,
+        "outside_sample": rel.outside_sample,
+        "unreadable": rel.unreadable,
+        "ignored_by_git": with_ignored,
+        "next": if rel.releasable {
+            "Todo lo de la carpeta está en el destino; los archivos que git ignora (ignored_by_git) no los guarda ningún repositorio. Borrarla es decisión de la persona; Lumi no borra."
+        } else {
+            "Para lo que falta: add_folder indexa lo que no está en el índice y organize_apply trae al destino lo pendiente; los archivos fuera de repositorios no los guarda Organizar."
+        },
     })
 }
 
@@ -368,20 +447,28 @@ pub(crate) fn organize_apply(
             "error": format!("Ya hay {running} parte(s) aplicando en {dest}; su avance está en organize_progress y en la barra de la ventana."),
         });
     }
-    let (path, dest_owned, only_owned) = (path.to_owned(), dest.to_owned(), only.map(str::to_owned));
+    let (path, dest_owned, only_owned) =
+        (path.to_owned(), dest.to_owned(), only.map(str::to_owned));
     std::thread::spawn(move || {
-        let busy = crate::activity::start(format!("Organizar: calculando el plan para {dest_owned}"));
+        let busy =
+            crate::activity::start(format!("Organizar: calculando el plan para {dest_owned}"));
         let idx = match Index::open(Path::new(&path)) {
             Ok(idx) => idx,
             Err(e) => {
-                crate::activity::failed(format!("Organizar no pudo abrir el índice: {}", crate::report(&e)));
+                crate::activity::failed(format!(
+                    "Organizar no pudo abrir el índice: {}",
+                    crate::report(&e)
+                ));
                 return;
             }
         };
         let plan = match organize::plan(&idx, Path::new(&dest_owned)) {
             Ok(plan) => plan,
             Err(e) => {
-                crate::activity::failed(format!("Organizar no pudo calcular el plan: {}", crate::report(&e)));
+                crate::activity::failed(format!(
+                    "Organizar no pudo calcular el plan: {}",
+                    crate::report(&e)
+                ));
                 return;
             }
         };
@@ -507,7 +594,13 @@ mod tests {
     #[test]
     fn add_folder_finds_a_repository_six_levels_down_by_default() {
         let dir = scratch("deep");
-        let deep = dir.join("a").join("b").join("c").join("d").join("e").join("repo");
+        let deep = dir
+            .join("a")
+            .join("b")
+            .join("c")
+            .join("d")
+            .join("e")
+            .join("repo");
         fs::create_dir_all(&deep).expect("mkdir");
         let repo = Repository::init(&deep).expect("init");
         commit(&repo, &deep, "a.txt", 1_000);
