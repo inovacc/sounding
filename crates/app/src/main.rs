@@ -153,6 +153,13 @@ fn upload_rows(state: State<'_, AppState>, limit: i64) -> Result<Vec<index::Uplo
     with_index(&state, |idx| idx.uploads(limit.clamp(1, 500)))
 }
 
+/// The person's own organizations and the root each lives under (`org`, `root`), from the index: the window marks
+/// `<root>\<org>\<repo>` canonical with them instead of a list in its code (operator, 2026-11-14).
+#[tauri::command]
+fn organize_homes(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
+    with_index(&state, Index::homes)
+}
+
 #[tauri::command]
 fn list_repositories(state: State<'_, AppState>) -> Result<Vec<RepositoryRow>, String> {
     // A folder moved or removed since it was indexed is not listed: its repository, if it still exists, is listed
@@ -700,7 +707,8 @@ fn ua_ai_status_of(state: &State<'_, AppState>, repo_id: i64) -> Result<UaAiStat
     })?;
     let head = row.and_then(|r| r.head);
     let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
-    let client = ua_ai::client_of(&root, &remotes);
+    let kept = with_index(state, |idx| idx.setting(index::SETTING_CLIENT_NAMES))?;
+    let client = ua_ai::client_of(&root, &remotes, kept.as_deref());
     let dir = index_dir(state)?;
     let current = |name: &str| {
         docs.iter()
@@ -747,7 +755,8 @@ fn ua_ai_allow(
 ) -> Result<UaAiStatus, String> {
     let root = with_index(&state, |idx| idx.repository_root(repo_id))?;
     let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
-    if allow && let Some(client) = ua_ai::client_of(&root, &remotes) {
+    let kept = with_index(&state, |idx| idx.setting(index::SETTING_CLIENT_NAMES))?;
+    if allow && let Some(client) = ua_ai::client_of(&root, &remotes, kept.as_deref()) {
         return Err(format!(
             "Es un repositorio de un cliente ({client}): Understand Anything con IA no se usa con él."
         ));
@@ -766,7 +775,8 @@ fn ua_ai_allow_source(
 ) -> Result<UaAiStatus, String> {
     let root = with_index(&state, |idx| idx.repository_root(repo_id))?;
     let remotes = git::remote_urls(Path::new(&root)).unwrap_or_default();
-    if allow && let Some(client) = ua_ai::client_of(&root, &remotes) {
+    let kept = with_index(&state, |idx| idx.setting(index::SETTING_CLIENT_NAMES))?;
+    if allow && let Some(client) = ua_ai::client_of(&root, &remotes, kept.as_deref()) {
         return Err(format!(
             "Es un repositorio de un cliente ({client}): Understand Anything con IA no se usa con él."
         ));
@@ -1319,6 +1329,7 @@ fn main() {
             pin::gate_unlock,
             pin::gate_events,
             list_repositories,
+            organize_homes,
             github_remote_repositories,
             list_commits,
             commit_diff,

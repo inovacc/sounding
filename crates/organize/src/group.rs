@@ -727,10 +727,10 @@ mod tests {
         };
         let nodes = |v: Vec<String>| chain(&v.iter().map(String::as_str).collect::<Vec<_>>(), 1000);
         let projects = ids(&[&base, &upstream]);
-        let acer = ids(&[&base, &own]);
+        let laptop = ids(&[&base, &own]);
         let mut acer_row = row(
             2,
-            r"B:\projects\acer\projects\omni",
+            r"B:\projects\laptop\projects\omni",
             Some(ORIGIN),
             Some("a098"),
             Some("b000"),
@@ -751,7 +751,7 @@ mod tests {
             &rows,
             vec![
                 (1, hist(nodes(projects), &[("main", "u119")])),
-                (2, hist(nodes(acer), &[("main", "a098")])),
+                (2, hist(nodes(laptop), &[("main", "a098")])),
             ],
         );
         let p = the_project(&report);
@@ -760,8 +760,8 @@ mod tests {
             "270 commits reach more than 249"
         );
         let c = &p.copies[0];
-        assert_eq!(c.root, r"B:\projects\acer\projects\omni");
-        assert_eq!(c.slug, "projects-acer-projects-omni");
+        assert_eq!(c.root, r"B:\projects\laptop\projects\omni");
+        assert_eq!(c.slug, "projects-laptop-projects-omni");
         assert_eq!(c.verdict, Verdict::Adds);
         assert_eq!(
             c.reasons,
@@ -1036,8 +1036,8 @@ mod tests {
 
     #[test]
     fn a_bare_folder_names_the_repository_without_its_git_suffix() {
-        assert_eq!(folder_name(r"F:\gitea\dyam\contratos.git"), "contratos");
-        assert_eq!(folder_name(r"F:\gitea\dyam\Module.GIT\"), "Module");
+        assert_eq!(folder_name(r"F:\gitea\someone\contratos.git"), "contratos");
+        assert_eq!(folder_name(r"F:\gitea\someone\Module.GIT\"), "Module");
         assert_eq!(folder_name(r"D:\repos\a\.git"), ".git");
         assert_eq!(folder_name(r"D:\repos\a\plain"), "plain");
     }

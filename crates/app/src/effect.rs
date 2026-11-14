@@ -184,7 +184,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    const THE_REPORTED_MESSAGE: &str = r#"Añade al índice la carpeta B:\projects\others\My Drive_2\acer\projects y detecta sus repositorios. Dime qué proyectos tienen copias repetidas: la canónica, qué aporta cada copia y cuáles son redundantes. Propón cómo quedarían en D:\repos\<org>\<repo> (sin origin → dyammarcano). No escribas nada."#;
+    const THE_REPORTED_MESSAGE: &str = r#"Añade al índice la carpeta B:\projects\shared\laptop\projects y detecta sus repositorios. Dime qué proyectos tienen copias repetidas: la canónica, qué aporta cada copia y cuáles son redundantes. Propón cómo quedarían en D:\repos\<org>\<repo> (sin origin → sin-origen). No escribas nada."#;
 
     fn session() -> Caller {
         Caller::Session("s-1".to_owned())

@@ -1,5 +1,5 @@
 # Organizar: mapear un disco, agrupar repositorios repetidos y consolidarlos
-<!-- rev:009 (RFC 3339) 2026-11-14T03:37:54Z -->
+<!-- rev:010 (RFC 3339) 2026-11-14T08:12:54Z -->
 
 Especificación de la capacidad **Organizar** de Sounding. Estado: **especificada** (2026-11-01); el slice 1 (identidad en el índice y `sounding duplicates`), el 2 (`sounding plan`,
 `organize::plan`) y el 3 (`sounding apply`, `organize::apply`) están construidos desde 2026-11-12; falta la ventana (slice 4). Dos decisiones del operador (2026-11-12) enmiendan el texto original: ninguna
@@ -27,8 +27,8 @@ Sounding:
 
 Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B:\.scripts\00-A_scan_git_repos.go` y
 `01-A_report_duplicates.go`): 721 repositorios, 109 organizaciones, 60 proyectos con más de un clone, 149 sin `origin`,
-353 con cambios sin confirmar. La causa mayor son tres copias del mismo portátil antiguo (`B:\projects\acer\`,
-`B:\projects\others\My Drive_2\acer\`, `B:\projects\projects\`).
+353 con cambios sin confirmar. La causa mayor son tres copias del mismo portátil antiguo (`B:\projects\laptop\`,
+`B:\projects\others\Shared Drive_2\laptop\`, `B:\projects\projects\`).
 
 ## 2. Vocabulario
 
@@ -94,7 +94,7 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 - R-11 `<destino>/<org>/<repo>`, con `org` el owner de `origin` y `repo` su nombre (R-1: también para otro host). Sin
   `origin` (tras agrupar por commit raíz, R-2): `<destino>/<propietario>/<nombre-de-carpeta>`, con `<propietario>` la cuenta
-  de la persona, que entra por una opción del plan: el operador eligió su cuenta `dyammarcano` para estos (2026-11-12) y el
+  de la persona, que entra por una opción del plan: el operador eligió su cuenta `cuenta-propia` para estos (2026-11-12) y el
   código no la fija. El índice los registra como sin remoto (`origin` nulo). El destino no tiene carpetas con guion bajo.
   Colisión de nombre: sufijo `-2`, `-3`.
 - R-12 El destino se rechaza si está dentro de un repositorio indexado o si una fuente está dentro de él. **Enmienda
@@ -108,7 +108,7 @@ Medido en `B:\` el 2026-11-01 (`B:\git-inventory-2026-11-01.md`, generado por `B
 
 - R-14 Cada rama local `<rama>` de una copia no canónica entra como `copia/<slug>/<rama>`, donde `<slug>` es la ruta
   de la copia relativa a la raíz del disco, en minúsculas, separadores y espacios a `-`, sin caracteres fuera de
-  `[a-z0-9._-]`, máximo 60 caracteres (p. ej. `B:\projects\acer\projects\omni` → `projects-acer-projects-omni`).
+  `[a-z0-9._-]`, máximo 60 caracteres (p. ej. `B:\projects\laptop\projects\omni` → `projects-laptop-projects-omni`).
   **Decidido (2026-11-12, el operador no eligió `1`, `2`, `3`): el slug.** Conserva de dónde salió cada rama y acaba en
   el nombre de la carpeta de la copia. En un destino ya existente, una rama de la canónica que falta entra con su
   propio nombre; si el nombre lo ocupa otra historia, como `copia/<slug-de-la-canónica>/<rama>`.
@@ -227,10 +227,10 @@ escribe como cualquier `añadir ramas`: solo en el destino. CLI: `sounding join 
       "canonical": "B:\\projects\\projects\\omni",
       "copies": [
         {
-          "root": "B:\\projects\\acer\\projects\\omni",
-          "slug": "projects-acer-projects-omni",
+          "root": "B:\\projects\\laptop\\projects\\omni",
+          "slug": "projects-laptop-projects-omni",
           "head": "579a07343c…",
-          "branches": [{ "name": "main", "own_commits": 99, "target_ref": "copia/projects-acer-projects-omni/main" }],
+          "branches": [{ "name": "main", "own_commits": 99, "target_ref": "copia/projects-laptop-projects-omni/main" }],
           "stashes": 1,
           "dirty": 1367,
           "verdict": "aporta",
@@ -254,9 +254,9 @@ escribe como cualquier `añadir ramas`: solo en el destino. CLI: `sounding join 
 
 | Proyecto | Copias | Lo que debe salir |
 |---|---|---|
-| inovacc/omni | `B:\projects\projects\omni` (HEAD ff86e165, 2026-06-20, 39 ramas locales), `B:\projects\acer\projects\omni` y `B:\projects\others\My Drive_2\acer\projects\omni` (HEAD 579a0734, 99 ahead, 1367 sucios, 1 stash) | canónica `projects\projects` si contiene a 579a0734; si no, aporte de 99 commits propios en las dos copias acer, que entre sí son idénticas |
+| inovacc/omni | `B:\projects\projects\omni` (HEAD ff86e165, 2026-06-20, 39 ramas locales), `B:\projects\laptop\projects\omni` y `B:\projects\others\Shared Drive_2\laptop\projects\omni` (HEAD 579a0734, 99 ahead, 1367 sucios, 1 stash) | canónica `projects\projects` si contiene a 579a0734; si no, aporte de 99 commits propios en las dos copias laptop, que entre sí son idénticas |
 | inovacc/togo | tres copias con el mismo HEAD 89632ae2, 237 ahead del remoto; sucios 1408, 1408 y 60 | ninguna rama con commits propios; las tres con wip; canónica la de 60 sucios por R-9 empate → ruta más corta |
-| dyammarcano/weaver | `projects\projects\weaver` (rama `chore/next-steps-2026-07-01-b`, 5 ramas locales) y `My Drive_2\acer\projects\weaver` (main 308 ahead, 1289 sucios) | aporte real en ambas; nadie redundante |
+| cuenta-propia/weaver | `projects\projects\weaver` (rama `chore/next-steps-2026-07-01-b`, 5 ramas locales) y `Shared Drive_2\laptop\projects\weaver` (main 308 ahead, 1289 sucios) | aporte real en ambas; nadie redundante |
 | inovacc/tse-data | `B:\golang\tse-data` y `B:\golang\tse-data-parquet`, mismo HEAD, ramas distintas | mismo proyecto, dos ramas, ninguna redundante por sucios |
 | inovacc/crates | 13 copias, 12 anidadas | solo `B:\rust\inovacc-crates` y `B:\inovacc\crates` entran al grupo; el resto en `nested` |
 | sin origin | 149 | se agrupan por commit raíz (los que lo comparten con un proyecto con `origin` se unen a él, R-2); van a `<destino>/<propietario>/<carpeta>` (R-11) |

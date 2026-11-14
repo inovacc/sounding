@@ -118,7 +118,7 @@ mod tests {
     fn credentials_in_the_url_never_reach_the_key() {
         let password = "pass-word-123";
         let k = normalize_origin(&format!(
-            "https://dyamm:{password}@github.com/inovacc/omni.git"
+            "https://someone:{password}@github.com/inovacc/omni.git"
         ))
         .expect("userinfo form");
         assert_eq!(k.key, "github:inovacc/omni");
@@ -130,7 +130,7 @@ mod tests {
         let password = "pass-word-123";
         for (url, expected) in [
             (
-                format!("https://dyamm:{password}@github.com/inovacc/omni.git"),
+                format!("https://someone:{password}@github.com/inovacc/omni.git"),
                 "https://github.com/inovacc/omni.git",
             ),
             (
@@ -164,12 +164,12 @@ mod tests {
             ("codeberg.org", "someone", "tool")
         );
         assert_eq!(k.key, "codeberg.org:someone/tool");
-        let k = normalize_origin("http://127.0.0.1:3000/dyammarcano/weaver.git").expect("gitea");
+        let k = normalize_origin("http://127.0.0.1:3000/someone/weaver.git").expect("gitea");
         assert_eq!(
             (k.host.as_str(), k.org.as_str(), k.repo.as_str()),
-            ("127.0.0.1:3000", "dyammarcano", "weaver")
+            ("127.0.0.1:3000", "someone", "weaver")
         );
-        assert_eq!(k.key, "127.0.0.1:3000:dyammarcano/weaver");
+        assert_eq!(k.key, "127.0.0.1:3000:someone/weaver");
         assert_ne!(
             key("git@codeberg.org:a/x.git"),
             key("git@github.com:a/x.git"),

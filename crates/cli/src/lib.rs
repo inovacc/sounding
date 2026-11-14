@@ -124,6 +124,14 @@ enum Cmd {
         #[arg(long)]
         harness: Option<String>,
     },
+    /// The person's own values, kept in their index and never in the product's code: `owner-without-origin` (the
+    /// account Organizar puts a repository with no origin under) and `client-names` (comma-separated names that mark
+    /// a repository as a client's). With no value it prints the current one; an empty value removes it.
+    Setting {
+        /// `owner-without-origin` or `client-names`.
+        key: String,
+        value: Option<String>,
+    },
     /// The worktrees of a repository: branch, uncommitted files, whether the base holds it.
     Worktrees {
         #[arg(long)]
@@ -780,6 +788,22 @@ fn execute(cli: Cli) -> Result<()> {
                 done,
                 harness.as_deref(),
             )?;
+        }
+        Cmd::Setting { key, value } => {
+            let stored = match key.as_str() {
+                "owner-without-origin" => index::SETTING_OWNER_WITHOUT_ORIGIN,
+                "client-names" => index::SETTING_CLIENT_NAMES,
+                other => anyhow::bail!(
+                    "no existe el ajuste {other}: usa owner-without-origin o client-names"
+                ),
+            };
+            if let Some(value) = value {
+                idx.set_setting(stored, &value)?;
+            }
+            match idx.setting(stored)? {
+                Some(v) => println!("{key} = {v}"),
+                None => println!("{key} sin valor"),
+            }
         }
         Cmd::Worktrees { repo, json } => {
             let home = newproject::home(&db, None).ok();

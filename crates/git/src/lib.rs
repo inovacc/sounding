@@ -1003,7 +1003,7 @@ mod tests {
         let password = "pass-word-123";
         repo.remote(
             "origin",
-            &format!("https://dyamm:{password}@github.com/inovacc/omni.git"),
+            &format!("https://someone:{password}@github.com/inovacc/omni.git"),
         )
         .expect("remote");
         fs::write(

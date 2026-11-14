@@ -7,8 +7,9 @@
 //! UA's domain graph (domains, flows, steps; its "Option B"), `architecture-analyzer` writes UA's layers and
 //! `tour-builder` its guided tour, both with their Phase 1 script computed here.
 //!
-//! A repository is a client's when its folder or one of its remotes names a client: `bullla` by default, more in
-//! `SOUNDING_CLIENT_NAMES` (comma-separated). The person's permission is kept beside the index, per repository id and
+//! A repository is a client's when its folder or one of its remotes names a client: the names the person keeps in
+//! their index ([`index::SETTING_CLIENT_NAMES`]), and more in `SOUNDING_CLIENT_NAMES` (both comma-separated). No
+//! client's name is written in the product (operator, 2026-11-14). The person's permission is kept beside the index, per repository id and
 //! folder, and is revocable.
 
 use std::collections::BTreeMap;
@@ -24,7 +25,6 @@ use crate::lumi;
 pub(crate) const PERMISSIONS_FILE: &str = "ua-ai-permissions.json";
 /// The index document that keeps a repository's domain graph.
 pub(crate) const DOMAIN_DOC: &str = "ua-domain-graph";
-const CLIENT_NAMES: &[&str] = &["bullla"];
 const CLIENT_NAMES_ENV: &str = "SOUNDING_CLIENT_NAMES";
 /// UA's agent, as vendored.
 const AGENT: &str = include_str!(
@@ -48,24 +48,24 @@ pub(crate) struct Permission {
     pub(crate) source: bool,
 }
 
-fn client_names() -> Vec<String> {
-    let mut names: Vec<String> = CLIENT_NAMES.iter().map(|n| (*n).to_owned()).collect();
-    if let Ok(more) = std::env::var(CLIENT_NAMES_ENV) {
-        names.extend(
-            more.split(',')
-                .map(|n| n.trim().to_lowercase())
-                .filter(|n| !n.is_empty()),
-        );
-    }
-    names
+/// The client names: `kept` (the index's [`index::SETTING_CLIENT_NAMES`]) and `SOUNDING_CLIENT_NAMES`.
+fn client_names(kept: Option<&str>) -> Vec<String> {
+    let more = std::env::var(CLIENT_NAMES_ENV).unwrap_or_default();
+    kept.unwrap_or_default()
+        .split(',')
+        .chain(more.split(','))
+        .map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
 }
 
-/// The client a repository belongs to, when its folder or a remote names one.
-pub(crate) fn client_of(root: &str, remotes: &[String]) -> Option<String> {
+/// The client a repository belongs to, when its folder or a remote names one of the names `kept` in the index (or
+/// in `SOUNDING_CLIENT_NAMES`).
+pub(crate) fn client_of(root: &str, remotes: &[String], kept: Option<&str>) -> Option<String> {
     let haystacks: Vec<String> = std::iter::once(root.to_lowercase())
         .chain(remotes.iter().map(|r| r.to_lowercase()))
         .collect();
-    client_names()
+    client_names(kept)
         .into_iter()
         .find(|name| haystacks.iter().any(|h| h.contains(name.as_str())))
 }
@@ -1194,25 +1194,32 @@ mod tests {
 
     #[test]
     fn a_client_is_named_by_its_folder_or_a_remote() {
+        let kept = Some("Acme, globex");
         assert_eq!(
-            client_of(r"E:\Work\Bullla\api", &[]).as_deref(),
-            Some("bullla")
+            client_of(r"E:\Work\Acme\api", &[], kept).as_deref(),
+            Some("acme")
         );
         assert_eq!(
             client_of(
                 r"E:\Github\api",
-                &["git@github.com:bullla-org/api.git".to_owned()]
+                &["git@github.com:globex-org/api.git".to_owned()],
+                kept
             )
             .as_deref(),
-            Some("bullla")
+            Some("globex")
         );
         assert_eq!(
             client_of(
                 r"E:\Github\cron",
-                &["https://github.com/robfig/cron".to_owned()]
+                &["https://github.com/robfig/cron".to_owned()],
+                kept
             ),
             None
         );
+        // nothing kept and nothing in the environment: no repository is a client's by a name the product carries
+        if std::env::var(CLIENT_NAMES_ENV).is_err() {
+            assert_eq!(client_of(r"E:\Work\Acme\api", &[], None), None);
+        }
     }
 
     #[test]

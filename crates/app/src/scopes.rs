@@ -78,7 +78,9 @@ static WAITING: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 /// Scopes refused per agent, and when.
 static HOLDS: Mutex<Vec<(String, String, Instant)>> = Mutex::new(Vec::new());
 /// The repository of the last call a session made without a grant, per scope: what a card may limit the grant to.
-static MISSING: Mutex<Vec<(String, String, Option<(i64, String)>)>> = Mutex::new(Vec::new());
+static MISSING: Mutex<Vec<Missing>> = Mutex::new(Vec::new());
+/// `(session, scope, (repository id, root))` of a call made without a grant.
+type Missing = (String, String, Option<(i64, String)>);
 
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -392,7 +394,7 @@ mod tests {
     #[test]
     fn a_grant_covers_its_tool_its_repository_and_a_once_grant_one_call() {
         let dir = std::env::temp_dir().join(format!("sounding-scopes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).expect("scratch folder");
         start(&dir);
         assert!(!authorize("t", "repository_history", Some(3)));
         if let Some((_, list)) = lock(&GRANTS).as_mut() {

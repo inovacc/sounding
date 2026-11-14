@@ -18,9 +18,10 @@ use serde::Serialize;
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
 use crate::{OrganizeError, group_min, history_of, now_rfc3339, recover, reftable, slug};
 
-/// The account that owns the repositories with no `origin` (operator, 2026-11-12). An option of the plan, not a
-/// constant of the logic: [`PlanOptions::owner`].
-pub const OWNER_WITHOUT_ORIGIN: &str = "dyammarcano";
+/// The folder for the repositories with no `origin` until the person names their account
+/// ([`index::SETTING_OWNER_WITHOUT_ORIGIN`], read by [`plan`]). An option of the plan, not a constant of the logic:
+/// [`PlanOptions::owner`]. No person's name is written in the product (operator, 2026-11-14).
+pub const OWNER_WITHOUT_ORIGIN: &str = "sin-origen";
 
 /// What the plan decides for one project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -214,7 +215,11 @@ impl PlanOptions {
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
-    plan_with(index, dest, &PlanOptions::default())
+    let mut opts = PlanOptions::default();
+    if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
+        opts.owner = owner;
+    }
+    plan_with(index, dest, &opts)
 }
 
 /// [`plan`] with options. Decides from the index; reads the disk only for the two things in the module doc.

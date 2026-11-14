@@ -52,6 +52,20 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:organize_plan", "Organizar: plan"),
     ("ventana:organize_apply", "Organizar: aplicar"),
     ("ventana:organize_progress", "Organizar: barra de avance"),
+    (
+        "ventana:organize_homes",
+        "Lista de repositorios: organizaciones propias",
+    ),
+    ("ventana:activity", "Actividad"),
+    ("ventana:scope_grants", "Agente: permisos por alcance"),
+    (
+        "ventana:scope_decide",
+        "Agente: decidir un permiso por alcance",
+    ),
+    (
+        "ventana:scope_revoke",
+        "Agente: revocar un permiso por alcance",
+    ),
     ("ventana:almanac_add", "Organizar: añadir desde Almanac"),
     ("ventana:rescan_repositories", "Actualizar"),
     ("ventana:remove_repository", "Quitar repositorio"),
@@ -166,6 +180,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("lumi:organize_release", "Lumi: herramienta propia"),
     ("lumi:organize_apply", "Lumi: herramienta propia"),
     ("lumi:organize_progress", "Lumi: herramienta propia"),
+    ("lumi:organize_set_home", "Lumi: herramienta propia"),
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
     ("lumi:knowledge_index", "Lumi: herramienta propia"),
     ("lumi:knowledge_search", "Lumi: herramienta propia"),
@@ -182,6 +197,14 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:release", "Línea de órdenes"),
     ("cli:join", "Línea de órdenes"),
     ("cli:apply", "Línea de órdenes"),
+    ("cli:new", "Línea de órdenes"),
+    ("cli:projects", "Línea de órdenes"),
+    ("cli:feature", "Línea de órdenes"),
+    ("cli:worktrees", "Línea de órdenes"),
+    ("cli:janitor", "Línea de órdenes"),
+    ("cli:synergy", "Línea de órdenes"),
+    ("cli:plugin", "Línea de órdenes"),
+    ("cli:setting", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -198,7 +221,11 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "cli:scan"
         | "lumi:add_folder"
         | "lumi:add_from_almanac"
+        | "lumi:organize_set_home"
         | "ventana:almanac_add" => "escribe en el índice",
+        "ventana:scope_decide" | "ventana:scope_revoke" => {
+            "cambia los permisos de un agente emparejado"
+        }
         "ventana:organize_plan" => {
             "calcula el plan contra un destino elegido por la persona; lo ejercita lumi:organize_plan"
         }
@@ -1259,6 +1286,27 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:worktrees" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" => {
+                    // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
+                    // shows the subcommand is there and answers
+                    let sub = id.trim_start_matches("cli:").to_owned();
+                    match blocking(move || own(&[sub.as_str(), "--help"], None)).await {
+                        Ok(Ok(out)) if out.contains("Usage") => pass("la ayuda responde"),
+                        Ok(Ok(_)) => fail("la ayuda no tiene uso".to_owned()),
+                        Ok(Err(e)) | Err(e) => fail(e),
+                    }
+                }
+                "ventana:organize_homes" => {
+                    let p = crate::index_location(state());
+                    match (crate::organize_homes(state()), index::Index::open(Path::new(&p)).and_then(|i| i.homes())) {
+                        (Ok(shown), Ok(kept)) if shown == kept => pass(format!("{} organizaciones propias, las del índice", shown.len())),
+                        (Ok(shown), Ok(kept)) => fail(format!("la ventana recibe {} organizaciones, el índice guarda {}", shown.len(), kept.len())),
+                        (Err(e), _) => fail(e),
+                        (_, Err(e)) => fail(e.to_string()),
+                    }
+                }
+                "ventana:activity" => pass(format!("{} actividades", crate::activity().len())),
+                "ventana:scope_grants" => pass(format!("{} permisos por alcance", crate::scope_grants().len())),
                 "cli:join" => match blocking(|| own(&["join", "--help"], None)).await {
                     Ok(Ok(out)) if out.contains("--apply") => pass("ayuda con --apply"),
                     Ok(Ok(_)) => fail("la ayuda no nombra --apply".to_owned()),

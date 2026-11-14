@@ -232,9 +232,24 @@ fn code_without_history_becomes_a_repository_with_one_initial_commit() {
     assert!(
         item.target
             .as_deref()
-            .is_some_and(|t| t.contains("dyammarcano")),
+            .is_some_and(|t| t.contains("sin-origen")),
         "{item:?}"
     );
+    // the person's own account, kept in their index, names that folder instead
+    idx.set_setting(index::SETTING_OWNER_WITHOUT_ORIGIN, "someone")
+        .expect("setting");
+    let mine = plan(&idx, &dest).expect("plan");
+    assert!(
+        mine.items
+            .iter()
+            .find(|i| i.source.ends_with("loose-code"))
+            .and_then(|i| i.target.as_deref())
+            .is_some_and(|t| t.contains("someone") && !t.contains("sin-origen")),
+        "{:?}",
+        mine.items.iter().find(|i| i.source.ends_with("loose-code"))
+    );
+    idx.set_setting(index::SETTING_OWNER_WITHOUT_ORIGIN, "")
+        .expect("setting");
     let empty = p
         .items
         .iter()
@@ -596,8 +611,8 @@ fn recover_case(name: &str, storage: Storage) {
     assert_eq!(item.class, organize::Class::Recoverable);
     let target = item.target.clone().expect("target");
     assert!(
-        target.ends_with(&format!("dyammarcano\\{name}"))
-            || target.ends_with(&format!("dyammarcano/{name}")),
+        target.ends_with(&format!("sin-origen\\{name}"))
+            || target.ends_with(&format!("sin-origen/{name}")),
         "{target}"
     );
     let mut names: Vec<_> = item.branches.iter().map(|b| b.name.clone()).collect();
@@ -712,7 +727,7 @@ fn objects_without_any_commit_stay_unapplyable_with_a_reason() {
     );
     let out = apply(&idx, &p, None, &mut no_events).expect("apply");
     assert_eq!(out.projects[0].status, ProjectStatus::Skipped, "{out:#?}");
-    assert!(!dest.join("dyammarcano").exists());
+    assert!(!dest.join("sin-origen").exists());
 }
 
 #[test]
@@ -723,7 +738,7 @@ fn a_different_repository_at_the_target_is_never_overwritten() {
     let (repo, _) = chain(&dir);
     strip_to_objects(&repo, &dir, Storage::Loose);
     drop(repo);
-    let other = dest.join("dyammarcano").join("rec-clash");
+    let other = dest.join("sin-origen").join("rec-clash");
     fs::create_dir_all(&other).expect("mkdir");
     let o = Repository::init(&other).expect("init");
     commit(&o, &other, "mine.txt", "mine\n", 9_000);
@@ -881,9 +896,9 @@ fn a_recoverable_item_carries_owner_and_folder_so_only_matches_it() {
     let p = plan(&idx, &dest).expect("plan");
     let item = &p.items[0];
     assert_eq!(item.action, Action::Recoverable, "{item:#?}");
-    assert_eq!(item.org.as_deref(), Some("dyammarcano"));
+    assert_eq!(item.org.as_deref(), Some("sin-origen"));
     assert_eq!(item.repo.as_deref(), Some("whisperX"));
-    let out = apply(&idx, &p, Some("dyammarcano/whisperX"), &mut no_events).expect("apply");
+    let out = apply(&idx, &p, Some("sin-origen/whisperX"), &mut no_events).expect("apply");
     assert_eq!(out.projects.len(), 1, "{out:#?}");
     assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
 }

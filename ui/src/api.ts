@@ -352,6 +352,8 @@ export const api = {
   gateUnlock: (pin: string) => invoke<GateStatus>("gate_unlock", { pin }),
   gateEvents: (limit: number) => invoke<SecurityEvent[]>("gate_events", { limit }),
   repositories: () => invoke<RepositoryRow[]>("list_repositories"),
+  /** The person's own organizations and the root each lives under, as the index keeps them. */
+  organizeHomes: () => invoke<[string, string][]>("organize_homes"),
   githubRemoteRepositories: () => invoke<GitHubRemoteRow[]>("github_remote_repositories"),
   commits: (repoId: number, offset: number, limit: number) =>
     invoke<CommitInfo[]>("list_commits", { repoId, offset, limit }),

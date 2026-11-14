@@ -9,7 +9,7 @@ const report: DuplicatesReport = {
   generated_at: "2026-11-12T00:00:00Z",
   projects: [
     { key: "github:inovacc/omni", org: "inovacc", repo: "omni", canonical: "B:\\projects\\omni", canonical_head: null, canonical_dirty: 0, canonical_stashes: 0,
-      copies: [{ root: "B:\\others\\My Drive_2\\acer\\projects\\omni", slug: "x", head: null, branches: [], stashes: 1, dirty: 0, verdict: "aporta", reasons: ["1 stash"] }] },
+      copies: [{ root: "B:\\others\\Shared Drive_2\\laptop\\projects\\omni", slug: "x", head: null, branches: [], stashes: 1, dirty: 0, verdict: "aporta", reasons: ["1 stash"] }] },
     { key: "github:a/b", org: "a", repo: "b", canonical: "C:\\x\\b", canonical_head: null, canonical_dirty: 0, canonical_stashes: 0,
       copies: [{ root: "C:\\y\\b", slug: "y", head: null, branches: [], stashes: 0, dirty: 0, verdict: "redundante", reasons: [] }] },
   ],
@@ -19,8 +19,8 @@ const report: DuplicatesReport = {
 };
 
 test("projectsUnder keeps the projects with a copy inside the folder, whatever the slashes and case", () => {
-  assert.deepEqual(projectsUnder(report, "b:/OTHERS/my drive_2/acer/projects").map((p) => p.repo), ["omni"]);
-  assert.deepEqual(projectsUnder(report, "B:\\others\\My Drive_2\\acer\\projects\\").map((p) => p.repo), ["omni"]);
+  assert.deepEqual(projectsUnder(report, "b:/OTHERS/shared drive_2/laptop/projects").map((p) => p.repo), ["omni"]);
+  assert.deepEqual(projectsUnder(report, "B:\\others\\Shared Drive_2\\laptop\\projects\\").map((p) => p.repo), ["omni"]);
   assert.deepEqual(projectsUnder(report, "B:\\oth").map((p) => p.repo), []);
 });
 

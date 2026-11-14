@@ -2,12 +2,17 @@
 //! `plan --dest D:\repos`. Nothing is applied and nothing is written outside the temporary index.
 
 #[test]
-fn plan_london_bridge_operation_against_d_repos() {
+fn plan_one_real_folder_against_d_repos() {
     if std::env::var("SOUNDING_REAL_OPERATION").ok().as_deref() != Some("1") {
         eprintln!("skipped: set SOUNDING_REAL_OPERATION=1");
         return;
     }
-    let source = r"B:\projects\others\My Drive_2\dell\projects\operation";
+    // the folder comes from the person running it, never from this file (operator, 2026-11-14)
+    let Ok(source) = std::env::var("SOUNDING_REAL_OPERATION_SOURCE") else {
+        eprintln!("skipped: set SOUNDING_REAL_OPERATION_SOURCE to the folder to plan");
+        return;
+    };
+    let source = source.as_str();
     let dest = r"D:\repos";
     let db = std::env::temp_dir().join(format!(
         "sounding-real-operation-{}.sqlite",

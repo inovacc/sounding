@@ -199,14 +199,27 @@ CREATE TABLE organize_runs (
 );
 ",
     // Organizar: the person's own organizations live under a root of their choosing instead of the destination
-    // (operator, 2026-11-13: B:\platform for inovacc, inovacc-core, inovacc-shared, storytold, dyammarcano).
+    // (operator, 2026-11-13).
     r"
 CREATE TABLE organize_homes (
     org  TEXT PRIMARY KEY COLLATE NOCASE,
     root TEXT NOT NULL
 );
 ",
+    // The person's own values (their account, their clients' names): kept in their index, never in the product's
+    // code (operator, 2026-11-14: personal information seen in the app).
+    r"
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+",
 ];
+
+/// The account Organizar puts a repository with no `origin` under ([`Index::setting`]).
+pub const SETTING_OWNER_WITHOUT_ORIGIN: &str = "owner_without_origin";
+/// The names that mark a repository as a client's, comma-separated ([`Index::setting`]).
+pub const SETTING_CLIENT_NAMES: &str = "client_names";
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
 const APP_DIR: &str = "Sounding";
@@ -1274,6 +1287,38 @@ impl Index {
         Ok(())
     }
 
+    /// The person's value for `key` (one of the `SETTING_*` keys), when they set one.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn setting(&self, key: &str) -> Result<Option<String>, IndexError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Sets `key` to `value`; an empty `value` removes it.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), IndexError> {
+        let value = value.trim();
+        if value.is_empty() {
+            self.conn
+                .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )?;
+        }
+        Ok(())
+    }
+
     /// The file this index lives in; `None` in memory.
     pub fn path(&self) -> Option<String> {
         self.conn
@@ -1454,6 +1499,26 @@ mod tests {
             stashes: Vec::new(),
             linked_worktree: false,
         }
+    }
+
+    #[test]
+    fn a_setting_is_kept_replaced_and_removed_by_an_empty_value() -> Result<(), IndexError> {
+        let idx = Index::open_in_memory()?;
+        assert_eq!(idx.setting(SETTING_OWNER_WITHOUT_ORIGIN)?, None);
+        idx.set_setting(SETTING_OWNER_WITHOUT_ORIGIN, " someone ")?;
+        assert_eq!(
+            idx.setting(SETTING_OWNER_WITHOUT_ORIGIN)?.as_deref(),
+            Some("someone")
+        );
+        idx.set_setting(SETTING_OWNER_WITHOUT_ORIGIN, "other")?;
+        assert_eq!(
+            idx.setting(SETTING_OWNER_WITHOUT_ORIGIN)?.as_deref(),
+            Some("other")
+        );
+        assert_eq!(idx.setting(SETTING_CLIENT_NAMES)?, None);
+        idx.set_setting(SETTING_OWNER_WITHOUT_ORIGIN, "")?;
+        assert_eq!(idx.setting(SETTING_OWNER_WITHOUT_ORIGIN)?, None);
+        Ok(())
     }
 
     #[test]

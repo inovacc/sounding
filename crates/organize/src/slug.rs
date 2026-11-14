@@ -73,20 +73,20 @@ mod tests {
     #[test]
     fn omni_on_the_acer_laptop() {
         assert_eq!(
-            slug(r"B:\projects\acer\projects\omni", None),
-            "projects-acer-projects-omni"
+            slug(r"B:\projects\laptop\projects\omni", None),
+            "projects-laptop-projects-omni"
         );
     }
 
     #[test]
     fn relative_to_a_scan_root() {
         assert_eq!(
-            slug(r"B:\projects\acer\projects\omni", Some(r"B:\projects\acer")),
+            slug(r"B:\projects\laptop\projects\omni", Some(r"B:\projects\laptop")),
             "projects-omni"
         );
         assert_eq!(
-            slug(r"B:\projects\acer\projects\omni", Some(r"B:\projects\ac")),
-            "projects-acer-projects-omni",
+            slug(r"B:\projects\laptop\projects\omni", Some(r"B:\projects\lap")),
+            "projects-laptop-projects-omni",
             "a scan root that is only a text prefix is not a parent"
         );
         assert_eq!(
@@ -99,8 +99,11 @@ mod tests {
     #[test]
     fn spaces_and_odd_characters() {
         assert_eq!(
-            slug(r"B:\projects\others\My Drive_2\acer\projects\omni", None),
-            "projects-others-my-drive_2-acer-projects-omni"
+            slug(
+                r"B:\projects\others\Shared Drive_2\laptop\projects\omni",
+                None
+            ),
+            "projects-others-shared-drive_2-laptop-projects-omni"
         );
         assert_eq!(
             slug("B:\\a\\b (copy)\\\u{f1}and\u{fa}!", None),
