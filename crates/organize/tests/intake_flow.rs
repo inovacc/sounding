@@ -85,3 +85,32 @@ fn a_file_already_in_the_intake_with_another_content_keeps_the_source() {
         "nothing in the intake is overwritten"
     );
 }
+
+#[test]
+fn a_source_that_changed_after_its_copy_brings_the_copy_up_to_date_and_then_goes() {
+    let src = scratch("changed-src");
+    let dest = scratch("changed-dest");
+    let p = src.join("proj");
+    repo_with_commit(&p);
+    let t = organize::intake(&src, &dest, std::slice::from_ref(&p), false).expect("copy");
+    assert_eq!(
+        t.repos[0].outcome,
+        organize::Carried::Copied,
+        "{:?}",
+        t.repos
+    );
+    fs::write(p.join("a.txt"), "edited after the copy").expect("write");
+
+    let t = organize::intake(&src, &dest, std::slice::from_ref(&p), true).expect("move");
+    assert_eq!(
+        t.repos[0].outcome,
+        organize::Carried::Moved,
+        "{:?}",
+        t.repos
+    );
+    assert!(!p.exists());
+    assert_eq!(
+        fs::read_to_string(organize::staged_path(&dest, &p).join("a.txt")).expect("read"),
+        "edited after the copy"
+    );
+}

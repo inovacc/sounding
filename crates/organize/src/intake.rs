@@ -136,6 +136,19 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
         bytes: 0,
         why: Vec::new(),
     };
+    // Beside the copy, the source it came from: a copy made from this same source is brought up to date from it when
+    // the source changed after it was copied; anything else already in the intake is never written over.
+    let marker = marker_of(staged);
+    let fresh = !staged.exists() || fs::read_dir(staged).is_ok_and(|mut d| d.next().is_none());
+    if fresh {
+        if let Some(dir) = marker.parent()
+            && let Err(e) = fs::create_dir_all(dir).and_then(|()| fs::write(&marker, &t.root))
+        {
+            t.why.push(format!("no se pudo marcar la copia: {e}"));
+            return t;
+        }
+    }
+    let ours = fs::read_to_string(&marker).is_ok_and(|s| s == t.root);
     let mut links = Vec::new();
     let mut clash = Vec::new();
     let mut failed = Vec::new();
@@ -176,10 +189,18 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
     for rel in &files {
         let (from, to) = (root.join(rel), staged.join(rel));
         if to.exists() {
-            if !same_content(&from, &to) {
-                clash.push(rel.display().to_string());
+            if same_content(&from, &to) {
+                continue;
             }
-            continue;
+            if !ours {
+                clash.push(rel.display().to_string());
+                continue;
+            }
+            // the source changed after this copy was made from it: the copy takes the source's content
+            if let Err(e) = writable(&to) {
+                failed.push(format!("{}: {e}", rel.display()));
+                continue;
+            }
         }
         if let Err(e) = fs::copy(&from, &to) {
             failed.push(format!("{}: {e}", rel.display()));
@@ -216,6 +237,28 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
         }
     }
     t
+}
+
+/// The file beside a copy that names the source it was made from: `<staged>.sounding-intake`.
+fn marker_of(staged: &Path) -> PathBuf {
+    let name = staged
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    staged.with_file_name(format!("{name}.sounding-intake"))
+}
+
+/// Clears the read-only attribute git sets on its objects, so the file can be written over.
+fn writable(path: &Path) -> std::io::Result<()> {
+    let mut perm = fs::metadata(path)?.permissions();
+    if perm.readonly() {
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "on Windows this clears the read-only attribute git sets on its objects"
+        )]
+        perm.set_readonly(false);
+        fs::set_permissions(path, perm)?;
+    }
+    Ok(())
 }
 
 /// Whether two files have the same size and the same content.
