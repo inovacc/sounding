@@ -999,18 +999,26 @@ fn wip_add(
     }
     // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
     // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
-    let existing: Vec<&str> = adds
+    // every name this plan may write: an add's own name and its fallback, which apply writes when the name cannot
+    // move forward (BUG-19: `copia/<slug>/wip/<branch>` written as a fallback left no room for `copia/<slug>/wip`)
+    let planned: Vec<&str> = adds
         .iter()
-        .map(|a| a.name.as_str())
+        .flat_map(|a| std::iter::once(a.name.as_str()).chain(a.fallback.as_deref()))
+        .collect();
+    let existing: Vec<&str> = planned
+        .iter()
+        .copied()
         .chain(
             dest.into_iter()
                 .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
         )
         .collect();
+    // a ref already in the target under the same name is R-18 (already brought, below); one this plan writes is taken
     let collides = |n: &str| {
-        existing
-            .iter()
-            .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+        planned.contains(&n)
+            || existing
+                .iter()
+                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
     };
     let name = (0..)
         .map(|i| match i {
@@ -1028,6 +1036,51 @@ fn wip_add(
         source_ref: None,
         oid: None,
     })
+}
+
+/// BUG-19: each source's `wip` name is chosen against its own adds only, so two sources of one item can plan names
+/// git cannot hold together (`copia/<slug>/wip` beside `copia/<slug>/wip/<branch>`, seen on maildrop 2026-11-15:
+/// `…/wip-1` and `…/wip/acer-projects-maildrop` written, then `…/wip` refused). Once every add of the item is known,
+/// a `wip` whose name another add or a ref of the target takes, equal or as a folder of it, moves to the next free
+/// `-<n>`.
+fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
+    let on_disk: Vec<String> = dest
+        .into_iter()
+        .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")))
+        .map(str::to_owned)
+        .collect();
+    for i in 0..adds.len() {
+        if adds[i].kind != AddKind::Wip {
+            continue;
+        }
+        let taken: Vec<String> = adds
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, a)| std::iter::once(a.name.clone()).chain(a.fallback.clone()))
+            .chain(on_disk.iter().cloned())
+            .collect();
+        let clash = |n: &str| {
+            taken.iter().any(|t| {
+                t == n || t.starts_with(&format!("{n}/")) || n.starts_with(&format!("{t}/"))
+            })
+        };
+        if !clash(&adds[i].name) {
+            continue;
+        }
+        let name = &adds[i].name;
+        let base = match name.rsplit_once("/wip-") {
+            Some((head, n)) if n.chars().all(|c| c.is_ascii_digit()) => format!("{head}/wip"),
+            _ => name.clone(),
+        };
+        if let Some(free) = (1..)
+            .map(|k| format!("{base}-{k}"))
+            .take(1000)
+            .find(|n| !clash(n))
+        {
+            adds[i].name = free;
+        }
+    }
 }
 
 /// Branches of the canonical copy an existing target lacks: under their own name when the name is free, under
@@ -1240,6 +1293,7 @@ fn project_item(
         (Some(_), true) => Action::Present,
         (Some(_), false) => Action::AddBranches,
     };
+    distinct_wip_names(&mut adds, existing.as_ref());
     item.branches = adds;
     // BUG-10: a create whose mirror found no branch with its whole history in the source, after the source's last
     // scan, would fail the same way on every apply. The project is named in its own class and left out until a scan
@@ -1501,6 +1555,7 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
             &mut notes,
         ));
     }
+    distinct_wip_names(&mut adds, Some(&existing));
     let n = adds.len();
     let item = Item {
         key: format!("unir:{target_s}"),
@@ -1589,6 +1644,74 @@ mod tests {
         assert_eq!(
             namer.pick(Path::new(r"Z:\no\such\dest\ORG\Repo"), |_| true),
             Path::new(r"Z:\no\such\dest\ORG\Repo-2")
+        );
+    }
+
+    fn add(name: &str, fallback: Option<&str>) -> BranchAdd {
+        BranchAdd {
+            name: name.to_owned(),
+            kind: if fallback.is_some() {
+                AddKind::Advance
+            } else {
+                AddKind::Branch
+            },
+            fallback: fallback.map(str::to_owned),
+            source: r"D:\src".to_owned(),
+            source_ref: None,
+            oid: None,
+        }
+    }
+
+    /// BUG-19: a branch `wip/<x>` of the person's own organization that cannot move forward is written under its
+    /// fallback `copia/<slug>/wip/<x>`; the work not committed then cannot be `copia/<slug>/wip` (git keeps refs as
+    /// paths), and a branch add of that very name takes it too.
+    #[test]
+    fn the_wip_name_avoids_every_name_the_plan_may_write_fallbacks_included() {
+        let row = RepositoryRow {
+            root: r"D:\src".to_owned(),
+            dirty_count: Some(1),
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        let beside_fallback = [add("wip/x", Some("copia/s/wip/x"))];
+        let w = wip_add("s", &row, None, &beside_fallback, &mut notes).expect("wip");
+        assert_eq!(w.name, "copia/s/wip-1", "a fallback below `wip` takes it");
+
+        let same_name = [add("copia/s/wip", None)];
+        let w = wip_add("s", &row, None, &same_name, &mut notes).expect("wip");
+        assert_eq!(
+            w.name, "copia/s/wip-1",
+            "a branch add of the same name takes it"
+        );
+    }
+
+    /// BUG-19 as seen on maildrop: one item planned `…/wip/acer-projects-maildrop`, `…/wip-1` and `…/wip` for the same
+    /// slug; the last cannot be written beside the first.
+    #[test]
+    fn the_wip_names_of_one_item_are_distinct_from_every_other_name_it_writes() {
+        let wip = |n: &str| {
+            let mut a = add(n, None);
+            a.kind = AddKind::Wip;
+            a
+        };
+        let mut adds = vec![
+            add("copia/s/wip/acer-projects-maildrop", None),
+            wip("copia/s/wip-1"),
+            wip("copia/s/wip"),
+            add("copia/t/wip-1", None),
+            wip("copia/t/wip-1"),
+        ];
+        distinct_wip_names(&mut adds, None);
+        let names: Vec<&str> = adds.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "copia/s/wip/acer-projects-maildrop",
+                "copia/s/wip-1",
+                "copia/s/wip-2",
+                "copia/t/wip-1",
+                "copia/t/wip-2",
+            ]
         );
     }
 }

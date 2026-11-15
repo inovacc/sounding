@@ -282,6 +282,16 @@ A failing test built from the ref names of `D:\repos\dyammarcano\maildrop` (read
 at the path it shows, in `crates/organize/src/plan.rs`. Done when the test fails before the fix and passes after.
 `_sin-origin` waits for this phase.
 
+Built 2026-11-15. The reflog shows one item that wrote `…/wip/acer-projects-maildrop` and `…/wip-1` in the same
+second and then planned `…/wip`. Each source's `wip` name was chosen against that source's own adds only. Two
+changes:
+
+*   `wip_add` now also avoids fallback names and equal names.
+*   `distinct_wip_names` checks every `wip` of an item, once the item's adds are complete, against all of the item's
+    names and the target's refs. It runs in `project_item` and in `join`.
+
+Which path planned the second `wip` is not traced. The item-level check covers every path.
+
 ### Phase 3: the runbook
 
 The operator's data, one folder per run, in the order above. Each step's pass condition is the gate for the next
