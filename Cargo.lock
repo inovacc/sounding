@@ -781,6 +781,7 @@ dependencies = [
  "index",
  "organize",
  "project",
+ "serde",
  "serde_json",
  "synergy",
 ]
