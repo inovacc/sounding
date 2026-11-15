@@ -1,13 +1,20 @@
 //! The first step of a move (operator, 2026-11-15: «Paso 1 sería mover el repositorio per se de donde está a un lugar
 //! temporal que la aplicación pueda ver y desde ahí hacer los análisis para ajustarlo y para importarlo mejor»): each
-//! repository under a folder is carried whole, as the folder it is, into the intake area `<dest>\_entrada`, at
-//! `<dest>\_entrada\<drive>\<path below the drive>`. Its history, branches, stashes, submodules, uncommitted work and
-//! what git ignores travel with it, because the folder travels, not what git knows of it. Every file is compared by
-//! size and content once copied; only when all of them match is the source deleted, and only with `delete`.
+//! repository under a folder is carried whole, as the folder it is, into the intake area `<dest>\.sounding\intake`, at
+//! `<dest>\.sounding\intake\<drive>\<path below the drive>`. Its history, branches, stashes, submodules, uncommitted
+//! work and what git ignores travel with it, because the folder travels, not what git knows of it. Across drives every
+//! file is compared by size and content once copied, and only when all of them match is the source deleted, and only
+//! with `delete`. On the same drive, with `delete`, the folder is renamed into the intake: nothing is copied, so
+//! nothing can differ.
 //!
-//! Left out, as what a build makes again: folders named `node_modules` and `target`. A symbolic link is not copied and
-//! keeps its repository in place. A file already in the intake with another content is never overwritten and keeps
-//! its repository in place too. A second run copies only what is missing, checks everything again and deletes then.
+//! `<dest>\.sounding` is the one folder under the destination that is not an organization (operator, 2026-11-15: «si
+//! necesitas hacer una carpeta, el nombre tiene que ser en inglés y estar bien separado de los repositorios»): no
+//! GitHub account name starts with a dot, so it can never be mistaken for one.
+//!
+//! Left out of a copy, as what a build makes again: folders named `node_modules` and `target`. A symbolic link is not
+//! copied and keeps its repository in place. A file already in the intake with another content is never overwritten and
+//! keeps its repository in place too. A second run copies only what is missing, checks everything again and deletes
+//! then.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -16,8 +23,16 @@ use serde::Serialize;
 
 use crate::OrganizeError;
 
-/// The folder under the destination that holds what has been carried and not yet imported.
-pub const INTAKE: &str = "_entrada";
+/// The one folder under the destination that is Sounding's and not an organization's.
+pub const AREA: &str = ".sounding";
+/// The folder under [`AREA`] that holds what has been carried and not yet imported.
+pub const INTAKE: &str = "intake";
+
+/// `<dest>\.sounding\intake`.
+#[must_use]
+pub fn intake_area(dest: &Path) -> PathBuf {
+    dest.join(AREA).join(INTAKE)
+}
 /// Folders a build or a package manager makes again: not carried.
 const REGENERATED: [&str; 2] = ["node_modules", "target"];
 /// Paths named in one reason before it says how many more there are.
@@ -68,10 +83,11 @@ pub struct Intake {
     pub repos: Vec<Taken>,
 }
 
-/// Where `root` lands in the intake under `dest`: `<dest>\_entrada\<drive>\<rest>` (`B:\lensr` → `…\_entrada\B\lensr`).
+/// Where `root` lands in the intake under `dest`: `<dest>\.sounding\intake\<drive>\<rest>` (`B:\lensr` →
+/// `…\.sounding\intake\B\lensr`).
 #[must_use]
 pub fn staged_path(dest: &Path, root: &Path) -> PathBuf {
-    let mut out = dest.join(INTAKE);
+    let mut out = intake_area(dest);
     for c in root.components() {
         match c {
             Component::Prefix(p) => {
@@ -99,12 +115,15 @@ pub fn intake(
 ) -> Result<Intake, OrganizeError> {
     let folder_s = folder.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
-    if crate::release::under(&folder_s, &dest_s) || crate::release::under(&dest_s, &folder_s) {
+    let own_s = dest.join(AREA).to_string_lossy().into_owned();
+    // a folder under the destination may be carried (the leftovers of an older layout, such as D:\repos\_sin-origin);
+    // the destination itself, a folder that holds it and Sounding's own area may not
+    if crate::release::under(&dest_s, &folder_s) || crate::release::under(&folder_s, &own_s) {
         return Err(OrganizeError::Refused(format!(
-            "{folder_s} y el destino {dest_s} se solapan"
+            "{folder_s} contiene el destino {dest_s} o está en su área {own_s}"
         )));
     }
-    let area = dest.join(INTAKE);
+    let area = intake_area(dest);
     fs::create_dir_all(&area)?;
     let mut outer: Vec<&PathBuf> = roots
         .iter()
@@ -148,6 +167,26 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
         return t;
     }
     let ours = fs::read_to_string(&marker).is_ok_and(|s| s == t.root);
+    // On the same drive a move is a rename: the folder itself goes, every byte as it was, and nothing is left behind.
+    let mut note = None;
+    if delete && !staged.exists() && same_drive(root, staged) {
+        if let Some(parent) = staged.parent()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            t.why
+                .push(format!("no se pudo crear {}: {e}", parent.display()));
+            return t;
+        }
+        match fs::rename(root, staged) {
+            Ok(()) => {
+                (t.files, t.bytes) = tally(staged);
+                t.outcome = Carried::Moved;
+                return t;
+            }
+            // a rename the system refuses (a file held open, for one) falls back to the copy below
+            Err(e) => note = Some(format!("no se pudo renombrar y se copió: {e}")),
+        }
+    }
     let mut links = Vec::new();
     let mut clash = Vec::new();
     let mut failed = Vec::new();
@@ -226,6 +265,7 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
     push("no se pudieron copiar", &failed);
     push("no coinciden tras copiarlos", &differ);
     if !t.why.is_empty() {
+        t.why.extend(note);
         return t;
     }
     t.outcome = Carried::Copied;
@@ -235,7 +275,40 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
             Err(e) => t.why.push(format!("no se pudo borrar el origen: {e}")),
         }
     }
+    t.why.extend(note);
     t
+}
+
+/// Whether two paths are on the same drive, so that one can be renamed into the other.
+fn same_drive(a: &Path, b: &Path) -> bool {
+    let drive = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
+        _ => None,
+    };
+    drive(a).is_some() && drive(a) == drive(b)
+}
+
+/// The files below `dir` and their bytes, symbolic links not followed.
+fn tally(dir: &Path) -> (u64, u64) {
+    let (mut files, mut bytes) = (0, 0);
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(md) = fs::symlink_metadata(e.path()) else {
+                continue;
+            };
+            if md.is_dir() {
+                stack.push(e.path());
+            } else if md.is_file() {
+                files += 1;
+                bytes += md.len();
+            }
+        }
+    }
+    (files, bytes)
 }
 
 /// The file beside a copy that names the source it was made from: `<staged>.sounding-intake`.
@@ -297,6 +370,6 @@ mod tests {
     #[test]
     fn a_root_lands_under_its_drive_letter() {
         let p = staged_path(Path::new(r"D:\repos"), Path::new(r"B:\lensr\x"));
-        assert_eq!(p, PathBuf::from(r"D:\repos\_entrada\B\lensr\x"));
+        assert_eq!(p, PathBuf::from(r"D:\repos\.sounding\intake\B\lensr\x"));
     }
 }

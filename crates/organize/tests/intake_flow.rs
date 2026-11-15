@@ -39,15 +39,34 @@ fn a_repository_travels_whole_into_the_intake_and_leaves_where_it_was() {
     repo_with_commit(&p.join("sub"));
 
     let roots = vec![p.clone(), p.join("sub")];
-    let t = organize::intake(&src, &dest, &roots, true).expect("intake");
+    // a copy (no delete) leaves out what a build makes again
+    let t = organize::intake(&src, &dest, &roots, false).expect("copy");
     assert_eq!(t.repos.len(), 1, "the nested one travels inside its parent");
+    assert_eq!(
+        t.repos[0].outcome,
+        organize::Carried::Copied,
+        "{:?}",
+        t.repos
+    );
+    let staged = organize::staged_path(&dest, &p);
+    assert!(
+        staged.starts_with(dest.join(".sounding").join("intake")),
+        "{}",
+        staged.display()
+    );
+    assert!(
+        !staged.join("target").exists(),
+        "what a build makes again stays out"
+    );
+    assert!(p.exists(), "a copy deletes nothing");
+
+    let t = organize::intake(&src, &dest, &roots, true).expect("move");
     assert_eq!(
         t.repos[0].outcome,
         organize::Carried::Moved,
         "{:?}",
         t.repos
     );
-    let staged = organize::staged_path(&dest, &p);
     assert!(!p.exists(), "the source is gone");
     for kept in [
         ".env",
@@ -59,11 +78,44 @@ fn a_repository_travels_whole_into_the_intake_and_leaves_where_it_was() {
     ] {
         assert!(staged.join(kept).exists(), "{kept} travelled");
     }
-    assert!(
-        !staged.join("target").exists(),
-        "what a build makes again stays out"
-    );
     Repository::open(&staged).expect("the copy is a repository");
+}
+
+/// On the same drive a move is a rename: the folder goes whole, what a build made included, and nothing is copied.
+#[test]
+fn on_the_same_drive_a_move_renames_the_folder_into_the_intake() {
+    let dest = scratch("rename-dest");
+    // a leftover of an older layout under the destination itself
+    let old = dest.join("_sin-origin");
+    let p = old.join("proj");
+    repo_with_commit(&p);
+    fs::create_dir_all(p.join("target")).expect("mkdir");
+    fs::write(p.join("target").join("x.bin"), "built").expect("write");
+
+    let t = organize::intake(&old, &dest, std::slice::from_ref(&p), true).expect("move");
+    assert_eq!(
+        t.repos[0].outcome,
+        organize::Carried::Moved,
+        "{:?}",
+        t.repos
+    );
+    let staged = organize::staged_path(&dest, &p);
+    assert!(!p.exists());
+    assert!(
+        staged.join("target").join("x.bin").exists(),
+        "a rename takes the folder whole"
+    );
+    assert!(t.repos[0].files >= 2, "{:?}", t.repos);
+
+    let inside = organize::intake_area(&dest);
+    assert!(
+        organize::intake(&inside, &dest, &[], true).is_err(),
+        "Sounding's own area is never carried"
+    );
+    assert!(
+        organize::intake(&dest, &dest, &[], true).is_err(),
+        "nor the destination itself"
+    );
 }
 
 #[test]
