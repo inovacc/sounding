@@ -1,385 +1,302 @@
-# One destination and `sounding repo`
+# One destination: emptying the old folders of `D:\repos`
 
 *   **Author:** Dyam Marcano
-*   **Status:** Draft
+*   **Status:** Draft, revision 2 (rewritten from the Goldfish review in
+    [`2026-11-15-destination-and-repo.review/`](2026-11-15-destination-and-repo.review/consolidated_review_report.md))
 *   **Date:** 2026-11-15
+*   **Companion:** [`2026-11-15-sounding-repo.md`](2026-11-15-sounding-repo.md) (`sounding repo`, split out of
+    revision 1)
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-`D:\repos` is meant to be the one place that holds every repository the person owns, so that any other copy can be
-deleted. Today it is not one shape: next to the organization folders (`D:\repos\<org>\<repo>`) it holds ten
-top-level working folders (`_archives`, `_archivos`, `_entrada`, `_ledger`, `_loose-git`, `_mirrors`, `_origen`,
-`_otros`, `_sin-origin`, `_staging`) left by an earlier consolidation done with scripts (2026-11-07 to 2026-11-13) and
-by today's first intake. This design gives the destination a single shape, empties those folders into it, moves
-their records into Sounding's index, and adds `sounding repo` (list, clone, commit, push, new with templates) so that
-day-to-day repository work goes through Sounding and the index stays current.
+`D:\repos` is the destination: the one place that holds every repository the operator owns, so that any other copy can
+be deleted. Next to its organization folders (`D:\repos\<org>\<repo>`) it still holds ten folders whose names start
+with `_`. They are left from a consolidation done with scripts (2026-11-07 to 2026-11-13) and from the first version of
+the intake. This design empties them with commands that already exist. The only code change is to the rule for which
+folders `move` accepts as a source and which repositories count as holding a source. The operator gets one layout:
+organization folders and `.sounding`.
+
+**Terms.** *Sounding* is the application (CLI `sounding`). *Organizar* is its crate `organize`, which plans where each
+repository goes (`plan`), writes it there (`apply`) and judges which source copies may be deleted (`keep`, `move`).
+*The index* is Sounding's SQLite database of every repository it has read. *Intake* is `sounding intake`, which carries
+whole repository folders into `<dest>\.sounding\intake\<drive>\<path>` (built 2026-11-15). *Warden* is the operator's
+tool for secrets. *Lumi* is Sounding's assistant; in this design it only proposes, through `sounding move-review`, and
+Sounding's own check decides.
 
 ## The Problem
 
-The operator's words (2026-11-15): «No necesito que estén todas sueltas en ese directorio. Puede ser inclusive una base
-de datos … si necesitas hacer una carpeta, el nombre tiene que ser en inglés y estar bien separado de los
-repositorios». And: «cuando yo dé por CLI … repo list, o repo clone, él haga el clonaje … Cuando hago commit, push,
-quiero que Sounding lo haga. Y cuando le dé new, él haga un bootstrap … con algún template».
+The operator, 2026-11-15: «No necesito que estén todas sueltas en ese directorio … si necesitas hacer una carpeta, el
+nombre tiene que ser en inglés y estar bien separado de los repositorios» (*"I don't need them all loose in that
+folder … if you need a folder, its name must be in English and well separated from the repositories"*).
 
-What is in the ten folders, measured 2026-11-15 with `sounding map` and `sounding states` on the proof index
-(`D:\cargo-target\sounding-organize\proof\appdata-full\Sounding\index.sqlite`):
+Measured 2026-11-15 on a copy of the index made from a full scan
+(`D:\cargo-target\sounding-organize\proof\appdata-full\Sounding\index.sqlite`), with `sounding states` and `sounding
+map`. A row is an indexed repository; folders git could not read are counted apart. Step 1 of the runbook scans each
+folder into the index the CLI uses, and its counts replace these.
 
-| Folder | Created | Holds | Indexed rows |
+| Folder | Holds | Indexed repositories | Unreadable |
 |---|---|---|---|
-| `_origen` | 11-13 | 39 copies of whole folders (`B-amber_project`, `B-archive`, …, `mirror\orgs\…`) | 1002 (908 with origin, 59 without origin with commits, 35 unborn, 7 unreadable) |
-| `_sin-origin` | 11-08 | 286 repositories with no remote | 286 (264 with commits, 22 unborn) |
-| `_staging` | 11-07 | 451 entries (`acer-projects-*`, `orgs`, `database.db`, …) | 84 (72 with origin, 12 without, 1 unreadable) |
-| `_otros` | 11-09 | repositories of other hosts: `codeberg.org`, `127.0.0.1-3000` | 4 (+1 unreadable) |
-| `_loose-git` | 11-12 | 6 bare `.git` folders from `03_Development` | 0 |
-| `_mirrors` | 11-11 | 5 bare mirrors (ghidra, codegraph, betterleaks, cloudflared, gate) | 0 |
-| `_archivos` | 11-09 | files and code outside any repository: `downloads` 20.8 GB, `gmail-ingestor-data` 6.2 GB, `others`, `acer`, `corporate.7z`, `qr_comm` | 0 |
-| `_archives` | 11-07 | one compressed file under `dyammarcano` (14.5 MB) | 0 |
-| `_ledger` | 11-07 | the earlier consolidation's records: `consolidation.db`, `consolidation.csv` (3644 lines), `unpack-moved.csv` (85 716), `unpack-analysis.csv` (85 065), `inventories\*`, `INFORME-2026-11-09.md`, `d-keys.json` | 0 |
-| `_entrada` | 11-15 | today's intake: `B\lensr` (4 repositories) | 4 |
+| `_origen` | 39 copies of whole folders (`B-amber_project`, `B-archive`, …, `mirror\orgs\…`) | 1002: 908 with origin, 59 without origin with commits, 35 without commits | 7 |
+| `_sin-origin` | repositories with no remote | 286: 264 with commits, 22 without | 0 |
+| `_staging` | 451 top-level entries (`acer-projects-*`, `orgs`, `database.db`, …) | 84: 72 with origin, 12 without | 1 |
+| `_otros` | repositories of `codeberg.org` and `127.0.0.1:3000` | 4 | 1 |
+| `_entrada` | the first intake version's output: `B\lensr` | 4 | 0 |
+| `_loose-git` | 6 bare repositories from `03_Development` | 0 (not scanned) | — |
+| `_mirrors` | 5 bare mirrors (ghidra, codegraph, betterleaks, cloudflared, gate) | 0 (not scanned) | — |
+| `_archivos` | files outside any repository: `downloads` 20.8 GB, `gmail-ingestor-data` 6.2 GB, `others`, `acer`, `corporate.7z`, `qr_comm` | 0 | — |
+| `_archives` | one compressed file under `dyammarcano` (14.5 MB) | 0 | — |
+| `_ledger` | the scripts' records: `consolidation.db`, four CSV files (`consolidation`, `unpack-moved`, `unpack-analysis`, `mapa-borrado-archivos`), `inventories\*`, `INFORME-2026-11-09.md`, `d-keys.json` | 0 | — |
 
-Only `_entrada` was made by Sounding's code; the other nine are named nowhere in it. A repository under `_origen` or
-`_sin-origin` may or may not also be at its `<org>\<repo>`; until Sounding decides, the person cannot tell which copy
-is the real one, which is the problem the destination exists to end.
+A repository under `_origen` or `_sin-origin` may or may not also be at its `<org>\<repo>`. Until Organizar judges it,
+the operator cannot tell which copy is the real one.
 
-`gh` covers clone, push and new on GitHub, but it knows nothing of the index: a clone with `gh` lands wherever the
-terminal is, a second copy of a repository already on disk is made without warning, and the index learns of none of
-it until the next scan.
+Two facts of the code block the obvious route (`sounding move D:\repos\_origen --dest D:\repos --delete`):
+
+*   `move` runs the plan and `apply` before any check. The only overlap guard is in `judge`
+    (`crates/organize/src/keep.rs:188`), which runs after `apply` has written (`crates/cli/src/lib.rs:1222-1273`).
+*   `judge` counts every indexed row under the destination as a possible holder (`keep.rs:209`). `candidates`
+    (`keep.rs:595-617`) adds any of them with the same origin or root commit. A source under the destination
+    would hold itself, and a copy in `_origen` would be "held" by its twin in `_sin-origin`. With `--delete`, both
+    would be deleted without either reaching `<org>\<repo>`.
 
 ## Goals
 
-*   The top level of the destination holds only organization folders, host folders for repositories not on GitHub,
-    and one folder that is Sounding's: `.sounding`. Measured by listing the destination's top level.
-*   Each of `_origen`, `_sin-origin`, `_staging`, `_otros`, `_loose-git`, `_mirrors` ends with 0 repositories in the
-    index (`sounding states <folder>`) and is removed once empty; every repository it held is at its
-    `<org>\<repo>` with its refs, stashes and uncommitted work, or is named with the reason it stays.
-*   The records of `_ledger` are rows in the index, readable with a Sounding command, and the folder itself is gone
-    from the top level.
-*   `_archivos` and `_archives` sit under `.sounding\files`, byte for byte.
-*   `sounding repo list | clone | commit | push | new` work from any terminal, and each leaves the index current
-    for the repositories it touched.
-*   `sounding repo new` offers a list of templates, each described by what Sounding read in it (stack, kind, GitHub
-    workflows, gates, release life cycle, how it builds), and creates the new repository from the chosen one.
+*   The top level of `D:\repos` holds only organization folders and `.sounding`, with one named exception: `_ledger`
+    holding only `d-keys.json` until Warden takes it. Measured by listing the top level.
+*   `sounding states D:\repos\<old folder>` gives 0 rows for every old folder. Every repository it held is at its
+    `<org>\<repo>`, with its refs, stashes and uncommitted work. Otherwise it waits in `.sounding\intake`, and
+    `sounding keep <its folder> --dest D:\repos` names the reason.
+*   What is not a repository sits under `.sounding\files\<English name>`, renamed, not copied.
+*   No source is deleted unless a repository at `<dest>\<org>\<repo>` holds every object it reaches and its
+    uncommitted files.
 
 ## Non-Goals
 
-*   Turning the code that has no repository (`_archivos\downloads`: 2256 code files) into repositories. That is
-    Organizar's `join`, a later design.
-*   Lumi as the move expert (BACKLOG B-25): branch reorganization, workstreams, data normalization. This design uses
-    what exists (`move-review`, a closed decision per waiting repository) and leaves the expert role to its own
-    design.
-*   `B:\platform` and `B:\platform-worktrees`. The operator said they stay («se quedan»); whether a «mover» of B:
-    includes them is not decided here.
-*   Hosts other than github.com for `repo clone` and `repo new`.
-*   Other operating systems (Windows first).
+*   Host folders (`<dest>\<host>\<org>\<repo>`). `docs/ORGANIZE.md` R-1 and R-11 stay: a repository of another host
+    goes to `<dest>\<org>\<repo>`, with the host kept in its key and the `-2` suffix on a name collision.
+*   A `provenance` table. The scripts' ledger is a closed record and stays a file. Every move made by this design is
+    recorded in `organize_journal` and in each `copia/<slug>` ref (ORGANIZE §3.8, R-14).
+*   Turning code outside repositories (`_archivos\downloads`) into repositories (Organizar's `join`, later).
+*   Lumi as the move expert (BACKLOG B-25).
+*   `B:\platform` and `B:\platform-worktrees`: the operator said they stay («se quedan»).
+*   A backup of `D:`. Every copy this design deletes is on `D:` too, so deleting it does not change what a loss of the
+    drive would cost. That exposure exists today and is named under Risks.
 
 ## Open Questions
 
-*   **Where `repo new` creates**: today `sounding new` creates at `<home>\<org>\<name>`, the home being
-    `B:\platform`. Should a new project go to the destination instead? Kept at the home until the operator says.
-*   **`d-keys.json`**: its name suggests keys. Sounding does not read it and does not move it; it goes to Warden by the
-    operator's rule for secrets. Until then `_ledger` cannot be removed, only emptied of everything else.
-*   **`_staging`'s 367 unindexed entries**: 451 entries, 84 indexed. Which of the other 367 are repositories never
-    scanned and which are files is not known until the folder is scanned.
-*   **BUG-19** (a `wip` ref name that collides with refs beneath it, seen on `maildrop`) can stop an apply on
-    `_sin-origin`, whose copies are the ones with `copia/repos-_sin-origin-*` refs. It is fixed before Stage C below.
+*   **BUG-19** (`docs/BUGS.md`): an apply into `D:\repos\dyammarcano\maildrop` failed on a `wip` ref name with refs
+    beneath it. The code path that chose the name is not traced. Phase 2 reproduces it as a failing test from that
+    target's refs, read-only. `_sin-origin` is not moved before Phase 2 lands.
+*   **The bare repositories** of `_loose-git` and `_mirrors`. ORGANIZE §7 puts bare repositories out of Organizar's
+    scope, but the plan names them (`group.rs:324`) and `apply` handles a bare target (`apply.rs:1271`). The dry run
+    of step 3 shows whether the plan gives them an action. If it does, they move like any other. If it does not,
+    they stay in `.sounding\intake`, named, and §7 is unchanged.
 
 ## Critical User Journeys (CUJs)
 
-### CUJ 1: The destination is one shape
+### CUJ 1: An old folder is emptied
 
-*   **Given**: the destination `D:\repos` with the ten folders above and the setting `destination = D:\repos`.
-*   **When**: the person runs the emptying stages below, folder by folder.
-*   **Then**: `D:\repos` lists only organization folders, host folders and `.sounding`; each old folder is gone or
-    holds only what is named with a reason; `sounding states` on each old folder gives 0 rows.
+*   **Given**: `D:\repos\_otros` with 4 indexed repositories, the setting `destination = D:\repos`, Phase 1 landed.
+*   **When**: the operator runs the runbook steps 1-5 on it.
+*   **Then**: `sounding states D:\repos\_otros` gives 0 rows. Each repository is at `D:\repos\<org>\<repo>`, or
+    waits under `D:\repos\.sounding\intake\D\repos\_otros\…` with its reason. The folder is gone.
 
-### CUJ 2: Clone without making another copy
+### CUJ 2: A copy elsewhere under the destination does not count
 
-*   **Given**: a repository on GitHub.
-*   **When**: the person runs `sounding repo clone owner/name`.
-*   **Then**: if the index holds it on disk, nothing is cloned and Sounding says where it is (and, when no copy is
-    under the destination, the `sounding move` that brings it). Otherwise it is cloned to
-    `<destination>\<org>\<name>`, with `upstream` for a fork, and indexed.
+*   **Given**: two identical copies of a repository, one in `.sounding\intake\D\repos\_origen\x` and one in
+    `D:\repos\_sin-origin\x`, and nothing at its `<org>\<repo>`.
+*   **When**: `sounding move D:\repos\.sounding\intake\D\repos\_origen --dest D:\repos --delete`.
+*   **Then**: the plan brings `x` to `<org>\<repo>`. The intake copy is deleted only after that copy holds it. The
+    `_sin-origin` copy never counts as holding it.
 
-### CUJ 3: Commit and push through Sounding
+### CUJ 3: `repo clone` sees an old-folder copy as out of place
 
-*   **Given**: the current folder is a repository with changes.
-*   **When**: the person runs `sounding repo commit -m "…"` and then `sounding repo push`.
-*   **Then**: git makes the commit and pushes the current branch (setting its upstream when it has none); the index row
-    of that repository shows the new HEAD and no uncommitted files.
-
-### CUJ 4: A new project from a template
-
-*   **Given**: at least one template is registered (a repository marked as a template on GitHub, or added with
-    `sounding repo template add`).
-*   **When**: the person runs `sounding repo new` and picks «Tauri desktop» from the list.
-*   **Then**: the list showed, per template, its stack and kind, its workflows and what they run (gates), how it
-    releases and how it builds; the new repository exists on GitHub (private by default) and at its local place,
-    with the template's files, its name in the declared places, one commit on `main`, and it is indexed.
+*   **Given**: the only copy of `acme/tool` is in `D:\repos\_origen\…`.
+*   **When**: `sounding repo clone acme/tool`.
+*   **Then**: nothing is cloned. Sounding says where the copy is and names the `sounding move` that brings it
+    (BUG-21).
 
 ## Technical Plan (Architecture)
 
-### The shape of the destination
+### The layout
 
 ```text
 D:\repos\
-  <org>\<repo>\              every GitHub repository (org and repo as Organizar names them)
-  <host>\<org>\<repo>\       a repository of another host; <host> keeps its dot ("codeberg.org") or,
-                             for "host:port", becomes "host-port" ("127.0.0.1-3000")
+  <org>\<repo>\             every repository (ORGANIZE R-11; without origin: <owner without origin>\<folder>)
   .sounding\
-    intake\<drive>\<path>\   what is being carried and not yet imported (built 2026-11-15)
-    files\<what>\            what is not a repository: archives, data, code outside repositories
+    intake\<drive>\<path>\  carried and not yet imported, or waiting with a reason
+    files\<name>\           what is not a repository
 ```
 
-`.sounding` cannot be an organization: no GitHub account name starts with a dot. A host folder cannot be one either:
-account names have no dot. Records (where each repository came from, what was moved, what was refused) are rows in
-the index, not folders.
+No GitHub account name starts with `.` or `_`. GitHub allows only letters, digits and inner hyphens, so `.sounding`
+and the old folders can never be organizations.
 
-### Emptying the old folders
+### One rule: the canonical place
 
-Every old folder is already on the destination's drive, so a move needs no copy for safety. The stages per folder:
+New in `crates/organize/src/release.rs`, beside `under`:
 
-1.  **Scan.** `sounding scan <folder>` so the index holds every repository in it (needed for `_loose-git`,
-    `_mirrors` and `_staging`, whose repositories are not all indexed).
-2.  **Move.** `sounding move <folder> --dest D:\repos --delete`: Organizar plans each project into
-    `<org>\<repo>` (creating it, or adding to the one there the refs, stashes and uncommitted work it lacks), applies,
-    then deletes each source the destination fully holds. Today `move` refuses a folder under the destination
-    (`crates/organize/src/keep.rs:188`). The guard changes to refuse only what can collide: the folder is the
-    destination, holds it, lies in `.sounding`, or is or contains a target of the plan.
-3.  **Review.** For what waits, `sounding move-review <folder> --dest D:\repos` asks Lumi for one closed decision per
-    repository; Sounding applies only what its own check lets go.
-4.  **Leftovers.** What is not a repository moves by rename to `.sounding\files\<old folder name>\…`; an empty folder
-    is removed.
-
-Order: `_loose-git` and `_mirrors` (11 bare repositories, smallest), `_otros` (needs host folders), `_sin-origin`,
-`_staging`, `_origen` (largest). Then `_archives` and `_archivos` (rename only), then `_ledger`, then `_entrada`
-(rename to `.sounding\intake`).
-
-### Records into the index
-
-New index table `provenance` (one row per fact the old consolidation recorded):
-`(id, recorded_at, source_kind, repo_key, source_path, dest_path, kind, result, detail, imported_from)`.
-`sounding provenance import <folder>` reads `consolidation.db` (tables `ledger`, `copies`, `archives`,
-`archive_roots`, `repos`, `runs`) read-only, and the CSV files beside it, and writes their rows; it skips any file
-whose name contains `key`, `secret`, `token` or `password` and lists what it skipped. `sounding provenance <path or
-repo>` answers where something came from. After a successful import the folder (minus what was skipped) moves to
-`.sounding\files\_ledger`.
-
-### `sounding repo`
-
-```text
-sounding repo list [owner]            GitHub's listing + where each repository is on this machine   (built)
-sounding repo clone <repo> [--dest]   clone plan from the shared crate, run by github::gitcli,
-                                      into <destination>\<org>\<repo>, then indexed                  (built)
-sounding repo commit -m <msg> [--all] [--repo <r>]   git commit in the repository, then re-indexed
-sounding repo push [--repo <r>]       push the current branch (-u origin <branch> when it has no upstream),
-                                      never a force push, then re-indexed
-sounding repo template add <repo> | list | remove <name>
-sounding repo new [name]              pick a template from a list, then today's `sounding new` questions
+```rust
+/// `root` is a repository in its place: exactly `<dest>\<org>\<repo>`, `org` starting with a letter or digit.
+pub fn canonical(root: &str, dest: &str) -> bool
+/// A folder `move`, `keep` and `move-review` may judge against `dest`: outside it, or inside `<dest>\.sounding\intake`.
+pub fn source_allowed(folder: &Path, dest: &Path) -> Result<(), String>
 ```
 
-All git execution is in the shared crate's `gitcli` module (`B:\platform\inovacc-shared\github\src\gitcli.rs`, built
-2026-11-15 with `clone`); `commit` and `push` are added there. Sounding never puts a token on a command line; git asks
-its credential helper, as for `gh`.
+It applies in four places:
 
-### Templates
+1.  **Holders.** `judge` filters `held` with `canonical(&r.root, &dest_s)` instead of `under` (`keep.rs:209`).
+    `candidates` then sees only canonical rows. Its first two candidates (`dest\org\repo` and `dest\owner\name`) are
+    canonical by construction. The re-check before deletion goes through the same `judge`, so it inherits the rule.
+    A source can no longer hold itself: a judged folder is never at `<dest>\<org>\<repo>`, because
+    `source_allowed` refuses that.
+2.  **The guard before writing.** `plan_into` (`plan.rs:256`) sets `plan.refused` from `source_allowed`. `Cmd::Move`
+    already bails on `refused` before `apply_part`, so nothing is written for a refused folder.
+3.  **The guard in `judge`.** The overlap check at `keep.rs:188` becomes `source_allowed`. `keep` and
+    `move-review` (`crates/app/src/move_review.rs:69`) call `moving_out`, so they get it without an edit.
+4.  **`repo clone`.** `repocmd::already_here` (`repocmd.rs:150`) uses `canonical` in place of `starts_with`
+    (BUG-21).
 
-A template is a repository. It is registered either because GitHub marks it as a template (`is_template`, read by
-`repo list`) or by `sounding repo template add <repo>`. Each registration is a row in a new index table `templates`
-`(name, repo_key, root, stack, kind, summary, facts_json, analysed_at)`; the repository stays the source of truth and
-the row is what Sounding read in it. The analysis reads the template's local clone (cloned to the destination by
-`repo clone` when absent):
+`source_allowed` still refuses the destination itself, a folder that holds it, and anything in `.sounding` outside
+`intake`. Old folders are therefore never judged in place: they are carried into the intake first, which on the same
+drive is a rename (`intake.rs:7-8`), and intake already accepts a folder under the destination (`intake.rs:119-121`).
 
-*   stack and kind from its manifests (`Cargo.toml` and its dependencies: `tauri`, `eframe`/`egui`, `ratatui`;
-    `go.mod`; `package.json`), as `crates/project` already does for `sounding new`;
-*   workflows: each `.github/workflows/*.yml`, its triggers (push, pull request, tag pattern) and the commands its
-    steps run;
-*   gates: the commands among those that check (format, lint, test, audit);
-*   life cycle: a workflow triggered by a tag, and the tag pattern; where the version is kept;
-*   how it builds: the build commands of its workflows, or of `Taskfile.yml`, or of its `AGENTS.md` command table.
+### A `wip` name already present
 
-The list in `repo new` (the shared crate's prompter `select`) shows one line per template: name, stack and kind,
-gates, release, build. Creation: when the template is on GitHub, GitHub generates the new repository from it
-(`repo_create` with `template`), then `repo clone` brings it to its place; otherwise the template's tracked files are
-copied into a new repository. In both cases a file `.sounding-template.toml` in the template, when present, names the
-tokens to replace (for example the crate name) and the files they are in; without it nothing is renamed. Then one
-commit on `main`, the push, and the index.
+`wip_add` (`plan.rs:997-1017`) picks the first free `copia/<slug>/wip[-n]`. When that name exists, it returns
+`None`, and the uncommitted work is not planned. The rule becomes:
+
+*   if the existing ref points at the same commit, the work is already brought (ORGANIZE R-18), and nothing is added;
+*   if it points at another commit, the name is taken, and `wip_add` tries the next number.
+
+### The runbook
+
+Per folder, in this order: `_otros`, `_entrada`, `_loose-git`, `_mirrors`, `_staging`, `_origen`, and
+`_sin-origin` after Phase 2. `F` is the folder.
+
+1.  `sounding scan D:\repos\F`. Pass: `sounding states D:\repos\F` lists every repository `sounding map
+    D:\repos\F` finds.
+2.  `sounding intake D:\repos\F --dest D:\repos --delete`. Each repository folder is renamed to
+    `D:\repos\.sounding\intake\D\repos\F\…` and re-indexed there, and its old row is removed (`lib.rs:1179-1193`).
+    Pass: `sounding states D:\repos\F` gives 0 rows.
+3.  `sounding move D:\repos\.sounding\intake\D\repos\F --dest D:\repos`, without `--delete`. This applies and prints
+    each verdict, and deletes nothing. The operator reads the `espera` (waiting) reasons.
+4.  The same command with `--delete`. `apply` skips what is already done (R-18), and each `se va` (goes) source is
+    deleted after its re-check. For what still waits: `sounding move-review` (Lumi proposes, the check decides).
+5.  What is left in `D:\repos\F` is not a repository (0 rows). It is renamed with `Move-Item` to
+    `D:\repos\.sounding\files\<name>`: `_staging` → `staging-2026-11-07`, `_origen` → `copies-2026-11-13`. An empty
+    folder is removed.
+
+Then, by rename only: `_archivos` → `.sounding\files\loose-files`, `_archives` → `.sounding\files\archives`. Last,
+`d-keys.json` goes to Warden (the operator's act), and then `_ledger` → `.sounding\files\ledger-2026-11`.
 
 ### Data flow
 
 ```text
-old folder ──scan──▶ index ──plan_into──▶ apply (writes only under <dest>\<org>\<repo>)
-                                       └─▶ moving_out --delete (deletes a source only when <dest> holds all of it)
-                                       └─▶ move-review (Lumi, proposal only)
-_ledger ──provenance import──▶ index.provenance
-repo clone/commit/push/new ──github crate (API + gitcli)──▶ repository ──store_read──▶ index
+D:\repos\F ──intake (rename)──▶ .sounding\intake\D\repos\F ──plan_into──▶ apply ──▶ <dest>\<org>\<repo>
+                                                                └──▶ moving_out: holders = canonical rows only
+                                                                      └──▶ --delete: source removed after re-check
 ```
 
 ## Alternatives Considered
 
-### Alternative A: Carry the old folders into `.sounding\intake` first, then import
+### Alternative A: Allow any folder under the destination as a source (revision 1)
 
-*   **Pros**: one pipeline for every source, on any drive.
-*   **Cons**: for folders already on the destination's drive it is a rename that gains no safety; it makes paths like
-    `.sounding\intake\D\repos\_sin-origin\x` and one more step per folder.
-*   **Reason for Rejection**: Rejected by author: intake exists to get a repository off a drive at risk quickly and
-    whole; these are already on the destination's drive.
+*   **Pros**: no intake step per folder.
+*   **Cons**: telling a holder from a source then needs a classifier of the old folder names, which the code never
+    mentions. Until every old folder is gone, a twin in another old folder holds a source.
+*   **Reason for Rejection**: the intake route needs one prefix test and costs one same-drive rename per repository.
 
-### Alternative B: Keep the old folders and hide them under `.sounding`
+### Alternative B: Hide the old folders under `.sounding` as they are
 
-*   **Pros**: one rename per folder, immediate.
-*   **Cons**: the duplicate copies stay; the person still cannot tell which copy is the real one.
-*   **Reason for Rejection**: Rejected by author: it moves the problem out of sight without ending it.
+*   **Pros**: one rename per folder.
+*   **Cons**: the duplicates stay, and which copy is real stays unknown.
+*   **Reason for Rejection**: it does not meet the second goal.
 
-### Alternative C: Use `gh` for clone, push and new
+### Alternative C: Import the ledger into an index table
 
-*   **Pros**: nothing to build.
-*   **Cons**: no index update, no check for a copy already on disk, clones land wherever the terminal is.
-*   **Reason for Rejection**: Rejected by author: those three gaps are what the operator asked Sounding to close.
+*   **Pros**: one query answers where an old copy came from.
+*   **Cons**: a schema, an importer, credential stripping on URL columns, and an idempotence key, all for a closed
+    record. The journal already covers every move from now on.
+*   **Reason for Rejection**: no question the operator has asked needs it. If one does, the file is still there.
 
-### Alternative D: Templates as folders inside Sounding
+### Alternative D: Host folders for repositories of other hosts
 
-*   **Pros**: no repository to keep per template.
-*   **Cons**: a template could not have its own CI proving it builds; it would change only with Sounding.
-*   **Reason for Rejection**: Rejected by author: the operator described a template as «un repositorio específico de
-    alguna tarea».
+*   **Pros**: no name collision between owners of different hosts.
+*   **Cons**: it amends ORGANIZE R-1 and R-11 and needs plan code at `plan.rs:1131/1294/1387` and `keep.rs:602`,
+    for 4 repositories.
+*   **Reason for Rejection**: the `-2` suffix already handles a collision.
 
 --------------------------------------------------------------------------------
 
 ## Non-Functional Requirements
 
-*   **Data loss**: every deletion in this design is Organizar's existing check (`moving_out`: the destination holds
-    every object the source's refs, stashes and HEAD reach, and its uncommitted files, checked again just before the
-    deletion). Renames on one drive move bytes, they do not copy them. No step deletes a file that is not a
-    repository source, except an empty folder.
-*   **Secrets**: `provenance import` reads no file whose name suggests a secret; `d-keys.json` is not read or moved.
-    No token on a command line.
-*   **Performance**: `repo list` took 2 min 9 s for 15 repositories (BUG-20: the shared crate pages through every
-    repository before applying the limit); fixed in the shared crate when there is no client-side filter.
-*   **Rollback**: a move is undone only from the destination (the source is gone); `apply` journals each step in the
-    index. A rename is undone by renaming back.
+*   **Data loss.** A deletion needs a canonical holder of every object the source's refs, stashes and HEAD reach,
+    and of its uncommitted files. Organizar's existing holds also apply: a source with ignored files that are not
+    regenerable waits (`keep.rs:474`), and so does one with a repository inside it that the index does not hold.
+    Each check runs again just before the deletion. Renames on one volume change directory entries only.
+*   **Secrets.** Sounding opens, reads and moves no file of `_ledger`. `d-keys.json` goes to Warden by the
+    operator.
+*   **Run time.** `move` computes the whole plan and then scopes it (`plan_into` → `scoped`). BUG-13 measured
+    about 34 minutes for a whole plan, and BUG-1 about 26 minutes for an apply. Each folder therefore costs about
+    an hour for steps 3-4, run once each. One folder runs at a time. A run that stops is run again: `apply` skips
+    the steps already done and `judge` reads the disk afresh.
+*   **Rollback.** A rename is undone by renaming back. A deleted source is gone, and only the copy at
+    `<org>\<repo>` remains. Step 3 exists so the operator reads every verdict before step 4 deletes.
 
---------------------------------------------------------------------------------
+## Risks
 
-### Additional Resources
-
-*   [`AGENTS.md`](../../AGENTS.md) (boundaries: what may write to a repository)
-*   [`docs/ORGANIZE.md`](../ORGANIZE.md) (Organizar)
-*   [`docs/BACKLOG.md`](../BACKLOG.md) B-24, B-25, B-26; [`docs/BUGS.md`](../BUGS.md) BUG-19, BUG-20
-*   `D:\repos\_ledger\INFORME-2026-11-09.md` (the earlier consolidation's report)
-
-### Future Improvements
-
-*   **Lumi as the move expert** (B-25): branches merged or reorganized, workstreams, data outside git.
-*   **Code outside repositories** in `.sounding\files` turned into repositories by Organizar.
+*   **Losing the `D:` drive.** After this design, 345 repositories without a remote (286 + 59) exist only on `D:`.
+    They did before as well: the copies deleted here are on `D:` too. A second copy elsewhere (bundles or a backup)
+    is a separate decision.
+*   **A twin outside the destination.** A copy on another drive is never a holder, because holders are canonical
+    rows only. Such a copy is left in place.
 
 --------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-Already built and pushed (2026-11-15): `.sounding\intake` and same-drive rename (Sounding `1c92d83`);
-`github::gitcli::clone` (shared crate `5664af9`); `sounding repo list` and `repo clone`, setting `destination`
-(Sounding `0226e27`).
+Already built (2026-11-15): intake into `.sounding\intake` with same-drive rename (`1c92d83`); `repo list` and
+`repo clone` with the setting `destination` (`0226e27`).
 
-### Target Files to Create/Modify
+### Phase 1: the canonical place
 
-#### 1. `crates/organize/src/keep.rs` (Modify)
+One commit. The tree builds and its tests pass at the end.
 
-*   **Type / Scope**: Rust library, Organizar.
-*   **Proposed Changes**: the overlap guard of `judge` (line 188) refuses a folder that is the destination, holds
-    it, or lies in `<dest>\.sounding`; a folder under the destination is allowed. Before deleting, a source that is
-    a target of the plan is never deleted.
+| File | Change |
+|---|---|
+| `crates/organize/src/release.rs` | `canonical`, `source_allowed`, with unit tests: `<d>\acme\tool` yes; `<d>\_origen\x\y`, `<d>\.sounding\intake\D\x`, `<d>\acme\tool\sub` no; `source_allowed` refuses `<d>`, a parent of `<d>`, `<d>\_origen`, `<d>\.sounding\files\x`, and accepts `<d>\.sounding\intake\D\x` and a folder on another drive |
+| `crates/organize/src/keep.rs` | `held` by `canonical`; the overlap guard → `source_allowed` |
+| `crates/organize/src/plan.rs` | `plan_into` sets `refused` from `source_allowed`; `wip_add`'s same-commit and other-commit rule |
+| `crates/organize/tests/keep_flow.rs` | CUJ 2 as a test: two identical copies, under `<d>\.sounding\intake\D\_x` and `<d>\_y`, nothing canonical; `moving_out(…, delete=true)` deletes nothing and both stay `espera`. It must fail on today's code |
+| `crates/organize/tests/intake_flow.rs` | after intake of `<d>\_x`, `move` on the intake brings the repository to `<d>\<org>\<repo>`, and a second run with `delete` removes the intake copy |
+| `crates/cli/src/repocmd.rs` | `already_here` by `canonical`; the existing test gains a copy at `<d>\_origen\…`, which must name the `move` |
+| `docs/ORGANIZE.md` | R-12 amendment: a source inside the destination is accepted only under `.sounding\intake`; holders are canonical rows; R-18 for an existing `wip` name; rev bump |
+| `AGENTS.md` | `keep --delete` boundary: "it never writes under the destination" becomes "under the destination it deletes only sources in `.sounding\intake`"; rev bump |
+| `docs/BUGS.md` | BUG-21 closed with its test |
 
-#### 2. `crates/organize/src/plan.rs` (Modify)
+### Phase 2: BUG-19
 
-*   **Type / Scope**: Rust library, Organizar.
-*   **Proposed Changes**: `plan_into` refuses an item whose target lies under `folder` (or `folder` under it).
-    Target naming for a key whose host is not `github` becomes `<dest>\<host folder>\<org>\<repo>` (`host:port` →
-    `host-port`). BUG-19: trace where the `wip` name that ignores refs beneath it is chosen, and make every ref name
-    the plan adds pass the same collision check as `wip_add`.
+A failing test built from the ref names of `D:\repos\dyammarcano\maildrop` (read with `sounding refs`), then the fix
+at the path it shows, in `crates/organize/src/plan.rs`. Done when the test fails before the fix and passes after.
+`_sin-origin` waits for this phase.
 
-#### 3. `crates/organize/tests/keep_flow.rs` (Modify)
+### Phase 3: the runbook
 
-*   **Type / Scope**: integration tests.
-*   **Proposed Changes**: a folder under the destination is moved into `<org>\<repo>` and deleted; the destination
-    itself, `.sounding` and an organization folder that holds targets are refused; a repository of `codeberg.org`
-    lands at `<dest>\codeberg.org\<org>\<repo>`; the BUG-19 shape (refs `x/wip-1` and `x/wip/y` in the target) plans
-    a free name.
-
-#### 4. `crates/index/src/lib.rs` (Modify)
-
-*   **Type / Scope**: SQLite index.
-*   **Proposed Changes**: migrations for `provenance` and `templates` (columns above); `add_provenance(rows)`,
-    `provenance_of(path or key)`, `set_template`, `templates()`, `remove_template`.
-
-#### 5. `crates/cli/src/provenance.rs` (Create)
-
-*   **Type / Scope**: CLI module.
-*   **Proposed Changes**: `import(idx, folder)`: opens `consolidation.db` read-only, maps each table's rows to
-    `provenance` rows (`ledger` → kind and result as written; `copies` → source path, repo key, dest; `archives` and
-    `archive_roots` → archive facts; `repos` → dest and state; `runs` → run facts); reads `consolidation.csv`,
-    `unpack-moved.csv`, `unpack-analysis.csv`, `mapa-borrado-archivos.csv` by their header; skips secret-named files;
-    returns counts per source. `show(idx, query)`.
-
-#### 6. `crates/cli/src/repocmd.rs` (Modify)
-
-*   **Type / Scope**: CLI module.
-*   **Proposed Changes**: `commit(idx, repo, message, all)` and `push(idx, repo)` through `github::gitcli`, then
-    `store_read`; `template_add/list/remove`; `new` = pick a template, then the existing `newproject` flow with the
-    template's files instead of the built-in skeleton.
-
-#### 7. `crates/cli/src/templates.rs` (Create)
-
-*   **Type / Scope**: CLI module.
-*   **Proposed Changes**: `analyse(root) -> TemplateFacts { stack, kind, workflows: [{file, triggers, commands}],
-    gates, release: Option<{workflow, tag_pattern}>, build, summary }` from manifests, workflow YAML (the shared
-    crate already depends on `yaml_serde`; Sounding adds a YAML reader), `Taskfile.yml` and the `AGENTS.md` command
-    table; `apply_tokens(dir, spec)` from `.sounding-template.toml`.
-
-#### 8. `crates/cli/src/lib.rs` (Modify)
-
-*   **Type / Scope**: CLI.
-*   **Proposed Changes**: `RepoCmd::{Commit, Push, Template, New}`; `Cmd::Provenance { import | show }`.
-
-#### 9. `crates/cli/src/newproject.rs` (Modify)
-
-*   **Type / Scope**: CLI module.
-*   **Proposed Changes**: accept the files of a chosen template in place of `project::bootstrap::files`; publish via
-    GitHub's generate when the template is on GitHub.
-
-#### 10. `B:\platform\inovacc-shared\github\src\gitcli.rs` (Modify, shared crate)
-
-*   **Type / Scope**: shared Rust library.
-*   **Proposed Changes**: `commit(dir, message, all)`, `push(dir, remote, branch, set_upstream)`; never `--force`.
-
-#### 11. `B:\platform\inovacc-shared\github\src\repo.rs` (Modify, shared crate)
-
-*   **Type / Scope**: shared Rust library.
-*   **Proposed Changes**: BUG-20: `repo_list` stops paging once `limit` matches are read when no client-side filter
-    (language, topic, internal visibility) is set.
-
-#### 12. `AGENTS.md`, `docs/ORGANIZE.md`, `docs/BACKLOG.md`, `docs/BUGS.md` (Modify)
-
-*   **Type / Scope**: documentation.
-*   **Proposed Changes**: the boundaries for `repo commit`, `repo push`, `repo new` (each writes only into the
-    repository named or the new one); the destination's shape; B-24 and B-26 updated as parts land; BUG-19 and
-    BUG-20 closed with their tests.
+The operator's data, one folder per run, in the order above. Each step's pass condition is the gate for the next
+step. No code.
 
 ### Verification Plan
 
-*   **Compilation/Build**: `cargo build --release -p cli --bin sounding-cli` (target outside the tree, build slot
-    taken first).
-*   **Unit Tests**: `cargo test -p organize`, `-p index`, `-p cli`; each new test fails when the change it covers is
-    reverted.
-*   **Static Analysis & Linting**: `cargo clippy --workspace --all-targets -- -D warnings`.
-*   **E2E/Integration**: on the real destination, per folder: `sounding states <folder>` before and after; the
-    destination's top-level listing; `sounding provenance import D:\repos\_ledger` row counts against the source
-    tables' counts; `sounding repo commit` / `push` on a scratch repository of the person's; `sounding repo new` with
-    one registered template, its new repository's CI run on GitHub.
+*   **Build and tests**, after taking a build slot (`~/.claude/tools/build_slots.py`), with
+    `CARGO_TARGET_DIR=D:\cargo-target\sounding-shard`:
+    *   `cargo fmt --all --check`
+    *   `cargo clippy --workspace --all-targets --offline -- -D warnings`
+    *   `cargo test --workspace --offline`
+*   **Falsification**: each new test must fail with its change reverted.
+*   **Real data** (Phase 3): each step's pass condition, read from `sounding states` and `sounding move`'s output;
+    the top-level listing of `D:\repos` at the end, which must show organization folders, `.sounding`, and `_ledger`
+    until Warden takes `d-keys.json`.
 
---------------------------------------------------------------------------------
-
-<!-- Provenance: Indicates initial structural drafting via EGM. -->
-
-*Drafted with EGM*
+<!-- Provenance: drafted via EGM, revision 2 after the Goldfish review. -->
