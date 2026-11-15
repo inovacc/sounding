@@ -154,6 +154,35 @@ pub fn keep(
     now: i64,
     delete: bool,
 ) -> Result<Keep, OrganizeError> {
+    judge(index, folder, dest, now, delete, false)
+}
+
+/// The verdict of a move out of `folder` into `dest` (operator, 2026-11-15: «mover significa literalmente arrancar un
+/// repositorio con su historial y llevarlo para un lugar donde yo pueda tener control»): no reason keeps a repository
+/// where it is, neither work in progress nor a home of its own; it goes once `dest` holds every commit its refs,
+/// stashes and HEAD reach and the content of every file it has not committed, and until then it waits with what is
+/// missing. With `delete`, what goes is deleted, after being judged again, as [`keep`] does.
+///
+/// # Errors
+/// As [`keep`].
+pub fn moving_out(
+    index: &Index,
+    folder: &Path,
+    dest: &Path,
+    now: i64,
+    delete: bool,
+) -> Result<Keep, OrganizeError> {
+    judge(index, folder, dest, now, delete, true)
+}
+
+fn judge(
+    index: &Index,
+    folder: &Path,
+    dest: &Path,
+    now: i64,
+    delete: bool,
+    moving: bool,
+) -> Result<Keep, OrganizeError> {
     let folder_s = folder.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
     if under(&folder_s, &dest_s) || under(&dest_s, &folder_s) {
@@ -191,6 +220,7 @@ pub fn keep(
         known: mine.iter().map(|r| norm(&r.root)).collect(),
         homes,
         now,
+        moving,
     };
 
     let bases: Vec<Base> = mine.iter().map(|r| ctx.base(r)).collect();
@@ -290,8 +320,13 @@ pub fn keep(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 17] = [
+    const KINDS: [(&str, &str); 19] = [
         ("sin cambios, sin stashes", "nada que no esté en el destino"),
+        ("el destino tiene sus", "nada que no esté en el destino"),
+        (
+            "no tiene su trabajo sin commit",
+            "al destino le falta trabajo sin commit",
+        ),
         ("archivos sin commit", "archivos sin commit"),
         (" stashes", "stashes"),
         ("commit propio hace", "commit propio reciente"),
@@ -369,6 +404,8 @@ struct Ctx<'a> {
     /// `<root>\<org>` of each organization that lives under a root of its own, normalized.
     homes: HashSet<String>,
     now: i64,
+    /// A move ([`moving_out`]): no reason to stay; work not committed must be held by content.
+    moving: bool,
 }
 
 impl Ctx<'_> {
@@ -418,9 +455,20 @@ impl Ctx<'_> {
         {
             stay.push(format!("en su casa: {home}"));
         }
-        if !stay.is_empty() {
+        if !stay.is_empty() && !self.moving {
             return Base::new(Fate::Stays, stay);
         }
+        // in a move, the content of every file not committed must be in the destination (apply brings it as a commit)
+        let work = if self.moving && !repo.is_bare() {
+            match uncommitted_files(&repo, root, &self.known) {
+                Ok(w) => w,
+                Err(e) => {
+                    return Base::new(Fate::Waits, vec![format!("no se pudo leer su estado: {e}")]);
+                }
+            }
+        } else {
+            Vec::new()
+        };
 
         let mut wait = Vec::new();
         let lost: Vec<&String> = tree.ignored.iter().filter(|p| !regenerable(p)).collect();
@@ -466,7 +514,7 @@ impl Ctx<'_> {
                 return Base::new(Fate::Waits, wait);
             }
         };
-        if wanted.is_empty() {
+        if wanted.is_empty() && work.is_empty() {
             return if wait.is_empty() {
                 Base::new(Fate::Goes, vec!["no tiene historia ni archivos".to_owned()])
             } else {
@@ -506,7 +554,29 @@ impl Ctx<'_> {
                 sample(&missing)
             ));
         }
-        if wait.is_empty() {
+        let lacking: Vec<String> = work
+            .iter()
+            .filter(|(_, oid)| !holders.iter().any(|(_, r)| has_object(r, *oid)))
+            .map(|(p, _)| p.clone())
+            .collect();
+        if !lacking.is_empty() {
+            wait.push(format!(
+                "{} no tiene su trabajo sin commit: {}",
+                self.dest.display(),
+                sample(&lacking)
+            ));
+        }
+        if wait.is_empty() && self.moving {
+            Base {
+                verdict: Fate::Goes,
+                why: vec![format!(
+                    "el destino tiene sus {} refs y sus {} archivos sin commit",
+                    wanted.len(),
+                    work.len()
+                )],
+                held_by: used,
+            }
+        } else if wait.is_empty() {
             Base {
                 verdict: Fate::Goes,
                 why: vec![format!(
@@ -659,6 +729,42 @@ fn tree_state(repo: &Repository) -> Result<TreeState, git2::Error> {
         }
     }
     Ok(t)
+}
+
+/// Every file of the working tree not committed as it is (changed or untracked, untracked folders walked), with the id
+/// its content has as a blob; a deleted file holds nothing and is left out, and so is what lies in a repository nested
+/// in this one (`known`, normalized roots), which is judged on its own.
+fn uncommitted_files(
+    repo: &Repository,
+    root: &Path,
+    known: &HashSet<String>,
+) -> Result<Vec<(String, Oid)>, git2::Error> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .exclude_submodules(true);
+    let mut out = Vec::new();
+    for e in repo.statuses(Some(&mut opts))?.iter() {
+        let Some(rel) = e.path() else { continue };
+        let full = root.join(rel.trim_end_matches(['/', '\\']));
+        if !fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let nested = full
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != root)
+            .any(|a| known.contains(&norm(&a.to_string_lossy())));
+        if nested {
+            continue;
+        }
+        out.push((
+            rel.to_owned(),
+            Oid::hash_file(git2::ObjectType::Blob, &full)?,
+        ));
+    }
+    Ok(out)
 }
 
 fn stash_oids(repo: &Repository) -> Vec<Oid> {

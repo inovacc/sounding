@@ -253,6 +253,79 @@ fn a_repository_in_its_organizations_home_stays_there() {
     assert!(home.exists(), "a repository in its home is never deleted");
 }
 
+/// A move: brought with its history and its uncommitted work, then deleted from where it was; work in progress and a
+/// home of its own keep nothing in place; what the destination cannot hold (an ignored `.env`) keeps it waiting.
+#[test]
+fn a_move_brings_each_repository_with_its_work_and_deletes_it_from_where_it_was() {
+    let src = scratch("move-src");
+    let dest = scratch("move-dest");
+    // worked on ten days ago, a changed file and an untracked folder: it moves all the same
+    let busy = src.join("busy");
+    let r = repo_at(&busy, 10);
+    fs::write(busy.join("busy.txt"), "changed").expect("write");
+    fs::create_dir_all(busy.join("notes").join("deep")).expect("mkdir");
+    fs::write(busy.join("notes").join("deep").join("a.md"), "draft").expect("write");
+    drop(r);
+    // in the home of one's own organization: it moves to the destination too
+    let home = src.join("me").join("mine");
+    let r = repo_at(&home, 365);
+    r.remote("origin", "https://github.com/me/mine.git")
+        .expect("remote");
+    drop(r);
+    // an ignored .env no repository can keep: it waits
+    let envy = src.join("envy");
+    let r = repo_at(&envy, 365);
+    fs::write(envy.join(".gitignore"), ".env\n").expect("write");
+    commit(&r, &envy, ".gitignore", NOW - 365 * DAY);
+    fs::write(envy.join(".env"), "x").expect("write");
+    drop(r);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    idx.set_homes(&src.to_string_lossy(), &["me".to_owned()])
+        .expect("homes");
+    scan(&mut idx, &src);
+    let plan = organize::plan_into(&idx, &dest, &src).expect("plan");
+    for item in &plan.items {
+        let t = item.target.as_deref().unwrap_or_default();
+        assert!(
+            t.to_lowercase()
+                .starts_with(&dest.to_string_lossy().to_lowercase()),
+            "{t} is not under the destination"
+        );
+    }
+    organize::apply(&idx, &plan, None, &mut |_| {
+        organize::ControlFlow::Continue(())
+    })
+    .expect("apply");
+    scan(&mut idx, &dest);
+
+    let k = organize::moving_out(&idx, &src, &dest, NOW, true).expect("move");
+    assert_eq!(fate_of(&k, &busy), Fate::Deleted, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &home), Fate::Deleted, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &envy), Fate::Waits, "{:?}", k.repos);
+    assert!(!busy.exists() && !home.exists(), "what moved is gone");
+    assert!(envy.exists(), "what waits stays on disk");
+    assert!(
+        dest.join("me").join("mine").exists(),
+        "its home is the destination"
+    );
+    // the work not committed is in the destination, as a commit whose tree holds the file
+    let held = Repository::open(
+        idx.repositories()
+            .expect("rows")
+            .iter()
+            .find(|r| r.root.to_lowercase().ends_with("busy"))
+            .map(|r| r.root.clone())
+            .expect("busy in the destination"),
+    )
+    .expect("open");
+    let draft = git2::Oid::hash_object(git2::ObjectType::Blob, b"draft").expect("oid");
+    assert!(
+        held.odb().expect("odb").exists(draft),
+        "the untracked file came"
+    );
+}
+
 #[test]
 fn every_reason_keep_writes_has_a_kind() {
     for why in [
@@ -272,6 +345,8 @@ fn every_reason_keep_writes_has_a_kind() {
         "sin cambios, sin stashes y sin commit propio en 90 días; 3 refs en el destino",
         "no se pudo borrar: acceso denegado",
         "cambió al volver a mirarlo",
+        r"D:\repos no tiene su trabajo sin commit: a.md",
+        "el destino tiene sus 3 refs y sus 2 archivos sin commit",
         "no se pudo abrir: x",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");

@@ -248,6 +248,29 @@ pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Org
     Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
 }
 
+/// [`plan_under`] for a move into `dest`: every project goes under `dest`, the person's own organizations too, whose
+/// home is otherwise a root of their own (operator, 2026-11-15: the destination is the one source of truth).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    let mut opts = PlanOptions::default();
+    if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
+        opts.owner = owner;
+    }
+    // a home per organization at the destination itself: none of them is read from the index
+    opts.homes = index
+        .homes()?
+        .into_iter()
+        .map(|(org, _)| (org, dest.to_path_buf()))
+        .collect();
+    if opts.homes.is_empty() {
+        opts.homes.push((opts.owner.clone(), dest.to_path_buf()));
+    }
+    opts.only = Some(folder.to_path_buf());
+    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+}
+
 /// The rows of the projects with a repository under `folder`: those rows, every row that shares an origin or a root
 /// commit with one already kept (repeated until nothing is added, so a copy without origin that joins a project by
 /// its root commit comes too), and the repositories the kept ones are nested in.
@@ -936,46 +959,62 @@ fn copy_adds(
             }
         }
     }
-    if row.dirty_count.is_some_and(|n| n > 0) && dest.is_some_and(DestRepo::is_reftable) {
-        notes.push(format!(
-            "{}: trabajo sin confirmar: no se trae a un destino reftable",
-            copy.root
-        ));
-    } else if row.dirty_count.is_some_and(|n| n > 0) {
-        // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
-        // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
-        let existing: Vec<&str> = adds
-            .iter()
-            .map(|a| a.name.as_str())
-            .chain(
-                dest.into_iter()
-                    .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
-            )
-            .collect();
-        let collides = |n: &str| {
-            existing
-                .iter()
-                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
-        };
-        let name = (0..)
-            .map(|i| match i {
-                0 => format!("copia/{}/wip", copy.slug),
-                i => format!("copia/{}/wip-{i}", copy.slug),
-            })
-            .find(|n| !collides(n))
-            .unwrap_or_default();
-        if !ref_exists(&name) {
-            adds.push(BranchAdd {
-                name,
-                kind: AddKind::Wip,
-                fallback: None,
-                source: copy.root.clone(),
-                source_ref: None,
-                oid: None,
-            });
-        }
+    if let Some(w) = wip_add(&copy.slug, row, dest, &adds, notes) {
+        adds.push(w);
     }
     adds
+}
+
+/// The uncommitted work of the source `row` as `copia/<slug>/wip`, when it has some and the target lacks that ref.
+/// The canonical copy's work comes this way too: a move deletes the source, so nothing of it may stay behind.
+fn wip_add(
+    slug: &str,
+    row: &RepositoryRow,
+    dest: Option<&DestRepo>,
+    adds: &[BranchAdd],
+    notes: &mut Vec<String>,
+) -> Option<BranchAdd> {
+    if !row.dirty_count.is_some_and(|n| n > 0) {
+        return None;
+    }
+    if dest.is_some_and(DestRepo::is_reftable) {
+        notes.push(format!(
+            "{}: trabajo sin confirmar: no se trae a un destino reftable",
+            row.root
+        ));
+        return None;
+    }
+    // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
+    // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
+    let existing: Vec<&str> = adds
+        .iter()
+        .map(|a| a.name.as_str())
+        .chain(
+            dest.into_iter()
+                .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
+        )
+        .collect();
+    let collides = |n: &str| {
+        existing
+            .iter()
+            .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+    };
+    let name = (0..)
+        .map(|i| match i {
+            0 => format!("copia/{slug}/wip"),
+            i => format!("copia/{slug}/wip-{i}"),
+        })
+        .find(|n| !collides(n))
+        .unwrap_or_default();
+    let ref_exists = dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
+    (!ref_exists).then(|| BranchAdd {
+        name,
+        kind: AddKind::Wip,
+        fallback: None,
+        source: row.root.clone(),
+        source_ref: None,
+        oid: None,
+    })
 }
 
 /// Branches of the canonical copy an existing target lacks: under their own name when the name is free, under
@@ -1125,16 +1164,27 @@ fn project_item(
         .journal(&dest.to_string_lossy(), Some(&c.key))
         .unwrap_or_default();
     let mut unbringable = Vec::new();
-    if let Some(d) = &existing {
-        let own_adds = canonical_adds(index, row, d, own, &mut notes);
-        adds.extend(settled(
-            &journal,
-            own_adds,
-            row,
-            &mut unbringable,
-            &mut notes,
-        ));
+    let mut own_adds = match &existing {
+        Some(d) => canonical_adds(index, row, d, own, &mut notes),
+        None => Vec::new(),
+    };
+    // the canonical copy's own uncommitted work comes too, into a new target as into an existing one
+    if let Some(w) = wip_add(
+        &slug(&row.root, None),
+        row,
+        existing.as_ref(),
+        &own_adds,
+        &mut notes,
+    ) {
+        own_adds.push(w);
     }
+    adds.extend(settled(
+        &journal,
+        own_adds,
+        row,
+        &mut unbringable,
+        &mut notes,
+    ));
     for k in &c.copies {
         if k.verdict == Verdict::Redundant {
             notes.push(format!("copia redundante {}: no aporta nada", k.root));

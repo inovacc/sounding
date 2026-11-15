@@ -22,11 +22,11 @@ pub use apply::{
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
-pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep, reason_kind};
+pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep, moving_out, reason_kind};
 pub use map::{Area, DriveMap, Place, Placed, map};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
-    join, plan, plan_under, plan_with,
+    join, plan, plan_into, plan_under, plan_with,
 };
 pub use release::{Release, RepoRelease, RepoState, release};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};

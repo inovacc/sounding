@@ -254,6 +254,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Moves every repository under `folder` to `--dest`, the one source of truth (operator, 2026-11-15): brings each
+    /// one there with its history, branches, stashes and uncommitted work (as `apply` does, the person's own
+    /// organizations included), then judges each again: it goes once `--dest` holds every commit its refs, stashes
+    /// and HEAD reach and the content of every file it has not committed; until then it waits, named with what is
+    /// missing. `--delete` deletes the folders that go, after checking each once more; without it nothing is deleted.
+    Move {
+        folder: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Delete the folders that go.
+        #[arg(long)]
+        delete: bool,
+        /// List only the repositories of this verdict (`espera`, `se va`, `borrado`).
+        #[arg(long)]
+        fate: Option<String>,
+    },
     /// The map of `folder` (a whole disk too): every entry directly under it, read from the disk, as `repositorio`,
     /// `con repositorios`, `código sin repositorio`, `bundle`, `comprimido`, `archivo de código` or `datos`, with its
     /// size and what lies below it (BUG-16). With `--dest`, also every indexed repository under it and the place the plan gives it
@@ -1093,6 +1109,59 @@ fn execute(cli: Cli) -> Result<()> {
             } else {
                 print!("{}", render_keep(&k, fate.as_deref()));
             }
+        }
+        Cmd::Move {
+            folder,
+            dest,
+            delete,
+            fate,
+        } => {
+            if let Some(f) = &fate
+                && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
+            {
+                anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
+            }
+            let plan = organize::plan_into(&idx, &dest, &folder)?;
+            if let Some(why) = &plan.refused {
+                anyhow::bail!("el destino no es aceptable: {why}");
+            }
+            println!(
+                "trayendo {} proyectos a {}",
+                plan.items.len(),
+                dest.display()
+            );
+            let outcome = organize::apply_part(&idx, &plan, None, "1/1", &mut |event| {
+                if let organize::Event::Project { key } = event {
+                    println!("proyecto {key}");
+                }
+                organize::ControlFlow::Continue(())
+            })?;
+            for p in outcome.projects.iter().filter(|p| p.error.is_some()) {
+                println!(
+                    "  ERROR {}: {}",
+                    p.key,
+                    p.error.as_deref().unwrap_or_default()
+                );
+            }
+            // the targets as they are now, so the judgment finds what was just brought
+            let mut seen = ScanOutcome::default();
+            for item in &plan.items {
+                if let Some(t) = item.target.as_deref().map(Path::new)
+                    && t.exists()
+                {
+                    store_read(
+                        &mut idx,
+                        t,
+                        &read_repo(t, git::ScanLimits::default()),
+                        &mut seen,
+                    )?;
+                }
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            let k = organize::moving_out(&idx, &folder, &dest, now, delete)?;
+            print!("{}", render_keep(&k, fate.as_deref()));
         }
         Cmd::Map {
             folder,
