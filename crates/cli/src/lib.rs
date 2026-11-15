@@ -1434,7 +1434,15 @@ fn render_survey(s: &git::Survey) -> String {
             e.archives
         );
     }
-    let _ = writeln!(out, "  * archivos de código fuera de todo repositorio\n");
+    let _ = writeln!(out, "  * archivos de código fuera de todo repositorio");
+    if s.repository {
+        let _ = writeln!(
+            out,
+            "  {} es un repositorio: lo que no es otro repositorio es suyo",
+            s.folder
+        );
+    }
+    out.push('\n');
     out
 }
 
