@@ -30,7 +30,7 @@ pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
     join, plan, plan_into, plan_under, plan_with,
 };
-pub use release::{Release, RepoRelease, RepoState, release};
+pub use release::{Release, RepoRelease, RepoState, canonical, release, source_allowed};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
 pub use states::{Entry, LIST_CAP, States, states};

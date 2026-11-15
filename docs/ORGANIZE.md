@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:014 (RFC 3339) 2026-11-14T11:19:32Z -->
+<!-- rev:015 (RFC 3339) 2026-11-15T10:56:09Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -113,6 +113,12 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   (2026-11-12):** a destination that already holds repositories (e.g. `D:\repos`, imported earlier by scripts) is
   accepted even if it is not registered: R-23 prevents overwriting anything, and each existing folder is compared with
   the source (§3.8). The destination is registered in the index on apply (R-20).
+  **Amendment (2026-11-15, design `docs/designs/2026-11-15-destination-and-repo.md`):** a source inside the destination
+  is accepted only under `<destination>\.sounding\intake` (`release::source_allowed`, checked by `plan_into` before
+  anything is planned and again by `keep`/`move`); a leftover folder of an older layout is carried there first with
+  `sounding intake`. Only a repository in its place, exactly `<destination>\<org>\<repo>` with `org` starting with a
+  letter or digit (`release::canonical`), holds a source for `keep` and `move`: never the source itself, the intake or
+  a leftover folder.
 - R-13 The consolidated repository is born as a local clone of the canonical with **all** its local branches (not only
   HEAD), its tags, and `origin` equal to the canonical's `origin`. No push upstream is configured.
 

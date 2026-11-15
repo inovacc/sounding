@@ -254,6 +254,19 @@ pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Org
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    // refused before anything is planned or written: a source under the destination is judged only from its intake
+    if let Err(why) = crate::release::source_allowed(folder, dest) {
+        return Ok(Plan {
+            generated_at: crate::now_rfc3339(),
+            dest: dest.to_string_lossy().into_owned(),
+            refused: Some(why),
+            items: Vec::new(),
+            by_action: BTreeMap::new(),
+            by_class: BTreeMap::new(),
+            nested: Vec::new(),
+            possible_forks: Vec::new(),
+        });
+    }
     let mut opts = PlanOptions::default();
     if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
         opts.owner = owner;

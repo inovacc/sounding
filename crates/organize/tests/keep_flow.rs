@@ -358,3 +358,80 @@ fn every_reason_keep_writes_has_a_kind() {
         "nada que no esté en el destino"
     );
 }
+
+/// Two identical copies of `acme/tool`: one in the intake, one in a leftover folder, both under `dest`.
+fn twins(dest: &Path) -> (PathBuf, PathBuf) {
+    let first = dest.join("_y").join("tool");
+    let r = repo_at(&first, 365);
+    r.remote("origin", "https://github.com/acme/tool.git")
+        .expect("remote");
+    drop(r);
+    let second = dest
+        .join(".sounding")
+        .join("intake")
+        .join("D")
+        .join("_x")
+        .join("tool");
+    fs::create_dir_all(second.parent().expect("parent")).expect("mkdir");
+    let r = Repository::clone(&url(&first), &second).expect("clone");
+    r.remote_set_url("origin", "https://github.com/acme/tool.git")
+        .expect("origin");
+    drop(r);
+    (first, second)
+}
+
+#[test]
+fn a_copy_elsewhere_under_the_destination_never_holds_a_source() {
+    let dest = scratch("twins-dest");
+    let (leftover, intake) = twins(&dest);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+
+    let folder = intake.parent().expect("folder").to_path_buf();
+    let k = organize::moving_out(&idx, &folder, &dest, NOW, true).expect("move");
+    assert_eq!(fate_of(&k, &intake), Fate::Waits, "{:?}", k.repos);
+    assert!(intake.exists(), "nothing in its place holds it: it stays");
+    assert!(leftover.exists(), "the leftover copy is not judged");
+
+    for refused in [dest.clone(), dest.join("_y"), dest.join("acme")] {
+        assert!(
+            organize::moving_out(&idx, &refused, &dest, NOW, true).is_err(),
+            "{} is refused",
+            refused.display()
+        );
+        let plan = organize::plan_into(&idx, &dest, &refused).expect("plan");
+        assert!(
+            plan.refused.is_some() && plan.items.is_empty(),
+            "{} is refused before anything is planned",
+            refused.display()
+        );
+    }
+    assert!(leftover.exists() && intake.exists());
+}
+
+#[test]
+fn from_the_intake_a_move_brings_it_to_its_place_and_then_deletes_the_intake_copy() {
+    let dest = scratch("intake-move-dest");
+    let (leftover, intake) = twins(&dest);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+
+    let folder = intake.parent().expect("folder").to_path_buf();
+    let plan = organize::plan_into(&idx, &dest, &folder).expect("plan");
+    assert!(plan.refused.is_none(), "{:?}", plan.refused);
+    organize::apply(&idx, &plan, None, &mut |_| {
+        organize::ControlFlow::Continue(())
+    })
+    .expect("apply");
+    let place = dest.join("acme").join("tool");
+    assert!(place.exists(), "brought to its place");
+    scan(&mut idx, &place);
+
+    let k = organize::moving_out(&idx, &folder, &dest, NOW, true).expect("move");
+    assert_eq!(fate_of(&k, &intake), Fate::Deleted, "{:?}", k.repos);
+    assert!(!intake.exists(), "held in its place: the intake copy goes");
+    assert!(
+        leftover.exists(),
+        "the leftover copy is judged only from the intake"
+    );
+}

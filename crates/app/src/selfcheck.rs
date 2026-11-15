@@ -196,6 +196,11 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:plan", "Línea de órdenes"),
     ("cli:release", "Línea de órdenes"),
     ("cli:join", "Línea de órdenes"),
+    ("cli:map", "Línea de órdenes"),
+    ("cli:keep", "Línea de órdenes"),
+    ("cli:intake", "Línea de órdenes"),
+    ("cli:move", "Línea de órdenes"),
+    ("cli:repo", "Línea de órdenes"),
     ("cli:apply", "Línea de órdenes"),
     ("cli:new", "Línea de órdenes"),
     ("cli:projects", "Línea de órdenes"),
@@ -231,6 +236,9 @@ fn skipped(id: &str) -> Option<&'static str> {
         }
         "ventana:organize_progress" => {
             "lee las mismas filas que lumi:organize_progress, que lo ejercita"
+        }
+        "cli:keep" | "cli:intake" | "cli:move" => {
+            "mueve o borra carpetas de repositorios: solo cuando la persona lo pide"
         }
         "cli:apply" | "lumi:organize_apply" | "ventana:organize_apply" => {
             "crea repositorios bajo el destino, fuera del índice: solo con el permiso de la persona"
@@ -1307,6 +1315,16 @@ pub(crate) async fn run(
                 }
                 "ventana:activity" => pass(format!("{} actividades", crate::activity().len())),
                 "ventana:scope_grants" => pass(format!("{} permisos por alcance", crate::scope_grants().len())),
+                "cli:map" => match blocking(|| own(&["map", "--help"], None)).await {
+                    Ok(Ok(out)) if out.contains("--dest") => pass("ayuda con --dest"),
+                    Ok(Ok(_)) => fail("la ayuda no nombra --dest".to_owned()),
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "cli:repo" => match blocking(|| own(&["repo", "--help"], None)).await {
+                    Ok(Ok(out)) if out.contains("clone") && out.contains("list") => pass("ayuda con list y clone"),
+                    Ok(Ok(_)) => fail("la ayuda no nombra list y clone".to_owned()),
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
                 "cli:join" => match blocking(|| own(&["join", "--help"], None)).await {
                     Ok(Ok(out)) if out.contains("--apply") => pass("ayuda con --apply"),
                     Ok(Ok(_)) => fail("la ayuda no nombra --apply".to_owned()),

@@ -351,3 +351,94 @@ pub(crate) fn under(root: &str, folder: &str) -> bool {
     let (r, f) = (norm(root), norm(folder));
     r == f || r.starts_with(&format!("{f}\\"))
 }
+
+/// Whether `root` is a repository in its place under `dest`: exactly `<dest>\<org>\<repo>`, `org` starting with a
+/// letter or a digit as every GitHub account name does. Neither Sounding's `.sounding` nor a leftover folder of an
+/// older layout (`_origen`, `_sin-origin`, …) is ever a place, so a copy there never holds a source (design
+/// `docs/designs/2026-11-15-destination-and-repo.md`).
+#[must_use]
+pub fn canonical(root: &str, dest: &str) -> bool {
+    let (r, d) = (norm(root), norm(dest));
+    let Some(rest) = r.strip_prefix(&format!("{d}\\")) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('\\').collect();
+    parts.len() == 2
+        && !parts[1].is_empty()
+        && parts[0]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+/// Whether `folder` may be judged against `dest` as a source (`move`, `keep`, `move-review`): outside the destination,
+/// or inside its intake `<dest>\.sounding\intake`. Never the destination, a folder that holds it, an organization's
+/// place or a leftover folder in it: those are carried into the intake first (`sounding intake`, a rename on the
+/// same drive).
+///
+/// # Errors
+/// The reason `folder` is refused.
+pub fn source_allowed(folder: &Path, dest: &Path) -> Result<(), String> {
+    let (f, d) = (folder.to_string_lossy(), dest.to_string_lossy());
+    if under(&d, &f) {
+        return Err(format!("{f} es el destino {d} o lo contiene"));
+    }
+    if !under(&f, &d) {
+        return Ok(());
+    }
+    let area = crate::intake::intake_area(dest);
+    let area = area.to_string_lossy();
+    if under(&f, &area) {
+        return Ok(());
+    }
+    Err(format!(
+        "{f} está dentro del destino {d}: solo se juzga lo que está en {area}; llévalo antes con `sounding intake {f} --dest {d} --delete`"
+    ))
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn only_org_and_repo_directly_under_the_destination_is_a_place() {
+        let d = r"D:\repos";
+        assert!(canonical(r"D:\repos\acme\tool", d));
+        assert!(canonical(r"d:/Repos/Acme/Tool/", d));
+        assert!(canonical(r"D:\repos\sin-origen\x", d));
+        for no in [
+            r"D:\repos\_origen\x\y",
+            r"D:\repos\_sin-origin\x",
+            r"D:\repos\.sounding\intake\D\x",
+            r"D:\repos\acme\tool\sub",
+            r"D:\repos\acme",
+            r"D:\repos",
+            r"E:\repos\acme\tool",
+            r"D:\reposx\acme\tool",
+        ] {
+            assert!(!canonical(no, d), "{no} is not a place");
+        }
+    }
+
+    #[test]
+    fn a_source_under_the_destination_is_judged_only_from_the_intake() {
+        let d = Path::new(r"D:\repos");
+        for no in [
+            r"D:\repos",
+            r"D:\",
+            r"D:\repos\_origen",
+            r"D:\repos\acme\tool",
+            r"D:\repos\.sounding\files\x",
+        ] {
+            assert!(source_allowed(Path::new(no), d).is_err(), "{no} refused");
+        }
+        for yes in [
+            r"D:\repos\.sounding\intake",
+            r"D:\repos\.sounding\intake\D\repos\_origen",
+            r"B:\weaver-sync",
+            r"D:\reposx",
+        ] {
+            assert!(source_allowed(Path::new(yes), d).is_ok(), "{yes} allowed");
+        }
+    }
+}

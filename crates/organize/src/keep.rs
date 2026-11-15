@@ -185,11 +185,7 @@ fn judge(
 ) -> Result<Keep, OrganizeError> {
     let folder_s = folder.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
-    if under(&folder_s, &dest_s) || under(&dest_s, &folder_s) {
-        return Err(OrganizeError::Refused(format!(
-            "{folder_s} y el destino {dest_s} se solapan"
-        )));
-    }
+    crate::release::source_allowed(folder, dest).map_err(OrganizeError::Refused)?;
     let owner = index
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
@@ -206,7 +202,11 @@ fn judge(
         .map(|(org, root)| norm(&Path::new(root).join(org).to_string_lossy()))
         .collect();
     let rows = index.repositories()?;
-    let held: Vec<&RepositoryRow> = rows.iter().filter(|r| under(&r.root, &dest_s)).collect();
+    // only a repository in its place holds a source: never the source itself, a leftover folder or the intake
+    let held: Vec<&RepositoryRow> = rows
+        .iter()
+        .filter(|r| crate::release::canonical(&r.root, &dest_s))
+        .collect();
     let mut mine: Vec<&RepositoryRow> = rows
         .iter()
         .filter(|r| under(&r.root, &folder_s) && Path::new(&r.root).exists())

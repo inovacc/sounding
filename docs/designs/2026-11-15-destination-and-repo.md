@@ -165,10 +165,10 @@ drive is a rename (`intake.rs:7-8`), and intake already accepts a folder under t
 ### A `wip` name already present
 
 `wip_add` (`plan.rs:997-1017`) picks the first free `copia/<slug>/wip[-n]`. When that name exists, it returns
-`None`, and the uncommitted work is not planned. The rule becomes:
-
-*   if the existing ref points at the same commit, the work is already brought (ORGANIZE R-18), and nothing is added;
-*   if it points at another commit, the name is taken, and `wip_add` tries the next number.
+`None`, and the uncommitted work is not planned. This is ORGANIZE R-18 (an existing ref is skipped). The wip commit is
+built only at apply time, so the plan has no commit to compare. Nothing is lost by the skip: when the source's work
+changed since, `keep` finds uncommitted content the destination lacks and the source waits. No change (found while
+building Phase 1).
 
 ### The runbook
 
@@ -268,11 +268,11 @@ One commit. The tree builds and its tests pass at the end.
 |---|---|
 | `crates/organize/src/release.rs` | `canonical`, `source_allowed`, with unit tests: `<d>\acme\tool` yes; `<d>\_origen\x\y`, `<d>\.sounding\intake\D\x`, `<d>\acme\tool\sub` no; `source_allowed` refuses `<d>`, a parent of `<d>`, `<d>\_origen`, `<d>\.sounding\files\x`, and accepts `<d>\.sounding\intake\D\x` and a folder on another drive |
 | `crates/organize/src/keep.rs` | `held` by `canonical`; the overlap guard → `source_allowed` |
-| `crates/organize/src/plan.rs` | `plan_into` sets `refused` from `source_allowed`; `wip_add`'s same-commit and other-commit rule |
+| `crates/organize/src/plan.rs` | `plan_into` sets `refused` from `source_allowed` |
 | `crates/organize/tests/keep_flow.rs` | CUJ 2 as a test: two identical copies, under `<d>\.sounding\intake\D\_x` and `<d>\_y`, nothing canonical; `moving_out(…, delete=true)` deletes nothing and both stay `espera`. It must fail on today's code |
 | `crates/organize/tests/intake_flow.rs` | after intake of `<d>\_x`, `move` on the intake brings the repository to `<d>\<org>\<repo>`, and a second run with `delete` removes the intake copy |
 | `crates/cli/src/repocmd.rs` | `already_here` by `canonical`; the existing test gains a copy at `<d>\_origen\…`, which must name the `move` |
-| `docs/ORGANIZE.md` | R-12 amendment: a source inside the destination is accepted only under `.sounding\intake`; holders are canonical rows; R-18 for an existing `wip` name; rev bump |
+| `docs/ORGANIZE.md` | R-12 amendment: a source inside the destination is accepted only under `.sounding\intake`; holders are canonical rows; rev bump |
 | `AGENTS.md` | `keep --delete` boundary: "it never writes under the destination" becomes "under the destination it deletes only sources in `.sounding\intake`"; rev bump |
 | `docs/BUGS.md` | BUG-21 closed with its test |
 

@@ -145,9 +145,11 @@ fn already_here(idx: &Index, full: &str, dest: &Path) -> Result<Option<String>> 
     let Some(roots) = local_roots(idx)?.get(&key_of(full)).cloned() else {
         return Ok(None);
     };
+    // in its place only at `<dest>\<org>\<repo>`: a copy in a leftover folder under the destination is still to bring
+    let dest_s = dest.to_string_lossy();
     let inside: Vec<&str> = roots
         .iter()
-        .filter(|r| Path::new(r).starts_with(dest))
+        .filter(|r| organize::canonical(r, &dest_s))
         .map(String::as_str)
         .collect();
     Ok(Some(if inside.is_empty() {
@@ -271,6 +273,18 @@ mod tests {
         assert!(
             !said.contains("sounding move"),
             "a copy under the destination needs no move: {said}"
+        );
+
+        // a copy in a leftover folder under the destination is not in its place (BUG-21)
+        indexed(
+            &mut idx,
+            &dest.join("_origen").join("B").join("old"),
+            "https://github.com/Acme/Old.git",
+        );
+        let said = clone(&mut idx, "Acme/Old", &dest).expect("answer");
+        assert!(
+            said.contains("sounding move"),
+            "a copy in an old folder is brought, not taken as in place: {said}"
         );
 
         let elsewhere = base.join("other");
