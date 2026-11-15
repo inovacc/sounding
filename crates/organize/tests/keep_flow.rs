@@ -416,7 +416,14 @@ fn from_the_intake_a_move_brings_it_to_its_place_and_then_deletes_the_intake_cop
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &dest);
 
-    let folder = intake.parent().expect("folder").to_path_buf();
+    // judged from above the copy, with the note intake leaves beside it: both the note and the emptied folder go
+    let folder = intake
+        .parent()
+        .and_then(Path::parent)
+        .expect("folder")
+        .to_path_buf();
+    let note = intake.with_file_name("tool.sounding-intake");
+    fs::write(&note, r"D:\old\tool").expect("note");
     let plan = organize::plan_into(&idx, &dest, &folder).expect("plan");
     assert!(plan.refused.is_none(), "{:?}", plan.refused);
     organize::apply(&idx, &plan, None, &mut |_| {
@@ -430,6 +437,12 @@ fn from_the_intake_a_move_brings_it_to_its_place_and_then_deletes_the_intake_cop
     let k = organize::moving_out(&idx, &folder, &dest, NOW, true).expect("move");
     assert_eq!(fate_of(&k, &intake), Fate::Deleted, "{:?}", k.repos);
     assert!(!intake.exists(), "held in its place: the intake copy goes");
+    assert!(!note.exists(), "the note of a deleted intake copy goes");
+    assert!(
+        !intake.parent().expect("parent").exists(),
+        "the folder it left empty goes"
+    );
+    assert!(folder.exists(), "the judged folder stays");
     assert!(
         leftover.exists(),
         "the leftover copy is judged only from the intake"

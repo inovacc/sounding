@@ -281,7 +281,7 @@ fn judge(
     }
 
     if delete {
-        ctx.delete(index, &mine, &mut repos)?;
+        ctx.delete(index, folder, &mine, &mut repos)?;
     }
 
     let mut by_verdict: BTreeMap<String, usize> = Fate::ALL
@@ -649,6 +649,7 @@ impl Ctx<'_> {
     fn delete(
         &self,
         index: &Index,
+        folder: &Path,
         mine: &[&RepositoryRow],
         repos: &mut [Judged],
     ) -> Result<(), OrganizeError> {
@@ -687,6 +688,8 @@ impl Ctx<'_> {
                 repos[i].why.push(format!("no se pudo borrar: {e}"));
                 continue;
             }
+            // nothing of it stays behind: an intake copy's note of its source, and the folders it leaves empty
+            crate::intake::tidy_after(Path::new(&root), folder);
             for &j in &inner {
                 repos[j].verdict = Fate::Deleted;
                 if let Some(r) = mine.iter().find(|r| same(&r.root, &repos[j].root)) {

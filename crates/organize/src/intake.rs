@@ -136,7 +136,15 @@ pub fn intake(
     outer.sort();
     let mut repos = Vec::new();
     for root in outer {
-        repos.push(carry(root, &staged_path(dest, root), delete));
+        let taken = carry(root, &staged_path(dest, root), delete);
+        if !root.exists() {
+            tidy_after(root, folder);
+        }
+        repos.push(taken);
+    }
+    // a leftover folder of an older layout under the destination, emptied, goes too: the layout keeps none
+    if crate::release::under(&folder_s, &dest_s) && is_empty(folder) {
+        let _ = fs::remove_dir(folder);
     }
     Ok(Intake {
         folder: folder_s,
@@ -309,6 +317,34 @@ fn tally(dir: &Path) -> (u64, u64) {
         }
     }
     (files, bytes)
+}
+
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// After the repository folder `root` is gone (moved into the intake or deleted): the note beside it naming its
+/// source, when it was an intake copy, and every folder above it it left empty, up to `stop`, which stays.
+pub(crate) fn tidy_after(root: &Path, stop: &Path) {
+    let marker = marker_of(root);
+    if marker.is_file() {
+        let _ = fs::remove_file(&marker);
+    }
+    let stop_s = stop.to_string_lossy();
+    let mut dir = root.parent();
+    while let Some(d) = dir {
+        let d_s = d.to_string_lossy();
+        if !crate::release::under(&d_s, &stop_s)
+            || crate::release::same(&d_s, &stop_s)
+            || !is_empty(d)
+        {
+            break;
+        }
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
 }
 
 /// The file beside a copy that names the source it was made from: `<staged>.sounding-intake`.

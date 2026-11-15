@@ -102,6 +102,10 @@ fn on_the_same_drive_a_move_renames_the_folder_into_the_intake() {
     let staged = organize::staged_path(&dest, &p);
     assert!(!p.exists());
     assert!(
+        !old.exists(),
+        "a leftover folder the intake empties goes too"
+    );
+    assert!(
         staged.join("target").join("x.bin").exists(),
         "a rename takes the folder whole"
     );
