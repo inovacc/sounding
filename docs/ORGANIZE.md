@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:015 (RFC 3339) 2026-11-15T10:56:09Z -->
+<!-- rev:016 (RFC 3339) 2026-11-15T15:19:22Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -114,11 +114,17 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   accepted even if it is not registered: R-23 prevents overwriting anything, and each existing folder is compared with
   the source (§3.8). The destination is registered in the index on apply (R-20).
   **Amendment (2026-11-15, design `docs/designs/2026-11-15-destination-and-repo.md`):** a source inside the destination
-  is accepted only under `<destination>\.sounding\intake` (`release::source_allowed`, checked by `plan_into` before
-  anything is planned and again by `keep`/`move`); a leftover folder of an older layout is carried there first with
-  `sounding intake`. Only a repository in its place, exactly `<destination>\<org>\<repo>` with `org` starting with a
-  letter or digit (`release::canonical`), holds a source for `keep` and `move`: never the source itself, the intake or
-  a leftover folder.
+  is never accepted (`release::source_allowed`, checked by `plan_into` before anything is planned and again by
+  `keep`/`move`); a leftover folder of an older layout is carried first with `sounding intake` into the intake, which
+  lies beside the destination. Only a repository in its place, exactly `<destination>\<org>\<repo>` with `org` starting
+  with a letter or digit (`release::canonical`), holds a source for `keep` and `move`: never the source itself, the
+  intake or a leftover folder.
+  **Amendment (2026-11-15, operator: «no es sano tener esas carpetas en la misma raíz de los repositorios … si mañana
+  yo quiero destruir la carpeta repos, ahí me va a llevar lógica de negocio, que no es aceptable»):** the destination
+  holds only `<org>\<repo>`. Sounding's work area (`intake`, `files`) lies beside it on the same drive, at
+  `<parent>\sounding\<destination name>` (`intake::work_area`; `D:\repos` → `D:\sounding\repos`), so that deleting the
+  destination deletes repositories and nothing of Sounding's, and a move into the intake stays a rename. A destination
+  that is the root of a drive has no beside and `intake` refuses it.
 - R-13 The consolidated repository is born as a local clone of the canonical with **all** its local branches (not only
   HEAD), its tags, and `origin` equal to the canonical's `origin`. No push upstream is configured.
 

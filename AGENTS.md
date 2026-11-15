@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:015 (RFC 3339) 2026-11-15T10:56:09Z -->
+<!-- rev:016 (RFC 3339) 2026-11-15T15:19:22Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -62,7 +62,8 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   plausible") deletes a repository folder only when it has no reason to stay (no file uncommitted, no
   stash, no commit of its own in 90 days, not inside one that stays and tracks it, not in the home of its organization) and a repository in its place
   `<destination>\<org>\<repo>` holds every object its refs, stashes and HEAD reach, checked again just before the
-  deletion; under the destination it deletes only sources in `.sounding\intake`.
+  deletion; it never judges a source under the destination, which holds only `<org>\<repo>`: Sounding's work area
+  (`intake`, `files`) lies beside it, at `<parent>\sounding\<destination name>` (operator, 2026-11-15).
 - **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
   `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a

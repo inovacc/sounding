@@ -13,6 +13,9 @@ const DAY: i64 = 86_400;
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sounding-keep-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
+    if let Some(w) = organize::work_area(&dir) {
+        let _ = fs::remove_dir_all(w);
+    }
     fs::create_dir_all(&dir).expect("mkdir");
     dir
 }
@@ -359,16 +362,14 @@ fn every_reason_keep_writes_has_a_kind() {
     );
 }
 
-/// Two identical copies of `acme/tool`: one in the intake, one in a leftover folder, both under `dest`.
+/// Two identical copies of `acme/tool`: one in a leftover folder under `dest`, one in the intake beside it.
 fn twins(dest: &Path) -> (PathBuf, PathBuf) {
     let first = dest.join("_y").join("tool");
     let r = repo_at(&first, 365);
     r.remote("origin", "https://github.com/acme/tool.git")
         .expect("remote");
     drop(r);
-    let second = dest
-        .join(".sounding")
-        .join("intake")
+    let second = organize::intake_area(dest)
         .join("D")
         .join("_x")
         .join("tool");
@@ -386,6 +387,7 @@ fn a_copy_elsewhere_under_the_destination_never_holds_a_source() {
     let (leftover, intake) = twins(&dest);
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &dest);
+    scan(&mut idx, &organize::intake_area(&dest));
 
     let folder = intake.parent().expect("folder").to_path_buf();
     let k = organize::moving_out(&idx, &folder, &dest, NOW, true).expect("move");
@@ -415,6 +417,7 @@ fn from_the_intake_a_move_brings_it_to_its_place_and_then_deletes_the_intake_cop
     let (leftover, intake) = twins(&dest);
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &dest);
+    scan(&mut idx, &organize::intake_area(&dest));
 
     // judged from above the copy, with the note intake leaves beside it: both the note and the emptied folder go
     let folder = intake

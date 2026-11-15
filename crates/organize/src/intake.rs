@@ -1,15 +1,18 @@
 //! The first step of a move (operator, 2026-11-15: «Paso 1 sería mover el repositorio per se de donde está a un lugar
 //! temporal que la aplicación pueda ver y desde ahí hacer los análisis para ajustarlo y para importarlo mejor»): each
-//! repository under a folder is carried whole, as the folder it is, into the intake area `<dest>\.sounding\intake`, at
-//! `<dest>\.sounding\intake\<drive>\<path below the drive>`. Its history, branches, stashes, submodules, uncommitted
+//! repository under a folder is carried whole, as the folder it is, into the intake area `<work>\intake`, at
+//! `<work>\intake\<drive>\<path below the drive>`, where `<work>` is [`work_area`]. Its history, branches, stashes, submodules, uncommitted
 //! work and what git ignores travel with it, because the folder travels, not what git knows of it. Across drives every
 //! file is compared by size and content once copied, and only when all of them match is the source deleted, and only
 //! with `delete`. On the same drive, with `delete`, the folder is renamed into the intake: nothing is copied, so
 //! nothing can differ.
 //!
-//! `<dest>\.sounding` is the one folder under the destination that is not an organization (operator, 2026-11-15: «si
-//! necesitas hacer una carpeta, el nombre tiene que ser en inglés y estar bien separado de los repositorios»): no
-//! GitHub account name starts with a dot, so it can never be mistaken for one.
+//! Sounding's working folders live outside the destination, never inside it (operator, 2026-11-15: «no es sano tener
+//! esas carpetas en la misma raíz de los repositorios … si mañana yo quiero destruir la carpeta repos, ahí me va a
+//! llevar lógica de negocio, que no es aceptable»): the destination holds only `<org>\<repo>`, and deleting it deletes
+//! repositories and nothing of Sounding's. The work area sits beside it on the same drive, so that a move into the
+//! intake is a rename: `<parent of dest>\sounding\<name of dest>` (`D:\repos` → `D:\sounding\repos`), with `intake`
+//! and `files` under it. A destination that is the root of a drive has no beside and is refused.
 //!
 //! Left out of a copy, as what a build makes again: folders named `node_modules` and `target`. A symbolic link is not
 //! copied and keeps its repository in place. A file already in the intake with another content is never overwritten and
@@ -23,15 +26,26 @@ use serde::Serialize;
 
 use crate::OrganizeError;
 
-/// The one folder under the destination that is Sounding's and not an organization's.
-pub const AREA: &str = ".sounding";
-/// The folder under [`AREA`] that holds what has been carried and not yet imported.
+/// The folder beside the destination that holds Sounding's work areas, one per destination.
+pub const AREA: &str = "sounding";
+/// The folder under [`work_area`] that holds what has been carried and not yet imported.
 pub const INTAKE: &str = "intake";
+/// The folder under [`work_area`] that holds what is not a repository and was set aside, under English names.
+pub const FILES: &str = "files";
 
-/// `<dest>\.sounding\intake`.
+/// Sounding's work area for `dest`, beside it and never inside it: `<parent of dest>\sounding\<name of dest>`
+/// (`D:\repos` → `D:\sounding\repos`). `None` for a destination with no parent (the root of a drive).
+#[must_use]
+pub fn work_area(dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?;
+    Some(dest.parent()?.join(AREA).join(name))
+}
+
+/// `<work>\intake`; for a destination with no work area, a path under it nothing is ever carried to (intake refuses
+/// such a destination first).
 #[must_use]
 pub fn intake_area(dest: &Path) -> PathBuf {
-    dest.join(AREA).join(INTAKE)
+    work_area(dest).map_or_else(|| dest.join(AREA).join(INTAKE), |w| w.join(INTAKE))
 }
 /// Folders a build or a package manager makes again: not carried.
 const REGENERATED: [&str; 2] = ["node_modules", "target"];
@@ -115,10 +129,18 @@ pub fn intake(
 ) -> Result<Intake, OrganizeError> {
     let folder_s = folder.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
-    let own_s = dest.join(AREA).to_string_lossy().into_owned();
+    let Some(own) = work_area(dest) else {
+        return Err(OrganizeError::Refused(format!(
+            "{dest_s} es la raíz de una unidad: el área de trabajo de Sounding va al lado del destino, nunca dentro"
+        )));
+    };
+    let own_s = own.to_string_lossy().into_owned();
     // a folder under the destination may be carried (the leftovers of an older layout, such as D:\repos\_sin-origin);
     // the destination itself, a folder that holds it and Sounding's own area may not
-    if crate::release::under(&dest_s, &folder_s) || crate::release::under(&folder_s, &own_s) {
+    if crate::release::under(&dest_s, &folder_s)
+        || crate::release::under(&folder_s, &own_s)
+        || crate::release::under(&own_s, &folder_s)
+    {
         return Err(OrganizeError::Refused(format!(
             "{folder_s} contiene el destino {dest_s} o está en su área {own_s}"
         )));
@@ -406,6 +428,23 @@ mod tests {
     #[test]
     fn a_root_lands_under_its_drive_letter() {
         let p = staged_path(Path::new(r"D:\repos"), Path::new(r"B:\lensr\x"));
-        assert_eq!(p, PathBuf::from(r"D:\repos\.sounding\intake\B\lensr\x"));
+        assert_eq!(p, PathBuf::from(r"D:\sounding\repos\intake\B\lensr\x"));
+    }
+
+    #[test]
+    fn the_work_area_is_beside_the_destination_never_inside_it() {
+        let d = Path::new(r"D:\repos");
+        let w = work_area(d).expect("work area");
+        assert_eq!(w, PathBuf::from(r"D:\sounding\repos"));
+        assert!(
+            !w.starts_with(d),
+            "deleting the destination deletes nothing of Sounding's"
+        );
+        assert!(!intake_area(d).starts_with(d));
+        assert_eq!(
+            work_area(Path::new(r"D:\")),
+            None,
+            "a drive root has no beside"
+        );
     }
 }

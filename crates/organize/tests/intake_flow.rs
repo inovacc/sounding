@@ -9,6 +9,9 @@ use git2::{Repository, Signature};
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("sounding-intake-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
+    if let Some(w) = organize::work_area(&dir) {
+        let _ = fs::remove_dir_all(w);
+    }
     fs::create_dir_all(&dir).expect("mkdir");
     dir
 }
@@ -50,7 +53,7 @@ fn a_repository_travels_whole_into_the_intake_and_leaves_where_it_was() {
     );
     let staged = organize::staged_path(&dest, &p);
     assert!(
-        staged.starts_with(dest.join(".sounding").join("intake")),
+        staged.starts_with(organize::intake_area(&dest)) && !staged.starts_with(&dest),
         "{}",
         staged.display()
     );

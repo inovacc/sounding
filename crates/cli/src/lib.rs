@@ -262,11 +262,12 @@ enum Cmd {
         json: bool,
     },
     /// The first step of a move: every repository under `folder` (the outermost; a nested one travels inside it) is
-    /// carried whole, as its folder, to `<dest>\.sounding\intake\<drive>\<path>`: history, submodules, uncommitted work
+    /// carried whole, as its folder, to `<parent of dest>\sounding\<dest name>\intake\<drive>\<path>`, beside the
+    /// destination and never inside it: history, submodules, uncommitted work
     /// and what git ignores included. Across drives it is copied (`node_modules` and `target` left out), every file is
     /// compared, and `--delete` deletes a source only when all of its files match; on the same drive `--delete` renames
     /// the folder into the intake. `folder` may lie under `--dest` (a leftover of an older layout), never be `--dest`,
-    /// hold it, or lie in `.sounding`. The repositories are indexed where they land.
+    /// hold it, or lie in Sounding's work area. The repositories are indexed where they land.
     Intake {
         folder: PathBuf,
         #[arg(long)]

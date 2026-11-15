@@ -353,7 +353,7 @@ pub(crate) fn under(root: &str, folder: &str) -> bool {
 }
 
 /// Whether `root` is a repository in its place under `dest`: exactly `<dest>\<org>\<repo>`, `org` starting with a
-/// letter or a digit as every GitHub account name does. Neither Sounding's `.sounding` nor a leftover folder of an
+/// letter or a digit as every GitHub account name does. A leftover folder of an
 /// older layout (`_origen`, `_sin-origin`, …) is ever a place, so a copy there never holds a source (design
 /// `docs/designs/2026-11-15-destination-and-repo.md`).
 #[must_use]
@@ -372,7 +372,7 @@ pub fn canonical(root: &str, dest: &str) -> bool {
 }
 
 /// Whether `folder` may be judged against `dest` as a source (`move`, `keep`, `move-review`): outside the destination,
-/// or inside its intake `<dest>\.sounding\intake`. Never the destination, a folder that holds it, an organization's
+/// its intake beside it included (`<parent>\sounding\<dest name>\intake`). Never the destination, a folder that holds it, an organization's
 /// place or a leftover folder in it: those are carried into the intake first (`sounding intake`, a rename on the
 /// same drive).
 ///
@@ -386,11 +386,9 @@ pub fn source_allowed(folder: &Path, dest: &Path) -> Result<(), String> {
     if !under(&f, &d) {
         return Ok(());
     }
+    // the intake is beside the destination, so nothing under the destination is ever judged as a source
     let area = crate::intake::intake_area(dest);
     let area = area.to_string_lossy();
-    if under(&f, &area) {
-        return Ok(());
-    }
     Err(format!(
         "{f} está dentro del destino {d}: solo se juzga lo que está en {area}; llévalo antes con `sounding intake {f} --dest {d} --delete`"
     ))
@@ -428,13 +426,13 @@ mod place_tests {
             r"D:\",
             r"D:\repos\_origen",
             r"D:\repos\acme\tool",
-            r"D:\repos\.sounding\files\x",
+            r"D:\repos\.sounding\intake\D\repos\_origen",
         ] {
             assert!(source_allowed(Path::new(no), d).is_err(), "{no} refused");
         }
         for yes in [
-            r"D:\repos\.sounding\intake",
-            r"D:\repos\.sounding\intake\D\repos\_origen",
+            r"D:\sounding\repos\intake",
+            r"D:\sounding\repos\intake\D\repos\_origen",
             r"B:\weaver-sync",
             r"D:\reposx",
         ] {
