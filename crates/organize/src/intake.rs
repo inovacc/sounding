@@ -140,13 +140,12 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
     // the source changed after it was copied; anything else already in the intake is never written over.
     let marker = marker_of(staged);
     let fresh = !staged.exists() || fs::read_dir(staged).is_ok_and(|mut d| d.next().is_none());
-    if fresh {
-        if let Some(dir) = marker.parent()
-            && let Err(e) = fs::create_dir_all(dir).and_then(|()| fs::write(&marker, &t.root))
-        {
-            t.why.push(format!("no se pudo marcar la copia: {e}"));
-            return t;
-        }
+    if fresh
+        && let Some(dir) = marker.parent()
+        && let Err(e) = fs::create_dir_all(dir).and_then(|()| fs::write(&marker, &t.root))
+    {
+        t.why.push(format!("no se pudo marcar la copia: {e}"));
+        return t;
     }
     let ours = fs::read_to_string(&marker).is_ok_and(|s| s == t.root);
     let mut links = Vec::new();
