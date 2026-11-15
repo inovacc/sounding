@@ -877,7 +877,7 @@ fn sample(names: &[String]) -> String {
 
 /// Removes the folder at `root`, read-only files included (git writes its objects read-only). Symbolic links and
 /// junctions are removed, never followed.
-fn remove_tree(root: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_tree(root: &Path) -> std::io::Result<()> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for e in fs::read_dir(&dir)? {

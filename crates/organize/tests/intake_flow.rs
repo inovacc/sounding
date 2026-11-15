@@ -1,0 +1,87 @@
+//! `sounding intake`: a repository carried whole into the intake, then deleted where it was; nothing that differs is
+//! ever deleted.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::{Repository, Signature};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sounding-intake-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    dir
+}
+
+fn repo_with_commit(dir: &Path) {
+    fs::create_dir_all(dir).expect("mkdir");
+    let r = Repository::init(dir).expect("init");
+    fs::write(dir.join("a.txt"), "a").expect("write");
+    let mut idx = r.index().expect("index");
+    idx.add_path(Path::new("a.txt")).expect("add");
+    let tree = r.find_tree(idx.write_tree().expect("tree")).expect("find");
+    let sig = Signature::now("t", "t@example.invalid").expect("sig");
+    r.commit(Some("HEAD"), &sig, &sig, "one", &tree, &[])
+        .expect("commit");
+}
+
+#[test]
+fn a_repository_travels_whole_into_the_intake_and_leaves_where_it_was() {
+    let src = scratch("src");
+    let dest = scratch("dest");
+    let p = src.join("proj");
+    repo_with_commit(&p);
+    fs::write(p.join(".gitignore"), ".env\ntarget/\n").expect("write");
+    fs::write(p.join(".env"), "secret-free placeholder").expect("write");
+    fs::write(p.join("draft.md"), "not committed").expect("write");
+    fs::create_dir_all(p.join("target").join("debug")).expect("mkdir");
+    fs::write(p.join("target").join("debug").join("x.bin"), "built").expect("write");
+    repo_with_commit(&p.join("sub"));
+
+    let roots = vec![p.clone(), p.join("sub")];
+    let t = organize::intake(&src, &dest, &roots, true).expect("intake");
+    assert_eq!(t.repos.len(), 1, "the nested one travels inside its parent");
+    assert_eq!(
+        t.repos[0].outcome,
+        organize::Carried::Moved,
+        "{:?}",
+        t.repos
+    );
+    let staged = organize::staged_path(&dest, &p);
+    assert!(!p.exists(), "the source is gone");
+    for kept in [
+        ".env",
+        "draft.md",
+        "a.txt",
+        ".git/HEAD",
+        "sub/.git/HEAD",
+        "sub/a.txt",
+    ] {
+        assert!(staged.join(kept).exists(), "{kept} travelled");
+    }
+    assert!(
+        !staged.join("target").exists(),
+        "what a build makes again stays out"
+    );
+    Repository::open(&staged).expect("the copy is a repository");
+}
+
+#[test]
+fn a_file_already_in_the_intake_with_another_content_keeps_the_source() {
+    let src = scratch("clash-src");
+    let dest = scratch("clash-dest");
+    let p = src.join("proj");
+    repo_with_commit(&p);
+    let staged = organize::staged_path(&dest, &p);
+    fs::create_dir_all(&staged).expect("mkdir");
+    fs::write(staged.join("a.txt"), "another").expect("write");
+
+    let t = organize::intake(&src, &dest, std::slice::from_ref(&p), true).expect("intake");
+    assert_eq!(t.repos[0].outcome, organize::Carried::Kept, "{:?}", t.repos);
+    assert!(p.exists(), "nothing that differs is deleted");
+    assert_eq!(
+        fs::read_to_string(staged.join("a.txt")).expect("read"),
+        "another",
+        "nothing in the intake is overwritten"
+    );
+}

@@ -18,6 +18,7 @@ mod github;
 mod kb;
 mod knowledge;
 mod lumi;
+mod move_review;
 mod organize_tools;
 mod organize_view;
 mod original_views;
@@ -1284,6 +1285,10 @@ fn main() {
             std::process::exit(bridge::run());
         }
         console::attach();
+        // Lumi's review of a move needs the platform client, which lives here and not in the command-line crate
+        if args[1] == "move-review" {
+            std::process::exit(move_review::run(&args));
+        }
         std::process::exit(cli::run(args));
     }
     let path = index::default_path();

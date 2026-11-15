@@ -6,6 +6,7 @@
 
 mod apply;
 mod group;
+mod intake;
 mod keep;
 mod map;
 mod plan;
@@ -22,6 +23,7 @@ pub use apply::{
 };
 pub use domain::origin::{OriginKey, normalize_origin};
 pub use group::{History, Node, group, group_min};
+pub use intake::{Carried, INTAKE, Intake, Taken, intake, staged_path};
 pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep, moving_out, reason_kind};
 pub use map::{Area, DriveMap, Place, Placed, map};
 pub use plan::{

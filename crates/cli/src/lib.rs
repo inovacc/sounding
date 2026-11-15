@@ -254,6 +254,18 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The first step of a move: every repository under `folder` (the outermost; a nested one travels inside it) is
+    /// copied whole, as its folder, to `<dest>\_entrada\<drive>\<path>`: history, submodules, uncommitted work and what
+    /// git ignores included, `node_modules` and `target` left out. Every file is compared once copied; `--delete`
+    /// deletes a source only when all of its files match. The copies are indexed where they land.
+    Intake {
+        folder: PathBuf,
+        #[arg(long)]
+        dest: PathBuf,
+        /// Delete each source whose every file is in the intake and matches.
+        #[arg(long)]
+        delete: bool,
+    },
     /// Moves every repository under `folder` to `--dest`, the one source of truth (operator, 2026-11-15): brings each
     /// one there with its history, branches, stashes and uncommitted work (as `apply` does, the person's own
     /// organizations included), then judges each again: it goes once `--dest` holds every commit its refs, stashes
@@ -1108,6 +1120,64 @@ fn execute(cli: Cli) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&k)?);
             } else {
                 print!("{}", render_keep(&k, fate.as_deref()));
+            }
+        }
+        Cmd::Intake {
+            folder,
+            dest,
+            delete,
+        } => {
+            let roots = git::discover(&folder, 32)?;
+            let taken = organize::intake(&folder, &dest, &roots, delete)?;
+            let rows = idx.repositories()?;
+            let mut seen = ScanOutcome::default();
+            let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+            for t in &taken.repos {
+                *counts.entry(t.outcome.as_str()).or_default() += 1;
+                if t.outcome == organize::Carried::Kept {
+                    continue;
+                }
+                // the copy is indexed where it landed; a deleted source leaves the index
+                for r in git::discover(Path::new(&t.staged), 32).unwrap_or_default() {
+                    store_read(
+                        &mut idx,
+                        &r,
+                        &read_repo(&r, git::ScanLimits::default()),
+                        &mut seen,
+                    )?;
+                }
+                if t.outcome == organize::Carried::Moved {
+                    for r in rows.iter().filter(|r| {
+                        let (a, b) = (r.root.to_lowercase(), t.root.to_lowercase());
+                        a == b || a.starts_with(&format!("{b}\\"))
+                    }) {
+                        idx.remove_repository(r.id)?;
+                    }
+                }
+            }
+            println!(
+                "{}: {} repositorios hacia {}",
+                taken.folder,
+                taken.repos.len(),
+                taken.intake
+            );
+            for (outcome, n) in &counts {
+                println!("  {outcome:<14} {n}");
+            }
+            for t in &taken.repos {
+                println!(
+                    "{} [{}] {} archivos, {} -> {}{}",
+                    t.root,
+                    t.outcome.as_str(),
+                    t.files,
+                    human_bytes(t.bytes),
+                    t.staged,
+                    if t.why.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; {}", t.why.join("; "))
+                    }
+                );
             }
         }
         Cmd::Move {
