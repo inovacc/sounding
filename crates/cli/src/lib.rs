@@ -6,6 +6,7 @@
 pub mod almanac;
 pub mod newproject;
 pub mod plugin;
+pub mod repocmd;
 pub mod workspace;
 
 use std::ffi::OsString;
@@ -125,11 +126,17 @@ enum Cmd {
         #[arg(long)]
         harness: Option<String>,
     },
+    /// Repositories as `gh repo` handles them, each one in its place `<destination>\<org>\<repo>`.
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
     /// The person's own values, kept in their index and never in the product's code: `owner-without-origin` (the
-    /// account Organizar puts a repository with no origin under) and `client-names` (comma-separated names that mark
-    /// a repository as a client's). With no value it prints the current one; an empty value removes it.
+    /// account Organizar puts a repository with no origin under), `client-names` (comma-separated names that mark
+    /// a repository as a client's) and `destination` (the one place of every repository, `<destination>\<org>\<repo>`).
+    /// With no value it prints the current one; an empty value removes it.
     Setting {
-        /// `owner-without-origin` or `client-names`.
+        /// `owner-without-origin`, `client-names` or `destination`.
         key: String,
         value: Option<String>,
     },
@@ -352,6 +359,26 @@ enum Cmd {
         /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
         #[arg(long)]
         numstat: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// The repositories of an account on GitHub (yours by default), each with where it is on this machine.
+    List {
+        owner: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clones a repository (`owner/name`, a URL, or a name of yours) into `<destination>\<org>\<repo>`, a fork with
+    /// its `upstream`, and indexes it. One the index already holds on disk is not cloned again: where it is is said.
+    Clone {
+        repo: String,
+        /// The destination for this run; the setting `destination` otherwise.
+        #[arg(long)]
+        dest: Option<PathBuf>,
     },
 }
 
@@ -886,12 +913,22 @@ fn execute(cli: Cli) -> Result<()> {
                 harness.as_deref(),
             )?;
         }
+        Cmd::Repo { cmd } => match cmd {
+            RepoCmd::List { owner, limit, json } => {
+                println!("{}", repocmd::list(&idx, owner, limit, json)?);
+            }
+            RepoCmd::Clone { repo, dest } => {
+                let dest = repocmd::destination(&idx, dest)?;
+                println!("{}", repocmd::clone(&mut idx, &repo, &dest)?);
+            }
+        },
         Cmd::Setting { key, value } => {
             let stored = match key.as_str() {
                 "owner-without-origin" => index::SETTING_OWNER_WITHOUT_ORIGIN,
                 "client-names" => index::SETTING_CLIENT_NAMES,
+                "destination" => index::SETTING_DESTINATION,
                 other => anyhow::bail!(
-                    "no existe el ajuste {other}: usa owner-without-origin o client-names"
+                    "no existe el ajuste {other}: usa owner-without-origin, client-names o destination"
                 ),
             };
             if let Some(value) = value {

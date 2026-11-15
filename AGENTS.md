@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:013 (RFC 3339) 2026-11-14T18:07:18Z -->
+<!-- rev:014 (RFC 3339) 2026-11-15T09:39:21Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -22,7 +22,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `projects`, `new`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -46,6 +46,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   **`sounding new`** (operator, 2026-11-14) is the second: it creates one new repository at `<home>\<org>\<name>`,
   refusing a folder that exists and is not empty, makes its GitHub repository (private unless `--public`) and pushes
   `main` to it; it writes into no existing repository.
+  **`sounding repo clone`** (operator, 2026-11-15) clones one GitHub repository into `<destination>\<org>\<repo>`
+  (the setting `destination` or `--dest`), refusing a folder that exists and is not empty, and clones nothing the
+  index already holds on disk; it writes into no existing repository. `sounding repo list` only reads.
   **`sounding feature`** and **`sounding janitor --sweep`** (operator, 2026-11-14) are the third: `feature` adds a branch
   `feat/<name>` and its linked worktree to a repository, and `--done` removes that worktree's folder only when nothing in
   it is uncommitted and its branch only when the base holds it; `janitor --sweep` deletes only branches the base holds

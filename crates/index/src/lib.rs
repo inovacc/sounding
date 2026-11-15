@@ -220,6 +220,8 @@ CREATE TABLE settings (
 pub const SETTING_OWNER_WITHOUT_ORIGIN: &str = "owner_without_origin";
 /// The names that mark a repository as a client's, comma-separated ([`Index::setting`]).
 pub const SETTING_CLIENT_NAMES: &str = "client_names";
+/// The folder that is the one place of every repository, `<destination>\<org>\<repo>` ([`Index::setting`]).
+pub const SETTING_DESTINATION: &str = "destination";
 
 /// The per-user folder of the app's data (index, paired agents, instance id).
 const APP_DIR: &str = "Sounding";
