@@ -13,7 +13,7 @@ use git2::{BranchType, Config, Oid, Repository};
 use serde::Serialize;
 
 use crate::ProjectError;
-use crate::worktree::{base_branch, list};
+use crate::worktree::{BaseSource, base_choice, list};
 
 /// One branch the janitor names, with its last commit's time (seconds since the epoch).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -31,6 +31,8 @@ pub struct BranchNote {
 pub struct Janitor {
     pub repo: PathBuf,
     pub base: String,
+    /// How the base was chosen; without a trunk ([`BaseSource::is_trunk`]) [`sweep`] deletes only merged branches.
+    pub base_source: BaseSource,
     pub branches: usize,
     /// Branches the base holds, checked out nowhere: deleting them loses nothing.
     pub merged: Vec<BranchNote>,
@@ -50,6 +52,9 @@ pub struct Janitor {
     pub missing_worktrees: Vec<String>,
     /// Folders of `.git/worktrees` with no `gitdir` file: git does not list them, and they still block branches.
     pub broken_worktrees: Vec<String>,
+    /// Linked worktree records whose branch could be read neither through git nor from their `HEAD` file: [`sweep`]
+    /// deletes no branch while one exists.
+    pub unreadable_worktrees: Vec<String>,
 }
 
 impl Janitor {
@@ -61,7 +66,45 @@ impl Janitor {
     }
 }
 
-/// The branches checked out in the main checkout or a worktree.
+/// What a linked worktree's `HEAD` file says.
+enum HeadFile {
+    Branch(String),
+    Detached,
+    Unknown,
+}
+
+fn read_head_file(common: &Path, name: &str) -> HeadFile {
+    let Ok(text) = fs::read_to_string(common.join("worktrees").join(name).join("HEAD")) else {
+        return HeadFile::Unknown;
+    };
+    let text = text.trim();
+    if let Some(b) = text
+        .strip_prefix("ref: refs/heads/")
+        .filter(|b| !b.is_empty())
+    {
+        return HeadFile::Branch(b.to_owned());
+    }
+    if matches!(text.len(), 40 | 64) && text.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return HeadFile::Detached;
+    }
+    HeadFile::Unknown
+}
+
+/// The folders of `<commondir>/worktrees`, sorted.
+fn worktree_records(common: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(common.join("worktrees"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    out.sort();
+    out
+}
+
+/// The branches checked out in the main checkout or a worktree: what git lists, plus what every worktree record's
+/// `HEAD` file names (a worktree git cannot open still holds its branch).
 fn checked_out(repo: &Repository) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(h) = repo.head()
@@ -74,7 +117,30 @@ fn checked_out(repo: &Repository) -> Vec<String> {
             out.push(b);
         }
     }
+    for name in worktree_records(repo.commondir()) {
+        if let HeadFile::Branch(b) = read_head_file(repo.commondir(), &name) {
+            out.push(b);
+        }
+    }
     out
+}
+
+/// Linked worktree records (with a `gitdir` file) whose branch git does not give and whose `HEAD` file neither names a
+/// branch nor holds a commit id.
+fn unreadable_worktree_records(repo: &Repository) -> Vec<String> {
+    let common = repo.commondir();
+    let listed: Vec<String> = list(repo)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.branch.is_some())
+        .map(|f| f.name)
+        .collect();
+    worktree_records(common)
+        .into_iter()
+        .filter(|n| common.join("worktrees").join(n).join("gitdir").exists())
+        .filter(|n| !listed.contains(n))
+        .filter(|n| matches!(read_head_file(common, n), HeadFile::Unknown))
+        .collect()
 }
 
 /// The remote-tracking reference the upstream of `name` names, when one is configured.
@@ -113,7 +179,7 @@ fn broken_worktree_records(common: &Path) -> Vec<String> {
 /// Fails when `path` is not a repository or its branches cannot be read.
 pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
-    let base = base_branch(&repo);
+    let (base, base_source) = base_choice(&repo);
     let base_tip = repo
         .find_branch(&base, BranchType::Local)
         .ok()
@@ -123,6 +189,7 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
     let mut j = Janitor {
         repo: repo.workdir().unwrap_or_else(|| repo.path()).to_path_buf(),
         base: base.clone(),
+        base_source,
         branches: 0,
         merged: Vec::new(),
         pushed: Vec::new(),
@@ -133,6 +200,7 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
         worktrees: 0,
         missing_worktrees: Vec::new(),
         broken_worktrees: broken_worktree_records(repo.commondir()),
+        unreadable_worktrees: unreadable_worktree_records(&repo),
     };
     for b in repo.branches(Some(BranchType::Local))? {
         let (b, _) = b?;
@@ -236,19 +304,32 @@ pub struct Swept {
     pub deleted: Vec<Deleted>,
     pub pruned_worktrees: Vec<String>,
     pub failed: Vec<Failure>,
+    /// Set when classes were asked for and the repository has no trunk, so only the merged branches were swept.
+    pub skipped_classes: Option<String>,
+    /// Branches of the unmerged classes left alone for their name (see [`KEPT_PREFIXES`]).
+    pub kept_archives: Vec<String>,
 }
 
+/// Name prefixes of branches kept as archives: never deleted as `pushed`, `gone` or `stale` (as `merged` they go,
+/// nothing is lost).
+pub const KEPT_PREFIXES: [&str; 4] = ["archive/", "wip/", "backup/", "snapshot/"];
+
+/// Said in [`Swept::skipped_classes`].
+pub const NO_TRUNK: &str = "sin rama troncal (origin/HEAD, main o master): solo las integradas";
+
 /// Clears the read-only attribute on `dir` and every directory under it (a read-only folder makes git's own
-/// `rmdir` fail on Windows).
+/// `rmdir` fail on Windows). Links (symlinks, junctions) are neither followed nor changed.
 fn clear_readonly(dir: &Path) {
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
     set_writable(dir);
     for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            clear_readonly(&p);
+        if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
+            clear_readonly(&e.path());
         }
     }
 }
@@ -307,7 +388,9 @@ fn plain_name(name: &str) -> bool {
 /// Cleans the worktree records, then deletes the branches `inspect` found: the merged ones, plus the classes named in
 /// `what`. Never the base, a branch named `main`, a branch checked out anywhere or a `copia/*` branch. Each branch is
 /// checked again just before it goes, and its tip is appended to `<commondir>/sounding-janitor.log` first as
-/// `{now}\t{tip}\t{class}\t{name}`; a branch whose line cannot be written stays. A failure on one branch or record is
+/// `{now}\t{tip}\t{class}\t{name}`; a branch whose line cannot be written stays. Without a trunk in the repository
+/// (`base_source`) only the merged branches go; a name under [`KEPT_PREFIXES`] is never deleted as pushed, gone or
+/// stale; a worktree record git cannot read stops every deletion. A failure on one branch or record is
 /// reported in [`Swept::failed`] and the sweep goes on.
 ///
 /// # Errors
@@ -330,6 +413,8 @@ pub fn sweep(
         deleted: Vec::new(),
         pruned_worktrees: Vec::new(),
         failed: Vec::new(),
+        skipped_classes: None,
+        kept_archives: Vec::new(),
     };
     // 1. worktree records
     for name in &found.broken_worktrees {
@@ -365,8 +450,23 @@ pub fn sweep(
             }
         }
     }
-    // 2. what is checked out now
+    // 2. what is checked out now; a worktree git cannot read stops every deletion here
+    let unreadable = unreadable_worktree_records(&repo);
+    if !unreadable.is_empty() {
+        fail(
+            &mut out,
+            "borrar ramas".to_owned(),
+            format!("el worktree {} no se puede leer", unreadable.join(", ")),
+        );
+        return Ok(out);
+    }
     let busy = checked_out(&repo);
+    // without a trunk only the merged branches are swept
+    let mut what = what;
+    if !found.base_source.is_trunk() && (what.pushed || what.gone || what.stale) {
+        what = SweepClasses::default();
+        out.skipped_classes = Some(NO_TRUNK.to_owned());
+    }
     // 3. candidates, each once, by the first class that names it
     let mut candidates: Vec<(&str, &'static str)> = Vec::new();
     collect(&mut candidates, &found.merged, "merged");
@@ -387,6 +487,10 @@ pub fn sweep(
             || name.starts_with("copia/")
             || busy.iter().any(|b| b == name)
         {
+            continue;
+        }
+        if class != "merged" && KEPT_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            out.kept_archives.push(name.to_owned());
             continue;
         }
         // 5. re-check
@@ -759,5 +863,168 @@ mod tests {
         assert!(exists(&repo, "main") && exists(&repo, "master"));
         assert_eq!(repo.head().expect("head").shorthand(), Some("main"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// `main` with a first commit and `branches` pointing at it.
+    fn trunk_with(name: &str, branches: &[&str]) -> (PathBuf, Repository) {
+        let dir = scratch(name);
+        let repo = init(&dir, "main");
+        let first = repo
+            .find_commit(commit_at(&repo, &dir, "a", NOW - 400 * DAY))
+            .expect("c");
+        for b in branches {
+            repo.branch(b, &first, false).expect("branch");
+        }
+        drop(first);
+        (dir, repo)
+    }
+
+    fn record(repo: &Repository, name: &str, head: Option<&str>) -> PathBuf {
+        let d = repo.commondir().join("worktrees").join(name);
+        fs::create_dir_all(&d).expect("mkdir");
+        fs::write(d.join("gitdir"), "C:/nowhere/.git\n").expect("gitdir");
+        if let Some(h) = head {
+            fs::write(d.join("HEAD"), h).expect("head");
+        }
+        d
+    }
+
+    #[test]
+    fn a_branch_named_by_a_worktree_head_file_is_never_swept_even_if_git_cannot_open_it() {
+        let (dir, repo) = trunk_with("headfile", &["done", "held"]);
+        record(&repo, "held-wt", Some("ref: refs/heads/held\n"));
+        let mut j = inspect(&dir, 90, NOW).expect("inspect");
+        assert_eq!(names(&j.merged), ["done"], "{j:#?}");
+        assert!(j.unreadable_worktrees.is_empty(), "{j:#?}");
+        // a stale list that still names it: the sweep checks again
+        let mut held = j.merged[0].clone();
+        held.name = "held".to_owned();
+        j.merged.push(held);
+        let s = sweep(&dir, &j, SweepClasses::default(), NOW).expect("sweep");
+        assert_eq!(s.deleted_branches, ["done"], "{s:#?}");
+        assert!(exists(&repo, "held"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_worktree_record_whose_head_cannot_be_read_stops_every_deletion() {
+        let (dir, repo) = trunk_with("unreadable", &["done"]);
+        record(&repo, "odd", None);
+        record(
+            &repo,
+            "detached",
+            Some("0123456789abcdef0123456789abcdef01234567\n"),
+        );
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        assert_eq!(j.unreadable_worktrees, ["odd"], "{j:#?}");
+        let s = sweep(&dir, &j, SweepClasses::default(), NOW).expect("sweep");
+        assert!(s.deleted_branches.is_empty(), "{s:#?}");
+        assert!(exists(&repo, "done"));
+        assert_eq!(s.failed.len(), 1, "{s:#?}");
+        assert_eq!(s.failed[0].what, "borrar ramas");
+        assert_eq!(s.failed[0].error, "el worktree odd no se puede leer");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_a_trunk_only_the_merged_branches_go_and_the_skip_is_said() {
+        let dir = scratch("notrunk");
+        let repo = init(&dir, "feat/x");
+        let first = repo
+            .find_commit(commit_at(&repo, &dir, "a", NOW - 400 * DAY))
+            .expect("c");
+        repo.branch("done", &first, false).expect("branch");
+        own_commit(&repo, &dir, &first, "old", NOW - 200 * DAY);
+        repo.set_head("refs/heads/feat/x").expect("head");
+        drop(first);
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        assert_eq!(j.base, "feat/x");
+        assert_eq!(j.base_source, BaseSource::CheckedOut);
+        assert_eq!(names(&j.stale), ["old"], "{j:#?}");
+        let all = SweepClasses {
+            pushed: true,
+            gone: true,
+            stale: true,
+        };
+        let s = sweep(&dir, &j, all, NOW).expect("sweep");
+        assert_eq!(s.deleted_branches, ["done"], "{s:#?}");
+        assert!(exists(&repo, "old"));
+        assert_eq!(s.skipped_classes.as_deref(), Some(NO_TRUNK));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn archive_like_names_are_kept_by_the_unmerged_classes_but_go_when_merged() {
+        let (dir, repo) = trunk_with("archives", &["archive/done"]);
+        let first = repo
+            .find_branch("archive/done", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c");
+        own_commit(&repo, &dir, &first, "archive/old/main", NOW - 200 * DAY);
+        let w = own_commit(&repo, &dir, &first, "wip/x", NOW - DAY);
+        upstream(&repo, "wip/x", w, false);
+        own_commit(&repo, &dir, &first, "plain-old", NOW - 200 * DAY);
+        repo.set_head("refs/heads/main").expect("head");
+        drop(first);
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        let all = SweepClasses {
+            pushed: true,
+            gone: true,
+            stale: true,
+        };
+        let s = sweep(&dir, &j, all, NOW).expect("sweep");
+        let mut gone = s.deleted_branches.clone();
+        gone.sort();
+        assert_eq!(gone, ["archive/done", "plain-old"], "{s:#?}");
+        let mut kept = s.kept_archives.clone();
+        kept.sort();
+        assert_eq!(kept, ["archive/old/main", "wip/x"], "{s:#?}");
+        assert!(exists(&repo, "archive/old/main") && exists(&repo, "wip/x"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn clear_readonly_does_not_follow_a_junction() {
+        let base = scratch("junction");
+        let outside = base.join("outside");
+        let root = base.join("root");
+        fs::create_dir_all(&outside).expect("mkdir");
+        fs::create_dir_all(root.join("sub")).expect("mkdir");
+        let link = root.join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !made {
+            eprintln!("no junction could be made here: link test not run");
+            let _ = fs::remove_dir_all(base);
+            return;
+        }
+        let ro = |p: &Path, on: bool| {
+            let mut perm = fs::metadata(p).expect("meta").permissions();
+            perm.set_readonly(on);
+            fs::set_permissions(p, perm).expect("perm");
+        };
+        ro(&outside, true);
+        ro(&root.join("sub"), true);
+        clear_readonly(&root);
+        let outside_ro = fs::metadata(&outside)
+            .expect("meta")
+            .permissions()
+            .readonly();
+        let sub_ro = fs::metadata(root.join("sub"))
+            .expect("meta")
+            .permissions()
+            .readonly();
+        ro(&outside, false);
+        fs::remove_dir(&link).expect("unlink");
+        let _ = fs::remove_dir_all(base);
+        assert!(!sub_ro, "a real sub-directory is cleared");
+        assert!(outside_ro, "the junction target was left alone");
     }
 }

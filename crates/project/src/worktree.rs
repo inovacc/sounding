@@ -40,30 +40,60 @@ pub fn main_repository(path: &Path) -> Result<Repository, ProjectError> {
     Ok(repo)
 }
 
-/// The branch new work starts from: what `origin/HEAD` names when it has a local branch, else the local branch `main`,
-/// else the local branch `master`, else the branch the main checkout is on, else `main`. Standing on a feature branch
-/// without `origin/HEAD` no longer makes that branch the base.
+/// How [`base_choice`] found the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BaseSource {
+    /// What `origin/HEAD` names.
+    OriginHead,
+    /// The local branch `main`.
+    Main,
+    /// The local branch `master`.
+    Master,
+    /// The branch the main checkout is on: the repository has no trunk the janitor can recognise.
+    CheckedOut,
+    /// Nothing found: `main` by default.
+    Default,
+}
+
+impl BaseSource {
+    /// Whether the base is a trunk (`origin/HEAD`, `main` or `master`), not a guess.
+    #[must_use]
+    pub fn is_trunk(self) -> bool {
+        matches!(self, Self::OriginHead | Self::Main | Self::Master)
+    }
+}
+
+/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when it has a local branch, else
+/// the local branch `main`, else the local branch `master`, else the branch the main checkout is on, else `main`.
 #[must_use]
-pub fn base_branch(repo: &Repository) -> String {
+pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
     if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
         && let Some(t) = r.symbolic_target()
         && let Some(name) = t.strip_prefix("refs/remotes/origin/")
         && repo.find_branch(name, BranchType::Local).is_ok()
     {
-        return name.to_owned();
+        return (name.to_owned(), BaseSource::OriginHead);
     }
-    for name in ["main", "master"] {
+    for (name, source) in [("main", BaseSource::Main), ("master", BaseSource::Master)] {
         if repo.find_branch(name, BranchType::Local).is_ok() {
-            return name.to_owned();
+            return (name.to_owned(), source);
         }
     }
     if let Ok(h) = repo.head()
         && h.is_branch()
         && let Some(n) = h.shorthand()
     {
-        return n.to_owned();
+        return (n.to_owned(), BaseSource::CheckedOut);
     }
-    "main".to_owned()
+    ("main".to_owned(), BaseSource::Default)
+}
+
+/// The branch new work starts from; see [`base_choice`]. Standing on a feature branch without `origin/HEAD`, `main`
+/// or `master` is the only way that branch becomes the base.
+#[must_use]
+pub fn base_branch(repo: &Repository) -> String {
+    base_choice(repo).0
 }
 
 fn repo_name(repo: &Repository) -> String {

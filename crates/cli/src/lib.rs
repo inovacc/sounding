@@ -153,7 +153,8 @@ enum Cmd {
     /// branches the base holds that no worktree has checked out and the worktree records that point nowhere; with it,
     /// `--pushed` also deletes the branches whose commits their remote holds in full, `--gone` those whose remote branch
     /// is gone, `--stale` those untouched for `--stale-days` (these three delete commits the base does not hold: name
-    /// only the classes you mean). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted
+    /// only the classes you mean; they are skipped in a repository with no `origin/HEAD`, `main` or `master`, and a
+    /// branch under `archive/`, `wip/`, `backup/` or `snapshot/` is never deleted as one of them). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted
     /// branch's tip is written first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back).
     /// `--rename-master` renames `master` to `main` where `main` does not exist.
     Janitor {

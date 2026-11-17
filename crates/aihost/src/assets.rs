@@ -75,7 +75,10 @@ harness; tell the person to open the folder in a new session when they want to s
   and the worktree records that point nowhere. It deletes branches: show the person the list first and run it only
   when they say so. Add `--pushed`, `--gone` or `--stale` only for the classes the person named: they delete branches
   whose commits the base does not hold (`--pushed` ones are on their remote; `--gone` and `--stale` may exist nowhere
-  else). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted branch's tip is written
+  else). Never the base, `main`, a branch checked out anywhere or `copia/*`; branches named `archive/`, `wip/`,
+  `backup/` or `snapshot/` are kept by those three classes (reported as kept), and in a repository with no
+  `origin/HEAD`, `main` or `master` those classes are skipped altogether (the base would be a guess). A worktree
+  git cannot read stops every deletion in that repository. Every deleted branch's tip is written
   first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back); a failure on one branch is
   reported and the sweep goes on.
 - `sounding janitor --rename-master` renames `master` to `main` where no `main` exists and no worktree has `master`

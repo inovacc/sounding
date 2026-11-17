@@ -157,10 +157,15 @@ fn now() -> i64 {
 
 fn render(j: &Janitor, now: i64, detail: bool) -> String {
     let days = |t: i64| (now - t) / 86_400;
+    let base = if j.base_source.is_trunk() {
+        j.base.clone()
+    } else {
+        format!("{} (rama actual, sin troncal)", j.base)
+    };
     let mut out = format!(
         "{}  base {}  ramas {}  (copias {})  worktrees {}  →  {} a tener en cuenta\n",
         j.repo.display(),
-        j.base,
+        base,
         j.branches,
         j.copies,
         j.worktrees,
@@ -197,10 +202,16 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
     section("recientes, ni integradas ni respaldadas", &j.recent);
     if !j.broken_worktrees.is_empty() {
         out.push_str(&format!(
-            "  registros de worktree sin gitdir ({}): {}
-",
+            "  registros de worktree sin gitdir ({}): {}\n",
             j.broken_worktrees.len(),
             j.broken_worktrees.join(", ")
+        ));
+    }
+    if !j.unreadable_worktrees.is_empty() {
+        out.push_str(&format!(
+            "  worktrees que no se pueden leer, no se borra ninguna rama ({}): {}\n",
+            j.unreadable_worktrees.len(),
+            j.unreadable_worktrees.join(", ")
         ));
     }
     if !j.missing_worktrees.is_empty() {
@@ -352,6 +363,16 @@ pub fn janitor(
             s.deleted_branches.join(", "),
             s.pruned_worktrees.len()
         ));
+        if let Some(why) = &s.skipped_classes {
+            out.push_str(&format!("  {why}\n"));
+        }
+        if !s.kept_archives.is_empty() {
+            out.push_str(&format!(
+                "  {} ramas guardadas por su nombre (archive/, wip/, backup/, snapshot/): {}\n",
+                s.kept_archives.len(),
+                s.kept_archives.join(", ")
+            ));
+        }
         for f in &s.failed {
             out.push_str(&format!("  no se pudo {}: {}\n", f.what, f.error));
         }
@@ -366,7 +387,7 @@ pub fn janitor(
                 || !j.broken_worktrees.is_empty()
         })
     {
-        out.push_str("\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras). Cada rama borrada deja su commit en .git\\sounding-janitor.log. --rename-master renombra master a main.\n");
+        out.push_str("\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan). Cada rama borrada deja su commit en .git\\sounding-janitor.log. --rename-master renombra master a main.\n");
     }
     Ok(out)
 }
