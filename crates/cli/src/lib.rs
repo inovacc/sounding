@@ -147,10 +147,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The branches and worktrees a repository has piled up: those the base holds, those whose remote branch is gone,
-    /// those left untouched, the copies Organizar brought, the worktrees whose folder is gone. `--all`: every repository
-    /// under the home, most first. `--sweep` deletes only what loses nothing: the branches the base holds that no
-    /// worktree has checked out, and the worktree records whose folder is gone.
+    /// The branches and worktrees a repository has piled up: those the base holds, those its remote holds in full, those
+    /// whose remote branch is gone, those left untouched, the recent ones, the copies Organizar brought, the worktrees
+    /// whose folder or record is gone. `--all`: every repository under the home, most first. `--sweep` deletes the
+    /// branches the base holds that no worktree has checked out and the worktree records that point nowhere; with it,
+    /// `--pushed` also deletes the branches whose commits their remote holds in full, `--gone` those whose remote branch
+    /// is gone, `--stale` those untouched for `--stale-days` (these three delete commits the base does not hold: name
+    /// only the classes you mean). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted
+    /// branch's tip is written first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back).
+    /// `--rename-master` renames `master` to `main` where `main` does not exist.
     Janitor {
         #[arg(long)]
         repo: Option<String>,
@@ -161,6 +166,18 @@ enum Cmd {
         stale_days: i64,
         #[arg(long)]
         sweep: bool,
+        /// With `--sweep`: also delete the branches whose commits their remote branch holds in full.
+        #[arg(long, requires = "sweep")]
+        pushed: bool,
+        /// With `--sweep`: also delete the branches whose remote branch no longer exists.
+        #[arg(long, requires = "sweep")]
+        gone: bool,
+        /// With `--sweep`: also delete the branches untouched for `--stale-days` that the base does not hold.
+        #[arg(long, requires = "sweep")]
+        stale: bool,
+        /// Rename `master` to `main` where there is no `main` and no worktree has `master` checked out.
+        #[arg(long)]
+        rename_master: bool,
         #[arg(long)]
         json: bool,
     },
@@ -952,6 +969,10 @@ fn execute(cli: Cli) -> Result<()> {
             all,
             stale_days,
             sweep,
+            pushed,
+            gone,
+            stale,
+            rename_master,
             json,
         } => {
             let home = newproject::home(&db, None).ok();
@@ -963,6 +984,12 @@ fn execute(cli: Cli) -> Result<()> {
                     all,
                     stale_days,
                     sweep,
+                    project::janitor::SweepClasses {
+                        pushed,
+                        gone,
+                        stale
+                    },
+                    rename_master,
                     json
                 )?
             );

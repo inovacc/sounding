@@ -191,8 +191,18 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
         }
     };
     section("ya en la base, se pueden borrar sin perder nada", &j.merged);
+    section("respaldadas en su remoto, se recrean desde él", &j.pushed);
     section("su rama remota ya no existe", &j.gone);
     section("sin tocar hace tiempo y no están en la base", &j.stale);
+    section("recientes, ni integradas ni respaldadas", &j.recent);
+    if !j.broken_worktrees.is_empty() {
+        out.push_str(&format!(
+            "  registros de worktree sin gitdir ({}): {}
+",
+            j.broken_worktrees.len(),
+            j.broken_worktrees.join(", ")
+        ));
+    }
     if !j.missing_worktrees.is_empty() {
         out.push_str(&format!(
             "  worktrees cuya carpeta ya no existe ({}): {}\n",
@@ -204,16 +214,20 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
 }
 
 /// `sounding janitor`: one repository in detail, or with `all` every repository under the home, most branches first.
-/// With `sweep`, deletes the branches the base holds and prunes the worktrees whose folder is gone.
+/// With `rename_master`, `master` becomes `main` first where it can. With `sweep`, deletes the branches the base holds
+/// and those of the classes named in `what`, and removes the worktree records that point nowhere.
 ///
 /// # Errors
 /// Fails when the repository cannot be found or read.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub fn janitor(
     home: Option<&Path>,
     repo: Option<&str>,
     all: bool,
     stale_days: i64,
     sweep: bool,
+    what: janitor::SweepClasses,
+    rename_master: bool,
     json: bool,
 ) -> Result<String> {
     let now = now();
@@ -228,6 +242,17 @@ pub fn janitor(
     } else {
         vec![resolve_repo(home, repo)?]
     };
+    let mut renamed: Vec<PathBuf> = Vec::new();
+    let mut errors: Vec<(PathBuf, String)> = Vec::new();
+    if rename_master {
+        for p in &paths {
+            match janitor::rename_master(p) {
+                Ok(true) => renamed.push(p.clone()),
+                Ok(false) => {}
+                Err(e) => errors.push((p.clone(), format!("renombrar master: {e}"))),
+            }
+        }
+    }
     let mut found: Vec<Janitor> = Vec::new();
     let mut unreadable = 0usize;
     for p in &paths {
@@ -244,59 +269,104 @@ pub fn janitor(
     let mut swept = Vec::new();
     if sweep {
         for j in &found {
-            if j.merged.is_empty() && j.missing_worktrees.is_empty() {
+            let mine = !j.merged.is_empty()
+                || (what.pushed && !j.pushed.is_empty())
+                || (what.gone && !j.gone.is_empty())
+                || (what.stale && !j.stale.is_empty())
+                || !j.missing_worktrees.is_empty()
+                || !j.broken_worktrees.is_empty();
+            if !mine {
                 continue;
             }
-            swept.push((j.repo.clone(), janitor::sweep(&j.repo, j)?));
+            match janitor::sweep(&j.repo, j, what, now) {
+                Ok(s) => swept.push((j.repo.clone(), s)),
+                Err(e) if all => errors.push((j.repo.clone(), e.to_string())),
+                Err(e) => return Err(e.into()),
+            }
         }
     }
     if json {
         return Ok(serde_json::to_string_pretty(&serde_json::json!({
             "repositories": found,
             "unreadable": unreadable,
+            "renamed": renamed,
+            "errors": errors.iter().map(|(p, e)| serde_json::json!({"repo": p, "error": e})).collect::<Vec<_>>(),
             "swept": swept.iter().map(|(p, s)| serde_json::json!({"repo": p, "swept": s})).collect::<Vec<_>>(),
         }))?);
     }
     let mut out = String::new();
+    for p in &renamed {
+        out.push_str(&format!("renombrado master → main: {}\n", p.display()));
+    }
     if all {
         let merged: usize = found.iter().map(|j| j.merged.len()).sum();
+        let pushed: usize = found.iter().map(|j| j.pushed.len()).sum();
         let stale: usize = found.iter().map(|j| j.stale.len()).sum();
         let gone: usize = found.iter().map(|j| j.gone.len()).sum();
-        let missing: usize = found.iter().map(|j| j.missing_worktrees.len()).sum();
+        let recent: usize = found.iter().map(|j| j.recent.len()).sum();
+        let missing: usize = found
+            .iter()
+            .map(|j| j.missing_worktrees.len() + j.broken_worktrees.len())
+            .sum();
         let radius: usize = found.iter().map(Janitor::blast_radius).sum();
         out.push_str(&format!(
-            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} sin rama remota, {} viejas sin integrar, {} worktrees sin carpeta\n\n",
+            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} respaldadas en su remoto, {} sin rama remota, {} viejas sin integrar, {} recientes, {} worktrees sin carpeta o sin gitdir\n\n",
             found.len(),
             unreadable,
             radius,
             merged,
+            pushed,
             gone,
             stale,
+            recent,
             missing
         ));
-        for j in found.iter().filter(|j| j.blast_radius() > 0).take(30) {
+        let with_branches: Vec<&Janitor> = found.iter().filter(|j| j.blast_radius() > 0).collect();
+        for j in with_branches.iter().take(30) {
             out.push_str(&render(j, now, false));
+        }
+        if with_branches.len() > 30 {
+            out.push_str(&format!(
+                "… y {} repositorios más con ramas; --json los nombra todos\n",
+                with_branches.len() - 30
+            ));
         }
     } else {
         for j in &found {
             out.push_str(&render(j, now, true));
         }
     }
+    for (p, e) in &errors {
+        out.push_str(&format!("error en {}: {e}\n", p.display()));
+    }
     for (p, s) in &swept {
+        let count = |c: &str| s.deleted.iter().filter(|d| d.class == c).count();
         out.push_str(&format!(
-            "\nlimpiado {}: {} ramas borradas ({}), {} worktrees sin carpeta quitados\n",
+            "\nlimpiado {}: {} ramas borradas ({} ya en la base, {} respaldadas, {} sin rama remota, {} viejas) ({}), {} worktrees quitados\n",
             p.display(),
             s.deleted_branches.len(),
+            count("merged"),
+            count("pushed"),
+            count("gone"),
+            count("stale"),
             s.deleted_branches.join(", "),
             s.pruned_worktrees.len()
         ));
+        for f in &s.failed {
+            out.push_str(&format!("  no se pudo {}: {}\n", f.what, f.error));
+        }
     }
     if !sweep
-        && found
-            .iter()
-            .any(|j| !j.merged.is_empty() || !j.missing_worktrees.is_empty())
+        && found.iter().any(|j| {
+            !j.merged.is_empty()
+                || !j.pushed.is_empty()
+                || !j.gone.is_empty()
+                || !j.stale.is_empty()
+                || !j.missing_worktrees.is_empty()
+                || !j.broken_worktrees.is_empty()
+        })
     {
-        out.push_str("\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta; nada más.\n");
+        out.push_str("\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras). Cada rama borrada deja su commit en .git\\sounding-janitor.log. --rename-master renombra master a main.\n");
     }
     Ok(out)
 }

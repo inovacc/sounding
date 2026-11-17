@@ -67,11 +67,19 @@ harness; tell the person to open the folder in a new session when they want to s
 ## Branch cleaning
 
 - `sounding janitor --repo <repo> --json` names, for one repository: the branches the base already holds, those whose
-  remote branch is gone, those untouched for 90 days (`--stale-days N`), the copies Organizar brought (`copia/*`), and
-  the worktrees whose folder is gone. `sounding janitor --all` ranks every repository under the home.
+  commits their remote branch holds in full (`pushed`), those whose remote branch is gone, those untouched for 90 days
+  (`--stale-days N`), the recent ones that are none of these, the copies Organizar brought (`copia/*`), the worktrees
+  whose folder is gone and the worktree records with no `gitdir`. `sounding janitor --all` ranks every repository
+  under the home; its `--json` names them all.
 - `sounding janitor --repo <repo> --sweep` deletes only the branches the base holds that no worktree has checked out,
-  and the records of worktrees whose folder is gone. It deletes branches: show the person the list first and run it
-  only when they say so. Nothing else is ever deleted by it; stale and gone branches are for the person to decide.
+  and the worktree records that point nowhere. It deletes branches: show the person the list first and run it only
+  when they say so. Add `--pushed`, `--gone` or `--stale` only for the classes the person named: they delete branches
+  whose commits the base does not hold (`--pushed` ones are on their remote; `--gone` and `--stale` may exist nowhere
+  else). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted branch's tip is written
+  first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back); a failure on one branch is
+  reported and the sweep goes on.
+- `sounding janitor --rename-master` renames `master` to `main` where no `main` exists and no worktree has `master`
+  checked out.
 
 ## Projects doing the same thing
 
@@ -101,7 +109,8 @@ repository of the current folder.\n";
 const JANITOR: &str = r#"description: Show the branches and worktrees a repository has piled up, and clean what loses nothing
 argument-hint: "[repo | all]""#;
 const JANITOR_BODY: &str = "Use the `sounding` skill, section \"Branch cleaning\", for $ARGUMENTS. Show the list before any \
-sweep and sweep only when the person says so.\n";
+sweep, sweep only when the person says so, and pass `--pushed`, `--gone` or `--stale` only for the classes they \
+named.\n";
 
 const SYNERGY: &str = r#"description: Find projects that hold the same code under other names
 argument-hint: "[min share, e.g. 0.6]""#;

@@ -40,7 +40,9 @@ pub fn main_repository(path: &Path) -> Result<Repository, ProjectError> {
     Ok(repo)
 }
 
-/// The branch new work starts from: what `origin/HEAD` names, else the branch the main checkout is on, else `main`.
+/// The branch new work starts from: what `origin/HEAD` names when it has a local branch, else the local branch `main`,
+/// else the local branch `master`, else the branch the main checkout is on, else `main`. Standing on a feature branch
+/// without `origin/HEAD` no longer makes that branch the base.
 #[must_use]
 pub fn base_branch(repo: &Repository) -> String {
     if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
@@ -49,6 +51,11 @@ pub fn base_branch(repo: &Repository) -> String {
         && repo.find_branch(name, BranchType::Local).is_ok()
     {
         return name.to_owned();
+    }
+    for name in ["main", "master"] {
+        if repo.find_branch(name, BranchType::Local).is_ok() {
+            return name.to_owned();
+        }
     }
     if let Ok(h) = repo.head()
         && h.is_branch()
@@ -358,6 +365,30 @@ mod tests {
         let r = Repository::init_opts(&dir, &o).expect("init");
         commit(&r, &dir, "a.txt", "a\n");
         (dir, r)
+    }
+
+    #[test]
+    fn the_base_is_main_then_master_before_the_checked_out_branch_without_origin_head() {
+        let base = scratch("basepick");
+        let (_dir, repo) = main_repo(&base);
+        let tip = repo.head().expect("head").peel_to_commit().expect("c");
+        repo.branch("feat/x", &tip, false).expect("branch");
+        repo.set_head("refs/heads/feat/x").expect("head");
+        assert_eq!(base_branch(&repo), "main");
+
+        let other = scratch("basepick-master");
+        let dir = other.join("app");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.initial_head("master");
+        let r = Repository::init_opts(&dir, &o).expect("init");
+        commit(&r, &dir, "a.txt", "a\n");
+        let tip = r.head().expect("head").peel_to_commit().expect("c");
+        r.branch("feat/x", &tip, false).expect("branch");
+        r.set_head("refs/heads/feat/x").expect("head");
+        assert_eq!(base_branch(&r), "master");
+        let _ = fs::remove_dir_all(base);
+        let _ = fs::remove_dir_all(other);
     }
 
     #[test]
