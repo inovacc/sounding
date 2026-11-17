@@ -157,11 +157,38 @@ enum Cmd {
     /// branch under `archive/`, `wip/`, `backup/` or `snapshot/` is never deleted as one of them). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted
     /// branch's tip is written first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back).
     /// `--rename-master` renames `master` to `main` where `main` does not exist.
+    ///
+    /// Besides the classes, in this order within one call: `--trunk <branch>` makes `main` at that branch's tip where no
+    /// `main` exists (one `--repo`); `--sync-main` moves `main` to `origin/main` when `main` is behind it; `--adopt` puts
+    /// the main checkout on `main` when its branch holds `main` (or `main` holds it, with a clean tree); `--worktrees`
+    /// (with `--sweep`) removes the linked worktrees whose work is finished; `--branch <name>` (with `--sweep`, one
+    /// `--repo`, repeatable) deletes exactly those local branches whatever their class, never the base, `main`, a branch
+    /// checked out anywhere or `copia/*`. Each of these writes its line to `.git\sounding-janitor.log` first and says why
+    /// when it refuses.
     Janitor {
+        /// A repository (path, `<org>/<repo>` or name); repeatable.
         #[arg(long)]
-        repo: Option<String>,
+        repo: Vec<String>,
         #[arg(long)]
         all: bool,
+        /// Create `main` at the tip of this branch where the repository has no local `main`. One `--repo`.
+        #[arg(long)]
+        trunk: Option<String>,
+        /// Move local `main` to `origin/main` when `main` is a strict ancestor of it (no fetch).
+        #[arg(long)]
+        sync_main: bool,
+        /// Put the main checkout on `main`: `main` moves up to the branch the checkout is on when it holds `main`
+        /// (uncommitted files stay as they are), or the checkout moves to `main` when `main` holds that branch and the
+        /// tree is clean.
+        #[arg(long)]
+        adopt: bool,
+        /// With `--sweep`: remove the clean, unlocked linked worktrees on a branch the base holds, or named by `--branch`,
+        /// or pushed/gone with `--pushed`/`--gone`; the branch is left to the sweep of the same call.
+        #[arg(long, requires = "sweep")]
+        worktrees: bool,
+        /// With `--sweep` and one `--repo`: delete exactly this local branch whatever its class (repeatable).
+        #[arg(long, requires = "sweep")]
+        branch: Vec<String>,
         /// A branch the base does not hold is old after this many days without a commit.
         #[arg(long, default_value_t = 90)]
         stale_days: i64,
@@ -968,6 +995,11 @@ fn execute(cli: Cli) -> Result<()> {
         Cmd::Janitor {
             repo,
             all,
+            trunk,
+            sync_main,
+            adopt,
+            worktrees,
+            branch,
             stale_days,
             sweep,
             pushed,
@@ -977,23 +1009,24 @@ fn execute(cli: Cli) -> Result<()> {
             json,
         } => {
             let home = newproject::home(&db, None).ok();
-            println!(
-                "{}",
-                workspace::janitor(
-                    home.as_deref(),
-                    repo.as_deref(),
-                    all,
-                    stale_days,
-                    sweep,
-                    project::janitor::SweepClasses {
-                        pushed,
-                        gone,
-                        stale
-                    },
-                    rename_master,
-                    json
-                )?
-            );
+            let opts = workspace::JanitorOpts {
+                all,
+                stale_days,
+                sweep,
+                what: project::janitor::SweepClasses {
+                    pushed,
+                    gone,
+                    stale,
+                },
+                rename_master,
+                trunk,
+                sync_main,
+                adopt,
+                worktrees,
+                branches: branch,
+                json,
+            };
+            println!("{}", workspace::janitor(home.as_deref(), &repo, &opts)?);
         }
         Cmd::Plugin {
             action,

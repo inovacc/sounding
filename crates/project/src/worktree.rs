@@ -167,9 +167,14 @@ pub fn start(
 
 /// Uncommitted files of the checkout at `dir`, untracked included and ignored left out.
 fn dirty_files(dir: &Path) -> Option<usize> {
-    let r = Repository::open(dir).ok()?;
+    dirty_count(&Repository::open(dir).ok()?)
+}
+
+/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
+pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
     let mut o = StatusOptions::new();
     o.include_untracked(true)
+        .recurse_untracked_dirs(true)
         .include_ignored(false)
         .exclude_submodules(true);
     Some(r.statuses(Some(&mut o)).ok()?.len())
@@ -264,6 +269,66 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
     Ok(out)
 }
 
+/// Why the folder of `f` may not go yet, when it may not: uncommitted files, or ignored files no build makes again.
+/// `None` means the folder holds nothing a build or a checkout would not bring back; this is [`done`]'s rule, and
+/// the janitor's `--worktrees` uses it as it is.
+pub(crate) fn keep_reason(f: &Feature) -> Option<String> {
+    match f.dirty {
+        Some(0) => {}
+        Some(n) => {
+            return Some(format!(
+                "{} tiene {n} archivos sin commit: el worktree se queda",
+                f.path.display()
+            ));
+        }
+        None if f.missing => {}
+        None => {
+            return Some(format!(
+                "no se pudo leer {}: el worktree se queda",
+                f.path.display()
+            ));
+        }
+    }
+    if f.missing {
+        return None;
+    }
+    match ignored_work(&f.path) {
+        Some(v) if v.is_empty() => None,
+        Some(v) => Some(format!(
+            "{} tiene archivos que git ignora y ningún build rehace ({}{}): el worktree se queda",
+            f.path.display(),
+            v.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+            if v.len() > 5 {
+                format!(" y {} más", v.len() - 5)
+            } else {
+                String::new()
+            }
+        )),
+        None => Some(format!(
+            "no se pudo leer {}: el worktree se queda",
+            f.path.display()
+        )),
+    }
+}
+
+/// Removes the folder of `f` (when it still exists) and its worktree record. The caller has checked [`keep_reason`].
+///
+/// # Errors
+/// Fails when the folder cannot be removed or git cannot prune the record.
+pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    if !f.missing {
+        std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
+            path: f.path.clone(),
+            source,
+        })?;
+    }
+    let wt = repo.find_worktree(&f.name)?;
+    let mut p = WorktreePruneOptions::new();
+    p.working_tree(true);
+    wt.prune(Some(&mut p))?;
+    Ok(())
+}
+
 /// What [`done`] did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Done {
@@ -293,58 +358,12 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         deleted_branch: None,
         kept: Vec::new(),
     };
-    match f.dirty {
-        Some(0) => {}
-        Some(n) => {
-            out.kept.push(format!(
-                "{} tiene {n} archivos sin commit: el worktree se queda",
-                f.path.display()
-            ));
-            return Ok(out);
-        }
-        None if f.missing => {}
-        None => {
-            out.kept.push(format!(
-                "no se pudo leer {}: el worktree se queda",
-                f.path.display()
-            ));
-            return Ok(out);
-        }
+    if let Some(why) = keep_reason(f) {
+        out.kept.push(why);
+        return Ok(out);
     }
-    if !f.missing {
-        match ignored_work(&f.path) {
-            Some(v) if v.is_empty() => {}
-            Some(v) => {
-                out.kept.push(format!(
-                    "{} tiene archivos que git ignora y ningún build rehace ({}{}): el worktree se queda",
-                    f.path.display(),
-                    v.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
-                    if v.len() > 5 {
-                        format!(" y {} más", v.len() - 5)
-                    } else {
-                        String::new()
-                    }
-                ));
-                return Ok(out);
-            }
-            None => {
-                out.kept.push(format!(
-                    "no se pudo leer {}: el worktree se queda",
-                    f.path.display()
-                ));
-                return Ok(out);
-            }
-        }
-        std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
-            path: f.path.clone(),
-            source,
-        })?;
-        out.removed_folder = true;
-    }
-    let wt = repo.find_worktree(&f.name)?;
-    let mut p = WorktreePruneOptions::new();
-    p.working_tree(true);
-    wt.prune(Some(&mut p))?;
+    out.removed_folder = !f.missing;
+    remove_checkout(repo, f)?;
     if let Some(b) = &f.branch {
         if f.merged {
             repo.find_branch(b, BranchType::Local)?.delete()?;

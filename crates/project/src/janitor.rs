@@ -106,12 +106,23 @@ fn worktree_records(common: &Path) -> Vec<String> {
 /// The branches checked out in the main checkout or a worktree: what git lists, plus what every worktree record's
 /// `HEAD` file names (a worktree git cannot open still holds its branch).
 fn checked_out(repo: &Repository) -> Vec<String> {
+    let mut out: Vec<String> = head_branch(repo).into_iter().collect();
+    out.extend(linked_checked_out(repo));
+    out
+}
+
+/// The local branch `HEAD` of the main checkout names (also when it has no commit yet); `None` when detached.
+fn head_branch(repo: &Repository) -> Option<String> {
+    repo.find_reference("HEAD")
+        .ok()?
+        .symbolic_target()?
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
+}
+
+/// The branches checked out in linked worktrees: what git lists, plus what every record's `HEAD` file names.
+fn linked_checked_out(repo: &Repository) -> Vec<String> {
     let mut out = Vec::new();
-    if let Ok(h) = repo.head()
-        && let Some(n) = h.shorthand()
-    {
-        out.push(n.to_owned());
-    }
     for f in list(repo).unwrap_or_default() {
         if let Some(b) = f.branch {
             out.push(b);
@@ -286,7 +297,7 @@ pub struct SweepClasses {
 pub struct Deleted {
     pub name: String,
     pub tip: String,
-    /// `merged`, `pushed`, `gone` or `stale`.
+    /// `merged`, `pushed`, `gone`, `stale` or `named`.
     pub class: String,
 }
 
@@ -298,7 +309,7 @@ pub struct Failure {
 }
 
 /// What [`sweep`] removed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Swept {
     pub deleted_branches: Vec<String>,
     pub deleted: Vec<Deleted>,
@@ -367,6 +378,17 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
         Ok(mut b) => b.delete(),
         Err(_) => Ok(()),
     }
+}
+
+/// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
+/// first, and an act whose line cannot be written does not happen.
+fn write_log(common: &Path, now: i64, sha: &str, class: &str, field: &str) -> std::io::Result<()> {
+    let line = format!("{now}\t{sha}\t{class}\t{field}\n");
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(common.join("sounding-janitor.log"))
+        .and_then(|mut f| f.write_all(line.as_bytes()))
 }
 
 fn fail(out: &mut Swept, what: String, error: String) {
@@ -480,7 +502,6 @@ pub fn sweep(
         collect(&mut candidates, &found.stale, "stale");
     }
     let cfg = repo.config()?;
-    let log_path = common.join("sounding-janitor.log");
     for (name, class) in candidates {
         if name == found.base
             || name == "main"
@@ -509,13 +530,7 @@ pub fn sweep(
             continue;
         }
         // 6. the log line first
-        let line = format!("{now}\t{tip}\t{class}\t{name}\n");
-        let logged = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .and_then(|mut f| f.write_all(line.as_bytes()));
-        if let Err(e) = logged {
+        if let Err(e) = write_log(&common, now, &tip.to_string(), class, name) {
             fail(
                 &mut out,
                 format!("anotar la rama {name} en el registro"),
@@ -580,6 +595,449 @@ pub fn rename_master(path: &Path) -> Result<bool, ProjectError> {
         repo.set_head("refs/heads/main")?;
     }
     Ok(true)
+}
+
+impl Swept {
+    /// Adds what `other` did to this one.
+    pub fn absorb(&mut self, other: Swept) {
+        self.deleted_branches.extend(other.deleted_branches);
+        self.deleted.extend(other.deleted);
+        self.pruned_worktrees.extend(other.pruned_worktrees);
+        self.failed.extend(other.failed);
+        self.kept_archives.extend(other.kept_archives);
+        if self.skipped_classes.is_none() {
+            self.skipped_classes = other.skipped_classes;
+        }
+    }
+}
+
+/// One act of the janitor besides deleting branches: what it did, with the log class it was written under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Act {
+    /// `trunk`, `sync`, `adopt` or `worktree`.
+    pub class: String,
+    /// The branch field of the log line (`main={branch}`, `main<-origin/main`, `main<-{branch}`, `{branch}@{path}`).
+    pub what: String,
+}
+
+/// Something one of those acts declined to do, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    pub what: String,
+    pub reason: String,
+}
+
+/// What `make_trunk`, `sync_main`, `adopt` and `remove_worktrees` did and refused in one repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Acts {
+    pub done: Vec<Act>,
+    pub refused: Vec<Refusal>,
+}
+
+impl Acts {
+    /// Adds what `other` did to this one.
+    pub fn absorb(&mut self, other: Acts) {
+        self.done.extend(other.done);
+        self.refused.extend(other.refused);
+    }
+
+    /// Whether nothing was done and nothing refused.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.done.is_empty() && self.refused.is_empty()
+    }
+
+    fn refuse(&mut self, what: &str, reason: impl Into<String>) {
+        self.refused.push(Refusal {
+            what: what.to_owned(),
+            reason: reason.into(),
+        });
+    }
+}
+
+/// The commit the local branch `name` points at.
+fn tip_of(repo: &Repository, name: &str) -> Option<Oid> {
+    repo.refname_to_id(&format!("refs/heads/{name}")).ok()
+}
+
+/// Whether `a` is `b` or an ancestor of it.
+fn held_by(repo: &Repository, a: Oid, b: Oid) -> bool {
+    a == b || repo.graph_descendant_of(b, a).unwrap_or(false)
+}
+
+/// A safe checkout of `commit`: files that differ from `HEAD`'s tree and are unmodified are updated, anything else
+/// stops it.
+fn safe_checkout(repo: &Repository, commit: Oid) -> Result<(), git2::Error> {
+    let obj = repo.find_commit(commit)?;
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.safe();
+    repo.checkout_tree(obj.as_object(), Some(&mut co))
+}
+
+/// Moves the local branch `name` to `to`.
+fn move_branch(repo: &Repository, name: &str, to: Oid, why: &str) -> Result<(), git2::Error> {
+    repo.find_reference(&format!("refs/heads/{name}"))?
+        .set_target(to, why)
+        .map(|_| ())
+}
+
+/// Creates `main` at the tip of `branch` when the repository has no local `main`, and leaves `HEAD` alone. Logged as
+/// `trunk`, `main={branch}`. No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository.
+pub fn make_trunk(path: &Path, branch: &str, now: i64) -> Result<Acts, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    let what = format!("main={branch}");
+    if tip_of(&repo, "main").is_some() {
+        out.refuse(&what, "ya existe la rama main");
+        return Ok(out);
+    }
+    let Some(tip) = tip_of(&repo, branch) else {
+        out.refuse(&what, format!("no existe la rama {branch}"));
+        return Ok(out);
+    };
+    if let Err(e) = write_log(repo.commondir(), now, &tip.to_string(), "trunk", &what) {
+        out.refuse(&what, format!("no se pudo anotar en el registro: {e}"));
+        return Ok(out);
+    }
+    let made = repo
+        .find_commit(tip)
+        .and_then(|c| repo.branch("main", &c, false).map(|_| ()));
+    match made {
+        Ok(()) => out.done.push(Act {
+            class: "trunk".to_owned(),
+            what,
+        }),
+        Err(e) => out.refuse(&what, e.message()),
+    }
+    Ok(out)
+}
+
+/// Moves local `main` to `refs/remotes/origin/main` when `main` is a strict ancestor of it (no fetch). With `main`
+/// checked out in the main checkout the working tree must be clean and is updated by a safe checkout; checked out in a
+/// linked worktree it is skipped. Logged as `sync`, `main<-origin/main`, with the old tip. No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository.
+pub fn sync_main(path: &Path, now: i64) -> Result<Acts, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    let what = "main<-origin/main";
+    let (Some(main), Ok(remote)) = (
+        tip_of(&repo, "main"),
+        repo.refname_to_id("refs/remotes/origin/main"),
+    ) else {
+        return Ok(out);
+    };
+    if main == remote {
+        return Ok(out);
+    }
+    if !repo.graph_descendant_of(remote, main).unwrap_or(false) {
+        let (ahead, behind) = repo.graph_ahead_behind(main, remote).unwrap_or((0, 0));
+        out.refuse(
+            what,
+            format!(
+                "main tiene {ahead} commits que origin/main no tiene (y le faltan {behind}): no se mueve"
+            ),
+        );
+        return Ok(out);
+    }
+    if linked_checked_out(&repo).iter().any(|b| b == "main") {
+        out.refuse(what, "main está en un worktree enlazado: se salta");
+        return Ok(out);
+    }
+    let on_main = head_branch(&repo).as_deref() == Some("main");
+    if on_main {
+        match crate::worktree::dirty_count(&repo) {
+            Some(0) => {}
+            Some(n) => {
+                out.refuse(
+                    what,
+                    format!("main está en el checkout y hay {n} archivos sin commit"),
+                );
+                return Ok(out);
+            }
+            None => {
+                out.refuse(what, "no se pudo leer el estado del checkout");
+                return Ok(out);
+            }
+        }
+    }
+    if let Err(e) = write_log(repo.commondir(), now, &main.to_string(), "sync", what) {
+        out.refuse(what, format!("no se pudo anotar en el registro: {e}"));
+        return Ok(out);
+    }
+    let moved = if on_main {
+        safe_checkout(&repo, remote)
+    } else {
+        Ok(())
+    }
+    .and_then(|()| move_branch(&repo, "main", remote, "sounding janitor: sync-main"));
+    match moved {
+        Ok(()) => out.done.push(Act {
+            class: "sync".to_owned(),
+            what: what.to_owned(),
+        }),
+        Err(e) => out.refuse(what, e.message()),
+    }
+    Ok(out)
+}
+
+/// Puts the main checkout on `main` (the flag `--adopt`): when `main` is held by the branch `HEAD` is on, `main` moves
+/// to that tip and `HEAD` follows it without touching the index or the working tree; when that branch is held by `main`
+/// (or is in `named`) and the tree is clean, a safe checkout of `main`. Anything else is refused with its reason.
+/// No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository.
+pub fn adopt(path: &Path, named: &[String], now: i64) -> Result<Acts, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    let Some(main) = tip_of(&repo, "main") else {
+        out.refuse("adopt", "no hay rama main local");
+        return Ok(out);
+    };
+    let Some(b) = head_branch(&repo) else {
+        out.refuse("adopt", "HEAD no está en una rama local");
+        return Ok(out);
+    };
+    if b == "main" {
+        return Ok(out);
+    }
+    let what = format!("main<-{b}");
+    if linked_checked_out(&repo).iter().any(|x| x == "main") {
+        out.refuse(&what, "main está en un worktree enlazado");
+        return Ok(out);
+    }
+    let Some(tip) = tip_of(&repo, &b) else {
+        out.refuse(&what, format!("la rama {b} no tiene commits"));
+        return Ok(out);
+    };
+    let common = repo.commondir().to_path_buf();
+    if held_by(&repo, main, tip) {
+        // (i) main moves up to B's tip; HEAD follows; index and working tree stay
+        if let Ok(origin) = repo.refname_to_id("refs/remotes/origin/main")
+            && !held_by(&repo, tip, origin)
+        {
+            out.refuse(&what, "main quedaría por delante de origin/main");
+            return Ok(out);
+        }
+        if let Err(e) = write_log(&common, now, &main.to_string(), "adopt", &what) {
+            out.refuse(&what, format!("no se pudo anotar en el registro: {e}"));
+            return Ok(out);
+        }
+        let r = move_branch(&repo, "main", tip, "sounding janitor: adopt")
+            .and_then(|()| repo.set_head("refs/heads/main"));
+        match r {
+            Ok(()) => out.done.push(Act {
+                class: "adopt".to_owned(),
+                what,
+            }),
+            Err(e) => out.refuse(&what, e.message()),
+        }
+        return Ok(out);
+    }
+    if held_by(&repo, tip, main) || named.contains(&b) {
+        // (ii) the branch has nothing main lacks (or the person named it): only from a clean tree
+        match crate::worktree::dirty_count(&repo) {
+            Some(0) => {}
+            Some(n) => {
+                out.refuse(&what, format!("hay {n} archivos sin commit en el checkout"));
+                return Ok(out);
+            }
+            None => {
+                out.refuse(&what, "no se pudo leer el estado del checkout");
+                return Ok(out);
+            }
+        }
+        let field = format!("HEAD={b}->main");
+        if let Err(e) = write_log(&common, now, &tip.to_string(), "adopt", &field) {
+            out.refuse(&what, format!("no se pudo anotar en el registro: {e}"));
+            return Ok(out);
+        }
+        let r = safe_checkout(&repo, main).and_then(|()| repo.set_head("refs/heads/main"));
+        match r {
+            Ok(()) => out.done.push(Act {
+                class: "adopt".to_owned(),
+                what: field,
+            }),
+            Err(e) => out.refuse(&what, e.message()),
+        }
+        return Ok(out);
+    }
+    out.refuse(
+        &what,
+        "divergida: la rama tiene commits que main no tiene y main los suyos",
+    );
+    Ok(out)
+}
+
+/// Removes the linked worktrees whose work is finished (the flag `--worktrees`): not locked, on a branch, nothing in
+/// the folder that `worktree::keep_reason` keeps (the rule of `done`), and the branch held by the base, named in
+/// `named`, or pushed or gone when `what` says so. Logged as `worktree`, `{branch}@{path}`, with the branch tip. The
+/// branch itself is left to [`sweep`]. No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository or its worktrees cannot be listed.
+pub fn remove_worktrees(
+    path: &Path,
+    what: SweepClasses,
+    named: &[String],
+    now: i64,
+) -> Result<Acts, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    let cfg = repo.config()?;
+    for f in list(&repo)? {
+        if f.missing {
+            continue;
+        }
+        let label = format!("worktree {} ({})", f.name, f.path.display());
+        let unlocked = repo
+            .find_worktree(&f.name)
+            .and_then(|w| w.is_locked())
+            .is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
+        if !unlocked {
+            out.refuse(&label, "bloqueado");
+            continue;
+        }
+        let Ok(wt) = Repository::open(&f.path) else {
+            out.refuse(&label, "no se pudo abrir");
+            continue;
+        };
+        let Some(branch) = head_branch(&wt) else {
+            out.refuse(&label, "HEAD suelto, sin rama");
+            continue;
+        };
+        drop(wt);
+        if let Some(why) = crate::worktree::keep_reason(&f) {
+            out.refuse(&label, why);
+            continue;
+        }
+        let Some(tip) = tip_of(&repo, &branch) else {
+            out.refuse(&label, format!("la rama {branch} no tiene commits"));
+            continue;
+        };
+        let upstream = upstream_ref(&cfg, &branch);
+        let gone = upstream
+            .as_deref()
+            .is_some_and(|r| repo.find_reference(r).is_err());
+        let pushed = upstream
+            .as_deref()
+            .is_some_and(|r| remote_holds(&repo, r, tip));
+        let ok = f.merged
+            || named.contains(&branch)
+            || (what.pushed && pushed)
+            || (what.gone && gone);
+        if !ok {
+            out.refuse(
+                &label,
+                format!(
+                    "la rama {branch} no está en la base, ni nombrada con --branch, ni respaldada con --pushed/--gone"
+                ),
+            );
+            continue;
+        }
+        let field = format!("{branch}@{}", f.path.display());
+        if let Err(e) = write_log(repo.commondir(), now, &tip.to_string(), "worktree", &field) {
+            out.refuse(&label, format!("no se pudo anotar en el registro: {e}"));
+            continue;
+        }
+        match crate::worktree::remove_checkout(&repo, &f) {
+            Ok(()) => out.done.push(Act {
+                class: "worktree".to_owned(),
+                what: field,
+            }),
+            Err(e) => out.refuse(&label, e.to_string()),
+        }
+    }
+    Ok(out)
+}
+
+/// Deletes exactly the local branches in `names`, whatever their class (log class `named`): this overrides
+/// [`KEPT_PREFIXES`], the class flags and the no-trunk restriction. Refused, each into [`Swept::failed`] with its
+/// reason: the base, `main`, a branch checked out in the main checkout or any worktree, `copia/*`, a name that does
+/// not exist. No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository.
+pub fn sweep_named(path: &Path, names: &[String], now: i64) -> Result<Swept, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let common = repo.commondir().to_path_buf();
+    let mut out = Swept::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    let unreadable = unreadable_worktree_records(&repo);
+    let (base, _) = base_choice(&repo);
+    let busy = checked_out(&repo);
+    let mut seen: Vec<&str> = Vec::new();
+    for name in names {
+        if seen.contains(&name.as_str()) {
+            continue;
+        }
+        seen.push(name);
+        let what = format!("borrar la rama {name}");
+        let refusal = if !unreadable.is_empty() {
+            Some(format!(
+                "el worktree {} no se puede leer",
+                unreadable.join(", ")
+            ))
+        } else if *name == base {
+            Some("es la rama base".to_owned())
+        } else if name == "main" {
+            Some("es main".to_owned())
+        } else if name.starts_with("copia/") {
+            Some("es una copia de Organizar (copia/*)".to_owned())
+        } else if busy.iter().any(|b| b == name) {
+            Some("está en un checkout o worktree".to_owned())
+        } else if tip_of(&repo, name).is_none() {
+            Some("no existe esa rama local".to_owned())
+        } else {
+            None
+        };
+        if let Some(r) = refusal {
+            fail(&mut out, what, r);
+            continue;
+        }
+        let Some(tip) = tip_of(&repo, name) else {
+            continue;
+        };
+        if let Err(e) = write_log(&common, now, &tip.to_string(), "named", name) {
+            fail(
+                &mut out,
+                format!("anotar la rama {name} en el registro"),
+                e.to_string(),
+            );
+            continue;
+        }
+        match delete_branch(&repo, &common, name) {
+            Ok(()) => {
+                out.deleted_branches.push(name.clone());
+                out.deleted.push(Deleted {
+                    name: name.clone(),
+                    tip: tip.to_string(),
+                    class: "named".to_owned(),
+                });
+            }
+            Err(e) => fail(&mut out, what, e.message().to_owned()),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1026,5 +1484,397 @@ mod tests {
         let _ = fs::remove_dir_all(base);
         assert!(!sub_ro, "a real sub-directory is cleared");
         assert!(outside_ro, "the junction target was left alone");
+    }
+
+    // ---- the five acts that reach what the classes do not ----
+
+    fn log_of(dir: &Path) -> String {
+        fs::read_to_string(dir.join(".git").join("sounding-janitor.log")).unwrap_or_default()
+    }
+
+    fn head_name(repo: &Repository) -> Option<String> {
+        head_branch(repo)
+    }
+
+    /// `main` with one commit, HEAD on it.
+    fn with_main(name: &str) -> (PathBuf, Repository, git2::Oid) {
+        let dir = scratch(name);
+        let repo = init(&dir, "main");
+        let c1 = commit_at(&repo, &dir, "a", NOW - 10 * DAY);
+        (dir, repo, c1)
+    }
+
+    fn reasons(a: &Acts) -> String {
+        a.refused
+            .iter()
+            .map(|r| format!("{}: {}", r.what, r.reason))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    #[test]
+    fn named_branches_go_whatever_their_class_but_never_the_protected_ones() {
+        let (dir, repo, c1) = with_main("named");
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("copia/y", &first, false).expect("branch");
+        own_commit(&repo, &dir, &first, "wip/x", NOW - DAY);
+        own_commit(&repo, &dir, &first, "work", NOW - DAY);
+        drop(first);
+        let want = tip(&repo, "wip/x");
+        let names: Vec<String> = ["wip/x", "main", "copia/y", "work", "ghost"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let s = sweep_named(&dir, &names, NOW).expect("named");
+        assert_eq!(s.deleted_branches, ["wip/x"], "{s:#?}");
+        assert_eq!(s.deleted[0].class, "named");
+        assert!(!exists(&repo, "wip/x"));
+        for kept in ["main", "copia/y", "work"] {
+            assert!(exists(&repo, kept), "{kept} stays");
+        }
+        let failed: Vec<&str> = s.failed.iter().map(|f| f.what.as_str()).collect();
+        for n in ["main", "copia/y", "work", "ghost"] {
+            assert!(
+                failed.iter().any(|w| w.ends_with(n)),
+                "{n} is refused with a reason: {s:#?}"
+            );
+        }
+        assert!(s.failed.iter().all(|f| !f.error.is_empty()));
+        assert!(
+            log_of(&dir).contains(&format!("\t{want}\tnamed\twip/x\n")),
+            "{}",
+            log_of(&dir)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn named_deletes_in_a_repository_without_a_trunk() {
+        let dir = scratch("named-notrunk");
+        let repo = init(&dir, "topic");
+        let c1 = commit_at(&repo, &dir, "a", NOW - DAY);
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("archive/old", &first, false).expect("branch");
+        drop(first);
+        let s = sweep_named(&dir, &["archive/old".to_owned()], NOW).expect("named");
+        assert_eq!(s.deleted_branches, ["archive/old"], "{s:#?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn trunk_makes_main_where_there_is_none_and_refuses_when_it_exists_or_the_branch_is_missing() {
+        let dir = scratch("trunk");
+        let repo = init(&dir, "dev");
+        let c1 = commit_at(&repo, &dir, "a", NOW - DAY);
+        let a = make_trunk(&dir, "ghost", NOW).expect("trunk");
+        assert!(a.done.is_empty() && reasons(&a).contains("ghost"), "{a:#?}");
+        let a = make_trunk(&dir, "dev", NOW).expect("trunk");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(tip(&repo, "main"), c1.to_string());
+        assert_eq!(head_name(&repo).as_deref(), Some("dev"), "HEAD untouched");
+        assert!(
+            log_of(&dir).contains(&format!("\t{c1}\ttrunk\tmain=dev\n")),
+            "{}",
+            log_of(&dir)
+        );
+        let a = make_trunk(&dir, "dev", NOW).expect("trunk");
+        assert!(a.done.is_empty() && reasons(&a).contains("main"), "{a:#?}");
+        assert_eq!(
+            log_of(&dir).lines().count(),
+            1,
+            "a refusal writes no log line"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// `main` at c1, `dev` one commit ahead (c2) with HEAD on it, `origin/main` at c2.
+    fn behind_origin(name: &str) -> (PathBuf, Repository, git2::Oid, git2::Oid) {
+        let (dir, repo, c1) = with_main(name);
+        let first = repo.find_commit(c1).expect("c");
+        let c2 = own_commit(&repo, &dir, &first, "dev", NOW - 5 * DAY);
+        drop(first);
+        repo.reference("refs/remotes/origin/main", c2, true, "t")
+            .expect("ref");
+        (dir, repo, c1, c2)
+    }
+
+    #[test]
+    fn sync_main_moves_a_main_that_is_behind_origin_and_logs_the_old_tip() {
+        let (dir, repo, c1, c2) = behind_origin("sync");
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(tip(&repo, "main"), c2.to_string());
+        assert!(
+            log_of(&dir).contains(&format!("\t{c1}\tsync\tmain<-origin/main\n")),
+            "{}",
+            log_of(&dir)
+        );
+        let again = sync_main(&dir, NOW).expect("sync");
+        assert!(again.is_empty(), "nothing left to move: {again:#?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sync_main_refuses_a_main_with_commits_origin_lacks() {
+        let (dir, repo, _c1, c2) = behind_origin("sync-div");
+        repo.set_head("refs/heads/main").expect("head");
+        let c3 = commit_at(&repo, &dir, "own-on-main", NOW - DAY);
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("no tiene"), "{a:#?}");
+        assert_eq!(tip(&repo, "main"), c3.to_string(), "main did not move");
+        assert_ne!(c3, c2);
+        assert!(!log_of(&dir).contains("sync"), "no log line for a refusal");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sync_main_in_the_checkout_needs_a_clean_tree_and_updates_the_files() {
+        let (dir, repo, _c1, c2) = behind_origin("sync-wt");
+        repo.set_head("refs/heads/main").expect("head");
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("checkout");
+        fs::write(dir.join("loose.txt"), "x").expect("write");
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert!(
+            a.done.is_empty() && reasons(&a).contains("sin commit"),
+            "{a:#?}"
+        );
+        assert!(!dir.join("f-dev").exists());
+        fs::remove_file(dir.join("loose.txt")).expect("rm");
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(tip(&repo, "main"), c2.to_string());
+        assert!(dir.join("f-dev").is_file(), "the checkout follows main");
+        assert_eq!(head_name(&repo).as_deref(), Some("main"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adopt_moves_main_up_and_leaves_uncommitted_files_byte_identical() {
+        let (dir, repo, c1) = with_main("adopt-i");
+        let first = repo.find_commit(c1).expect("c");
+        let c2 = own_commit(&repo, &dir, &first, "feat", NOW - DAY);
+        drop(first);
+        fs::write(dir.join("a"), "edited, not committed").expect("write");
+        fs::write(dir.join("u.txt"), "untracked").expect("write");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(head_name(&repo).as_deref(), Some("main"));
+        assert_eq!(tip(&repo, "main"), c2.to_string());
+        assert_eq!(
+            fs::read_to_string(dir.join("a")).expect("read"),
+            "edited, not committed"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("u.txt")).expect("read"),
+            "untracked"
+        );
+        assert_eq!(
+            crate::worktree::dirty_count(&repo),
+            Some(2),
+            "still one modified and one untracked path"
+        );
+        assert!(
+            log_of(&dir).contains(&format!("\t{c1}\tadopt\tmain<-feat\n")),
+            "{}",
+            log_of(&dir)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adopt_does_nothing_when_main_would_be_ahead_of_origin_main() {
+        let (dir, repo, c1) = with_main("adopt-guard");
+        let first = repo.find_commit(c1).expect("c");
+        own_commit(&repo, &dir, &first, "feat", NOW - DAY);
+        drop(first);
+        repo.reference("refs/remotes/origin/main", c1, true, "t")
+            .expect("ref");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("por delante de origin/main"), "{a:#?}");
+        assert_eq!(head_name(&repo).as_deref(), Some("feat"));
+        assert_eq!(tip(&repo, "main"), c1.to_string());
+        assert!(log_of(&dir).is_empty(), "no log line for a refusal");
+        // once origin/main holds the tip, the same call goes through
+        let t = repo.refname_to_id("refs/heads/feat").expect("tip");
+        repo.reference("refs/remotes/origin/main", t, true, "t")
+            .expect("ref");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// `main` one commit past `old`, HEAD on `old`, working tree as `old` has it.
+    fn main_ahead_of_checkout(name: &str) -> (PathBuf, Repository, git2::Oid) {
+        let (dir, repo, c1) = with_main(name);
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("old", &first, false).expect("branch");
+        drop(first);
+        commit_at(&repo, &dir, "on-main", NOW - DAY);
+        repo.set_head("refs/heads/old").expect("head");
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("checkout");
+        (dir, repo, c1)
+    }
+
+    #[test]
+    fn adopt_moves_the_checkout_to_main_only_from_a_clean_tree() {
+        let (dir, repo, c1) = main_ahead_of_checkout("adopt-ii");
+        fs::write(dir.join("loose.txt"), "x").expect("write");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("1 archivos sin commit"), "{a:#?}");
+        assert_eq!(head_name(&repo).as_deref(), Some("old"));
+        fs::remove_file(dir.join("loose.txt")).expect("rm");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(head_name(&repo).as_deref(), Some("main"));
+        assert!(dir.join("on-main").is_file(), "the tree is main's");
+        assert!(
+            log_of(&dir).contains(&format!("\t{c1}\tadopt\tHEAD=old->main\n")),
+            "{}",
+            log_of(&dir)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adopt_leaves_a_diverged_branch_unless_it_is_named() {
+        let (dir, repo, c1) = with_main("adopt-iii");
+        let first = repo.find_commit(c1).expect("c");
+        own_commit(&repo, &dir, &first, "feat", NOW - DAY);
+        drop(first);
+        repo.set_head("refs/heads/main").expect("head");
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("checkout");
+        commit_at(&repo, &dir, "on-main", NOW - DAY);
+        repo.set_head("refs/heads/feat").expect("head");
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("checkout");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert!(
+            a.done.is_empty() && reasons(&a).contains("divergida"),
+            "{a:#?}"
+        );
+        assert_eq!(head_name(&repo).as_deref(), Some("feat"));
+        let a = adopt(&dir, &["feat".to_owned()], NOW).expect("adopt");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(head_name(&repo).as_deref(), Some("main"));
+        assert!(exists(&repo, "feat"), "adopt never deletes the branch");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn adopt_refuses_when_a_linked_worktree_has_main() {
+        let (dir, repo, c1) = with_main("adopt-wt");
+        let first = repo.find_commit(c1).expect("c");
+        own_commit(&repo, &dir, &first, "feat", NOW - DAY);
+        drop(first);
+        let wt = dir.parent().expect("p").join(format!(
+            "{}-wt",
+            dir.file_name().expect("n").to_string_lossy()
+        ));
+        add_worktree(&repo, "w-main", &wt, "main");
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert!(
+            a.done.is_empty() && reasons(&a).contains("worktree"),
+            "{a:#?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
+    }
+
+    fn add_worktree(repo: &Repository, name: &str, path: &Path, branch: &str) {
+        let b = repo.find_branch(branch, BranchType::Local).expect("branch");
+        let mut o = git2::WorktreeAddOptions::new();
+        o.reference(Some(b.get()));
+        repo.worktree(name, path, Some(&o)).expect("worktree");
+    }
+
+    #[test]
+    fn worktrees_go_only_when_clean_unlocked_on_a_branch_and_finished() {
+        let (dir, repo, c1) = with_main("wts");
+        let first = repo.find_commit(c1).expect("c");
+        for b in [
+            "done-ok",
+            "done-dirty",
+            "done-locked",
+            "done-detached",
+            "feat-u",
+        ] {
+            repo.branch(b, &first, false).expect("branch");
+        }
+        drop(first);
+        let root = dir.parent().expect("p").join(format!(
+            "{}-wts",
+            dir.file_name().expect("n").to_string_lossy()
+        ));
+        fs::create_dir_all(&root).expect("mkdir");
+        let at = |n: &str| root.join(n);
+        add_worktree(&repo, "w-ok", &at("w-ok"), "done-ok");
+        add_worktree(&repo, "w-dirty", &at("w-dirty"), "done-dirty");
+        add_worktree(&repo, "w-locked", &at("w-locked"), "done-locked");
+        add_worktree(&repo, "w-detached", &at("w-detached"), "done-detached");
+        add_worktree(&repo, "w-unmerged", &at("w-unmerged"), "feat-u");
+        fs::write(at("w-dirty").join("loose.txt"), "x").expect("write");
+        repo.find_worktree("w-locked")
+            .expect("wt")
+            .lock(Some("in use"))
+            .expect("lock");
+        let wr = Repository::open(at("w-detached")).expect("open");
+        let head = wr.head().expect("h").peel_to_commit().expect("c").id();
+        wr.set_head_detached(head).expect("detach");
+        drop(wr);
+        let wr = Repository::open(at("w-unmerged")).expect("open");
+        commit_at(&wr, &at("w-unmerged"), "u", NOW - DAY);
+        drop(wr);
+
+        let a = remove_worktrees(&dir, SweepClasses::default(), &[], NOW).expect("wts");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(a.done[0].class, "worktree");
+        assert!(a.done[0].what.starts_with("done-ok@"), "{a:#?}");
+        assert!(!at("w-ok").exists(), "the folder went");
+        assert!(exists(&repo, "done-ok"), "the branch is left to the sweep");
+        for kept in ["w-dirty", "w-locked", "w-detached", "w-unmerged"] {
+            assert!(at(kept).exists(), "{kept} stays");
+        }
+        let why = reasons(&a);
+        for key in ["sin commit", "bloqueado", "suelto", "no está en la base"] {
+            assert!(why.contains(key), "{key} is said: {why}");
+        }
+        let line = format!("\t{}\tworktree\tdone-ok@", c1);
+        assert!(log_of(&dir).contains(&line), "{}", log_of(&dir));
+        assert_eq!(log_of(&dir).lines().count(), 1);
+
+        // naming the unmerged branch lets its (clean) worktree go; still not the dirty one
+        fs::remove_file(at("w-dirty").join("loose.txt")).expect("rm");
+        let a = remove_worktrees(&dir, SweepClasses::default(), &["feat-u".to_owned()], NOW)
+            .expect("wts");
+        let gone: Vec<&str> = a.done.iter().map(|d| d.what.as_str()).collect();
+        assert!(gone.iter().any(|w| w.starts_with("feat-u@")), "{a:#?}");
+        assert!(gone.iter().any(|w| w.starts_with("done-dirty@")), "{a:#?}");
+        assert!(at("w-locked").exists() && at("w-detached").exists());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_new_acts_do_nothing_on_a_bare_repository() {
+        let dir = scratch("bare");
+        let repo = Repository::init_bare(&dir).expect("init");
+        drop(repo);
+        assert!(make_trunk(&dir, "dev", NOW).expect("t").is_empty());
+        assert!(sync_main(&dir, NOW).expect("s").is_empty());
+        assert!(adopt(&dir, &[], NOW).expect("a").is_empty());
+        assert!(
+            remove_worktrees(&dir, SweepClasses::default(), &[], NOW)
+                .expect("w")
+                .is_empty()
+        );
+        let s = sweep_named(&dir, &["x".to_owned()], NOW).expect("n");
+        assert_eq!(s, Swept::default());
+        let _ = fs::remove_dir_all(dir);
     }
 }

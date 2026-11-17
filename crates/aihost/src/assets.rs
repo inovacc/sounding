@@ -83,6 +83,29 @@ harness; tell the person to open the folder in a new session when they want to s
   reported and the sweep goes on.
 - `sounding janitor --rename-master` renames `master` to `main` where no `main` exists and no worktree has `master`
   checked out.
+- Leftovers that no class reaches, each an act of the application (never by hand). All of them write their line to
+  `.git\sounding-janitor.log` first (a failed write means the act does not happen), do nothing on a bare repository,
+  and report every refusal with its reason (`acts[].refused` in `--json`, `failed` for `--branch`); one refusal never
+  stops the other repositories. `--repo` may be given several times. In one call they run in this order:
+  rename-master, `--trunk`, `--sync-main`, `--adopt`, the reading, `--worktrees`, `--branch` and the normal sweep.
+  - `--trunk <branch> --repo <repo>` creates `main` at that branch's tip when no local `main` exists (log class
+    `trunk`); it never touches HEAD and refuses when `main` exists or the branch does not.
+  - `--sync-main` moves local `main` to `origin/main` when `main` is a strict ancestor of it (log class `sync`; no
+    fetch). `main` checked out in the main checkout: only with a clean tree; in a linked worktree: skipped; with
+    commits `origin/main` lacks: skipped with the reason.
+  - `--adopt` puts the main checkout on `main`, only when a local `main` exists and no linked worktree has it. If
+    `main` is held by the branch HEAD is on, `main` moves to that tip and HEAD follows without touching the index or
+    the working tree, so uncommitted files stay as they are (refused when `origin/main` would be left behind main). If
+    that branch is held by `main` (or is named with `--branch`), the checkout moves to `main` only from a clean tree
+    (untracked files count; ignored ones do not). Otherwise it says `divergida`. Log class `adopt`.
+  - `--sweep --worktrees` removes a linked worktree that is unlocked, on a branch (never detached), whose folder
+    `sounding feature --done` would remove (nothing uncommitted, nothing ignored that a build does not remake), and
+    whose branch the base holds, is named with `--branch`, or is pushed/gone with `--pushed`/`--gone` in the same
+    call. Log class `worktree`; the branch is then left to the sweep of that call.
+  - `--sweep --branch <name> --repo <repo>` (repeatable) deletes exactly those local branches whatever their class,
+    including `wip/`, `archive/` and recent ones, and in a repository with no trunk (log class `named`). It still
+    refuses the base, `main`, a branch checked out anywhere, `copia/*` and a name that does not exist. These are
+    deletions: show the person the names and run it only when they have named them.
 
 ## Projects doing the same thing
 

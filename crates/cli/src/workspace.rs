@@ -224,23 +224,60 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
     out
 }
 
-/// `sounding janitor`: one repository in detail, or with `all` every repository under the home, most branches first.
-/// With `rename_master`, `master` becomes `main` first where it can. With `sweep`, deletes the branches the base holds
-/// and those of the classes named in `what`, and removes the worktree records that point nowhere.
+/// What one `sounding janitor` call was asked to do.
+#[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct JanitorOpts {
+    pub all: bool,
+    pub stale_days: i64,
+    pub sweep: bool,
+    pub what: janitor::SweepClasses,
+    pub rename_master: bool,
+    /// Make `main` at the tip of this branch where no local `main` exists.
+    pub trunk: Option<String>,
+    pub sync_main: bool,
+    pub adopt: bool,
+    pub worktrees: bool,
+    /// Local branches to delete whatever their class.
+    pub branches: Vec<String>,
+    pub json: bool,
+}
+
+/// The acts of `repo` in `v`, added when it is not there yet.
+fn acts_of<'a>(v: &'a mut Vec<(PathBuf, janitor::Acts)>, repo: &Path) -> &'a mut janitor::Acts {
+    if let Some(i) = v.iter().position(|(p, _)| p == repo) {
+        return &mut v[i].1;
+    }
+    v.push((repo.to_path_buf(), janitor::Acts::default()));
+    &mut v.last_mut().expect("just pushed").1
+}
+
+/// `sounding janitor`: the repositories `repos` (several allowed), or with `all` every repository under the home, most
+/// branches first. In order: `rename_master` (`master` becomes `main` where it can), `trunk`, `sync_main`, `adopt`;
+/// then the reading; with `sweep`, `worktrees` removes the finished linked worktrees, the branches named in `branches`
+/// are deleted, and the branches the base holds and those of the classes in `what` go with the worktree records that
+/// point nowhere. Every refusal is reported with its reason and never stops the other repositories.
 ///
 /// # Errors
-/// Fails when the repository cannot be found or read.
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-pub fn janitor(
-    home: Option<&Path>,
-    repo: Option<&str>,
-    all: bool,
-    stale_days: i64,
-    sweep: bool,
-    what: janitor::SweepClasses,
-    rename_master: bool,
-    json: bool,
-) -> Result<String> {
+/// Fails when a repository cannot be found or read, or `trunk` / `branches` are not given with exactly one repository.
+pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Result<String> {
+    let JanitorOpts {
+        all,
+        stale_days,
+        sweep,
+        what,
+        rename_master,
+        trunk,
+        sync_main,
+        adopt,
+        worktrees,
+        branches,
+        json,
+    } = opts;
+    let (all, stale_days, sweep, what, json) = (*all, *stale_days, *sweep, *what, *json);
+    if (trunk.is_some() || !branches.is_empty()) && (all || repos.len() != 1) {
+        bail!("--trunk y --branch piden exactamente un --repo (y no --all)");
+    }
     let now = now();
     let paths: Vec<PathBuf> = if all {
         let home =
@@ -250,57 +287,111 @@ pub fn janitor(
             .flat_map(|o| o.repos)
             .map(|r| r.path)
             .collect()
+    } else if repos.is_empty() {
+        vec![resolve_repo(home, None)?]
     } else {
-        vec![resolve_repo(home, repo)?]
+        let mut v = Vec::new();
+        for r in repos {
+            let p = resolve_repo(home, Some(r))?;
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+        v
     };
     let mut renamed: Vec<PathBuf> = Vec::new();
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
-    if rename_master {
-        for p in &paths {
+    let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
+    for p in &paths {
+        if *rename_master {
             match janitor::rename_master(p) {
                 Ok(true) => renamed.push(p.clone()),
                 Ok(false) => {}
                 Err(e) => errors.push((p.clone(), format!("renombrar master: {e}"))),
             }
         }
-    }
-    let mut found: Vec<Janitor> = Vec::new();
-    let mut unreadable = 0usize;
-    for p in &paths {
-        match janitor::inspect(p, stale_days, now) {
-            Ok(j) => found.push(j),
-            Err(_) => unreadable += 1,
+        let mut run = |label: &str, r: Result<janitor::Acts, project::ProjectError>| match r {
+            Ok(a) => acts_of(&mut acts, p).absorb(a),
+            Err(e) => errors.push((p.clone(), format!("{label}: {e}"))),
+        };
+        if let Some(t) = trunk {
+            run("trunk", janitor::make_trunk(p, t, now));
+        }
+        if *sync_main {
+            run("sync-main", janitor::sync_main(p, now));
+        }
+        if *adopt {
+            run("adopt", janitor::adopt(p, branches, now));
         }
     }
-    found.sort_by(|a, b| {
-        b.blast_radius()
-            .cmp(&a.blast_radius())
-            .then(a.repo.cmp(&b.repo))
-    });
-    let mut swept = Vec::new();
+    let inspect_all = |paths: &[PathBuf]| -> (Vec<Janitor>, usize) {
+        let mut found: Vec<Janitor> = Vec::new();
+        let mut unreadable = 0usize;
+        for p in paths {
+            match janitor::inspect(p, stale_days, now) {
+                Ok(j) => found.push(j),
+                Err(_) => unreadable += 1,
+            }
+        }
+        found.sort_by(|a, b| {
+            b.blast_radius()
+                .cmp(&a.blast_radius())
+                .then(a.repo.cmp(&b.repo))
+        });
+        (found, unreadable)
+    };
+    let (mut found, unreadable) = inspect_all(&paths);
+    let mut swept: Vec<(PathBuf, janitor::Swept)> = Vec::new();
     if sweep {
+        if *worktrees {
+            let mut removed = false;
+            for j in &found {
+                match janitor::remove_worktrees(&j.repo, what, branches, now) {
+                    Ok(a) => {
+                        removed |= !a.done.is_empty();
+                        acts_of(&mut acts, &j.repo).absorb(a);
+                    }
+                    Err(e) => errors.push((j.repo.clone(), format!("worktrees: {e}"))),
+                }
+            }
+            if removed {
+                // the branches of the removed worktrees are checked out nowhere now
+                found = inspect_all(&paths).0;
+            }
+        }
         for j in &found {
+            let mut s = janitor::Swept::default();
+            if !branches.is_empty() {
+                match janitor::sweep_named(&j.repo, branches, now) {
+                    Ok(n) => s.absorb(n),
+                    Err(e) => errors.push((j.repo.clone(), format!("ramas nombradas: {e}"))),
+                }
+            }
             let mine = !j.merged.is_empty()
                 || (what.pushed && !j.pushed.is_empty())
                 || (what.gone && !j.gone.is_empty())
                 || (what.stale && !j.stale.is_empty())
                 || !j.missing_worktrees.is_empty()
                 || !j.broken_worktrees.is_empty();
-            if !mine {
-                continue;
+            if mine {
+                match janitor::sweep(&j.repo, j, what, now) {
+                    Ok(n) => s.absorb(n),
+                    Err(e) if all => errors.push((j.repo.clone(), e.to_string())),
+                    Err(e) => return Err(e.into()),
+                }
             }
-            match janitor::sweep(&j.repo, j, what, now) {
-                Ok(s) => swept.push((j.repo.clone(), s)),
-                Err(e) if all => errors.push((j.repo.clone(), e.to_string())),
-                Err(e) => return Err(e.into()),
+            if s != janitor::Swept::default() {
+                swept.push((j.repo.clone(), s));
             }
         }
     }
+    acts.retain(|(_, a)| !a.is_empty());
     if json {
         return Ok(serde_json::to_string_pretty(&serde_json::json!({
             "repositories": found,
             "unreadable": unreadable,
             "renamed": renamed,
+            "acts": acts.iter().map(|(p, a)| serde_json::json!({"repo": p, "done": a.done, "refused": a.refused})).collect::<Vec<_>>(),
             "errors": errors.iter().map(|(p, e)| serde_json::json!({"repo": p, "error": e})).collect::<Vec<_>>(),
             "swept": swept.iter().map(|(p, s)| serde_json::json!({"repo": p, "swept": s})).collect::<Vec<_>>(),
         }))?);
@@ -308,6 +399,24 @@ pub fn janitor(
     let mut out = String::new();
     for p in &renamed {
         out.push_str(&format!("renombrado master → main: {}\n", p.display()));
+    }
+    for (p, a) in &acts {
+        for d in &a.done {
+            out.push_str(&format!(
+                "hecho {} en {}: {}\n",
+                d.class,
+                p.display(),
+                d.what
+            ));
+        }
+        for r in &a.refused {
+            out.push_str(&format!(
+                "no se hizo en {}: {}: {}\n",
+                p.display(),
+                r.what,
+                r.reason
+            ));
+        }
     }
     if all {
         let merged: usize = found.iter().map(|j| j.merged.len()).sum();
@@ -353,13 +462,14 @@ pub fn janitor(
     for (p, s) in &swept {
         let count = |c: &str| s.deleted.iter().filter(|d| d.class == c).count();
         out.push_str(&format!(
-            "\nlimpiado {}: {} ramas borradas ({} ya en la base, {} respaldadas, {} sin rama remota, {} viejas) ({}), {} worktrees quitados\n",
+            "\nlimpiado {}: {} ramas borradas ({} ya en la base, {} respaldadas, {} sin rama remota, {} viejas, {} nombradas) ({}), {} worktrees quitados\n",
             p.display(),
             s.deleted_branches.len(),
             count("merged"),
             count("pushed"),
             count("gone"),
             count("stale"),
+            count("named"),
             s.deleted_branches.join(", "),
             s.pruned_worktrees.len()
         ));
