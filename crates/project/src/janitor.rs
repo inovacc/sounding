@@ -154,6 +154,18 @@ fn unreadable_worktree_records(repo: &Repository) -> Vec<String> {
         .collect()
 }
 
+/// Why an act that must know which branch every linked worktree holds cannot go on, when it cannot: a record of
+/// [`unreadable_worktree_records`] may hold the very branch the act would move or rename. Names every such record.
+fn unreadable_refusal(repo: &Repository) -> Option<String> {
+    let v = unreadable_worktree_records(repo);
+    (!v.is_empty()).then(|| {
+        format!(
+            "el worktree {} no se puede leer: no se sabe qué rama tiene",
+            v.join(", ")
+        )
+    })
+}
+
 /// The remote-tracking reference the upstream of `name` names, when one is configured.
 fn upstream_ref(cfg: &Config, name: &str) -> Option<String> {
     let remote = cfg.get_string(&format!("branch.{name}.remote")).ok()?;
@@ -329,9 +341,10 @@ pub const KEPT_PREFIXES: [&str; 4] = ["archive/", "wip/", "backup/", "snapshot/"
 pub const NO_TRUNK: &str = "sin rama troncal (origin/HEAD, main o master): solo las integradas";
 
 /// Clears the read-only attribute on `dir` and every directory under it (a read-only folder makes git's own
-/// `rmdir` fail on Windows). Links (symlinks, junctions) are neither followed nor changed.
+/// `rmdir` fail on Windows). Links (symlinks, junctions, any other reparse point) are neither followed nor changed:
+/// every directory is checked with `worktree::is_real_dir` before it is entered.
 fn clear_readonly(dir: &Path) {
-    if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+    if !crate::worktree::is_real_dir(dir) {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else {
@@ -559,42 +572,56 @@ pub fn sweep(
     Ok(out)
 }
 
-/// Renames `master` to `main` in the main repository of `path` when no local `main` exists and no linked worktree has
-/// `master` checked out. The main checkout follows when it was on `master`. Returns whether it renamed.
+/// Renames `master` to `main` in the main repository of `path` when no local `main` exists. The main checkout follows
+/// when it was on `master`. Nothing to do (no `master`, or `main` exists) gives empty [`Acts`]. Refused, each with its
+/// reason: a worktree record whose `HEAD` cannot be read, `master` checked out in a linked worktree, a log line that
+/// cannot be written, git refusing the rename. Logged first as `rename`, `master->main`, with `master`'s tip.
 ///
 /// # Errors
-/// Fails when `path` is not a repository or git refuses the rename.
-pub fn rename_master(path: &Path) -> Result<bool, ProjectError> {
+/// Fails when `path` is not a repository.
+pub fn rename_master(path: &Path, now: i64) -> Result<Acts, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
     let has = |n: &str| repo.find_branch(n, BranchType::Local).is_ok();
     if has("main") || !has("master") {
-        return Ok(false);
+        return Ok(out);
     }
-    if list(&repo)?
-        .iter()
-        .any(|f| f.branch.as_deref() == Some("master"))
-    {
-        return Ok(false);
+    let what = "master->main";
+    let Some(tip) = tip_of(&repo, "master") else {
+        out.refuse(what, "la rama master no tiene commits");
+        return Ok(out);
+    };
+    if let Some(why) = unreadable_refusal(&repo) {
+        out.refuse(what, why);
+        return Ok(out);
     }
-    let on_master = repo
-        .head()
-        .ok()
-        .and_then(|h| h.shorthand().map(str::to_owned))
-        .as_deref()
-        == Some("master");
-    repo.find_branch("master", BranchType::Local)?
-        .rename("main", false)?;
-    if on_master
-        && repo
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().map(str::to_owned))
-            .as_deref()
-            != Some("main")
-    {
-        repo.set_head("refs/heads/main")?;
+    if linked_checked_out(&repo).iter().any(|b| b == "master") {
+        out.refuse(what, "master está en un worktree enlazado: se salta");
+        return Ok(out);
     }
-    Ok(true)
+    let on_master = head_branch(&repo).as_deref() == Some("master");
+    if let Err(e) = write_log(repo.commondir(), now, &tip.to_string(), "rename", what) {
+        out.refuse(what, format!("no se pudo anotar en el registro: {e}"));
+        return Ok(out);
+    }
+    let renamed = repo
+        .find_branch("master", BranchType::Local)
+        .and_then(|mut b| b.rename("main", false).map(|_| ()))
+        .and_then(|()| {
+            if on_master && head_branch(&repo).as_deref() != Some("main") {
+                repo.set_head("refs/heads/main")
+            } else {
+                Ok(())
+            }
+        });
+    match renamed {
+        Ok(()) => out.done.push(Act {
+            class: "rename".to_owned(),
+            what: what.to_owned(),
+        }),
+        Err(e) => out.refuse(what, e.message()),
+    }
+    Ok(out)
 }
 
 impl Swept {
@@ -614,9 +641,10 @@ impl Swept {
 /// One act of the janitor besides deleting branches: what it did, with the log class it was written under.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Act {
-    /// `trunk`, `sync`, `adopt` or `worktree`.
+    /// `rename`, `trunk`, `sync`, `adopt` or `worktree`.
     pub class: String,
-    /// The branch field of the log line (`main={branch}`, `main<-origin/main`, `main<-{branch}`, `{branch}@{path}`).
+    /// The branch field of the log line (`master->main`, `main={branch}`, `main<-origin/main`, `main<-{branch}`,
+    /// `{branch}@{path}`).
     pub what: String,
 }
 
@@ -627,7 +655,7 @@ pub struct Refusal {
     pub reason: String,
 }
 
-/// What `make_trunk`, `sync_main`, `adopt` and `remove_worktrees` did and refused in one repository.
+/// What `rename_master`, `make_trunk`, `sync_main`, `adopt` and `remove_worktrees` did and refused in one repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Acts {
     pub done: Vec<Act>,
@@ -720,7 +748,8 @@ pub fn make_trunk(path: &Path, branch: &str, now: i64) -> Result<Acts, ProjectEr
 
 /// Moves local `main` to `refs/remotes/origin/main` when `main` is a strict ancestor of it (no fetch). With `main`
 /// checked out in the main checkout the working tree must be clean and is updated by a safe checkout; checked out in a
-/// linked worktree it is skipped. Logged as `sync`, `main<-origin/main`, with the old tip. No-op on a bare repository.
+/// linked worktree it is skipped, and so is the whole act while a worktree record's `HEAD` cannot be read (it may hold
+/// `main`). Logged as `sync`, `main<-origin/main`, with the old tip. No-op on a bare repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository.
@@ -748,6 +777,10 @@ pub fn sync_main(path: &Path, now: i64) -> Result<Acts, ProjectError> {
                 "main tiene {ahead} commits que origin/main no tiene (y le faltan {behind}): no se mueve"
             ),
         );
+        return Ok(out);
+    }
+    if let Some(why) = unreadable_refusal(&repo) {
+        out.refuse(what, why);
         return Ok(out);
     }
     if linked_checked_out(&repo).iter().any(|b| b == "main") {
@@ -793,8 +826,9 @@ pub fn sync_main(path: &Path, now: i64) -> Result<Acts, ProjectError> {
 
 /// Puts the main checkout on `main` (the flag `--adopt`): when `main` is held by the branch `HEAD` is on, `main` moves
 /// to that tip and `HEAD` follows it without touching the index or the working tree; when that branch is held by `main`
-/// (or is in `named`) and the tree is clean, a safe checkout of `main`. Anything else is refused with its reason.
-/// No-op on a bare repository.
+/// (or is in `named`) and the tree is clean, a safe checkout of `main`. Anything else is refused with its reason, as is
+/// the whole act while a linked worktree has `main` or a worktree record's `HEAD` cannot be read. No-op on a bare
+/// repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository.
@@ -816,6 +850,10 @@ pub fn adopt(path: &Path, named: &[String], now: i64) -> Result<Acts, ProjectErr
         return Ok(out);
     }
     let what = format!("main<-{b}");
+    if let Some(why) = unreadable_refusal(&repo) {
+        out.refuse(&what, why);
+        return Ok(out);
+    }
     if linked_checked_out(&repo).iter().any(|x| x == "main") {
         out.refuse(&what, "main está en un worktree enlazado");
         return Ok(out);
@@ -885,8 +923,10 @@ pub fn adopt(path: &Path, named: &[String], now: i64) -> Result<Acts, ProjectErr
 
 /// Removes the linked worktrees whose work is finished (the flag `--worktrees`): not locked, on a branch, nothing in
 /// the folder that `worktree::keep_reason` keeps (the rule of `done`), and the branch held by the base, named in
-/// `named`, or pushed or gone when `what` says so. Logged as `worktree`, `{branch}@{path}`, with the branch tip. The
-/// branch itself is left to [`sweep`]. No-op on a bare repository.
+/// `named`, or pushed or gone when `what` says so. A folder that is not provably the record's own worktree
+/// (`worktree::foreign_checkout`: a link, a `.git` that names another record or repository, a record that does not
+/// point back) is refused before anything in it is read. Logged as `worktree`, `{branch}@{path}`, with the branch tip.
+/// The branch itself is left to [`sweep`]. No-op on a bare repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository or its worktrees cannot be listed.
@@ -915,6 +955,11 @@ pub fn remove_worktrees(
             out.refuse(&label, "bloqueado");
             continue;
         }
+        // before anything in the folder is read or logged: the folder must be this record's worktree
+        if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) {
+            out.refuse(&label, why);
+            continue;
+        }
         let Ok(wt) = Repository::open(&f.path) else {
             out.refuse(&label, "no se pudo abrir");
             continue;
@@ -939,10 +984,8 @@ pub fn remove_worktrees(
         let pushed = upstream
             .as_deref()
             .is_some_and(|r| remote_holds(&repo, r, tip));
-        let ok = f.merged
-            || named.contains(&branch)
-            || (what.pushed && pushed)
-            || (what.gone && gone);
+        let ok =
+            f.merged || named.contains(&branch) || (what.pushed && pushed) || (what.gone && gone);
         if !ok {
             out.refuse(
                 &label,
@@ -1312,15 +1355,79 @@ mod tests {
         let first = repo
             .find_commit(commit_at(&repo, &dir, "a", NOW - DAY))
             .expect("c");
-        assert!(rename_master(&dir).expect("rename"));
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(a.done[0].class, "rename");
         assert!(exists(&repo, "main") && !exists(&repo, "master"));
         assert_eq!(repo.head().expect("head").shorthand(), Some("main"));
 
         repo.branch("master", &first, false).expect("branch");
-        assert!(!rename_master(&dir).expect("rename"), "main exists");
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert!(a.is_empty(), "main exists: {a:#?}");
         assert!(exists(&repo, "main") && exists(&repo, "master"));
         assert_eq!(repo.head().expect("head").shorthand(), Some("main"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_master_logs_the_tip_of_master_first_and_does_not_rename_when_the_line_cannot_be_written()
+     {
+        let dir = scratch("rename-log");
+        let repo = init(&dir, "master");
+        let c1 = commit_at(&repo, &dir, "a", NOW - DAY);
+        // a folder where the log file goes: the line cannot be written
+        let log = repo.commondir().join("sounding-janitor.log");
+        fs::create_dir(&log).expect("mkdir");
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("registro"), "{a:#?}");
+        assert!(exists(&repo, "master") && !exists(&repo, "main"));
+        fs::remove_dir(&log).expect("rmdir");
+
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(
+            log_of(&dir),
+            format!("{NOW}\t{c1}\trename\tmaster->main\n"),
+            "one line, with the tip master had"
+        );
+        assert!(exists(&repo, "main") && !exists(&repo, "master"));
+        assert_eq!(tip(&repo, "main"), c1.to_string());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_master_is_refused_while_a_linked_worktree_has_master_or_cannot_be_read() {
+        let dir = scratch("rename-wt");
+        let repo = init(&dir, "master");
+        let c1 = commit_at(&repo, &dir, "a", NOW - DAY);
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("dev", &first, false).expect("branch");
+        drop(first);
+        repo.set_head("refs/heads/dev").expect("head");
+        let wt = dir.parent().expect("p").join(format!(
+            "{}-wt",
+            dir.file_name().expect("n").to_string_lossy()
+        ));
+        add_worktree(&repo, "w-master", &wt, "master");
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert!(
+            a.done.is_empty() && reasons(&a).contains("worktree enlazado"),
+            "{a:#?}"
+        );
+        let head = repo
+            .commondir()
+            .join("worktrees")
+            .join("w-master")
+            .join("HEAD");
+        fs::write(&head, "not a head\n").expect("head");
+        let a = rename_master(&dir, NOW).expect("rename");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("w-master"), "{a:#?}");
+        assert!(exists(&repo, "master") && !exists(&repo, "main"));
+        assert!(log_of(&dir).is_empty(), "no log line for a refusal");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
     }
 
     /// `main` with a first commit and `branches` pointing at it.
@@ -1858,6 +1965,103 @@ mod tests {
         assert!(at("w-locked").exists() && at("w-detached").exists());
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn beside(dir: &Path, suffix: &str) -> PathBuf {
+        let p = dir.parent().expect("p").join(format!(
+            "{}-{suffix}",
+            dir.file_name().expect("n").to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn a_worktree_record_rewritten_to_name_another_folder_removes_nothing_there() {
+        let (dir, repo, c1) = with_main("wt-foreign");
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("done-ok", &first, false).expect("branch");
+        drop(first);
+        let root = beside(&dir, "wts");
+        fs::create_dir_all(&root).expect("mkdir");
+        add_worktree(&repo, "w-ok", &root.join("w-ok"), "done-ok");
+        // an unrelated checkout that passes every other rule: its `.git` is a file (naming a git directory of its
+        // own), it is clean, and it stands on a branch of the same name
+        let other = root.join("other");
+        let other_git = root.join("other-gitdir");
+        fs::create_dir_all(&other).expect("mkdir");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.initial_head("done-ok")
+            .no_dotgit_dir(true)
+            .workdir_path(&other);
+        let unrelated = Repository::init_opts(&other_git, &o).expect("init");
+        commit_at(&unrelated, &other, "marker.txt", NOW - DAY);
+        drop(unrelated);
+        assert!(other.join(".git").is_file(), "the folder has a .git file");
+        let record = repo.commondir().join("worktrees").join("w-ok");
+        fs::write(
+            record.join("gitdir"),
+            format!(
+                "{}\n",
+                other.join(".git").to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .expect("gitdir");
+        let listed = list(&repo).expect("list");
+        assert_eq!(listed.len(), 1, "{listed:#?}");
+        assert!(
+            listed[0].merged && listed[0].dirty == Some(0) && !listed[0].missing,
+            "the record reads as a finished worktree: {listed:#?}"
+        );
+        assert_eq!(
+            fs::canonicalize(&listed[0].path).expect("real"),
+            fs::canonicalize(&other).expect("real"),
+            "and names the unrelated folder"
+        );
+
+        let a = remove_worktrees(&dir, SweepClasses::default(), &[], NOW).expect("wts");
+        assert!(
+            other.join("marker.txt").is_file(),
+            "the unrelated folder keeps its file: {a:#?}"
+        );
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(reasons(&a).contains("no apunta al registro w-ok"), "{a:#?}");
+        assert!(record.is_dir(), "the record stays");
+        assert!(log_of(&dir).is_empty(), "no log line for a refusal");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_linked_worktree_whose_head_cannot_be_read_stops_sync_main_and_adopt() {
+        let (dir, repo, c1, _c2) = behind_origin("sync-unreadable");
+        let wt = beside(&dir, "wt");
+        add_worktree(&repo, "w-main", &wt, "main");
+        let head = repo
+            .commondir()
+            .join("worktrees")
+            .join("w-main")
+            .join("HEAD");
+        fs::write(&head, "not a head\n").expect("head");
+
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert_eq!(tip(&repo, "main"), c1.to_string(), "main did not move");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(
+            reasons(&a).contains("el worktree w-main no se puede leer"),
+            "the refusal names the record: {a:#?}"
+        );
+        assert!(log_of(&dir).is_empty(), "no log line for a refusal");
+
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert_eq!(tip(&repo, "main"), c1.to_string(), "main did not move");
+        assert_eq!(head_name(&repo).as_deref(), Some("dev"));
+        assert!(
+            a.done.is_empty() && reasons(&a).contains("w-main"),
+            "{a:#?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
     }
 
     #[test]

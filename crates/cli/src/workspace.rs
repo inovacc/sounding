@@ -256,10 +256,14 @@ fn acts_of<'a>(v: &'a mut Vec<(PathBuf, janitor::Acts)>, repo: &Path) -> &'a mut
 /// branches first. In order: `rename_master` (`master` becomes `main` where it can), `trunk`, `sync_main`, `adopt`;
 /// then the reading; with `sweep`, `worktrees` removes the finished linked worktrees, the branches named in `branches`
 /// are deleted, and the branches the base holds and those of the classes in `what` go with the worktree records that
-/// point nowhere. Every refusal is reported with its reason and never stops the other repositories.
+/// point nowhere. Every refusal is reported with its reason and never stops the other repositories: with several
+/// `repos` as with `all`, a repository that cannot be read, or whose act or sweep fails, is named in the errors of the
+/// answer and the next one goes on.
 ///
 /// # Errors
-/// Fails when a repository cannot be found or read, or `trunk` / `branches` are not given with exactly one repository.
+/// Fails, before any repository is touched, when a name in `repos` resolves to no folder, `all` has no home, or
+/// `trunk` / `branches` are not given with exactly one repository; and with exactly one repository, when its sweep
+/// cannot read the repository or its base.
 pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Result<String> {
     let JanitorOpts {
         all,
@@ -299,14 +303,23 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         }
         v
     };
+    // With more than one repository (several `--repo`, or `--all`) a failure in one is recorded under its name and
+    // the others go on; the call fails as a whole only on its arguments, before any repository is touched.
+    let many = all || paths.len() > 1;
     let mut renamed: Vec<PathBuf> = Vec::new();
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
     let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
     for p in &paths {
         if *rename_master {
-            match janitor::rename_master(p) {
-                Ok(true) => renamed.push(p.clone()),
-                Ok(false) => {}
+            match janitor::rename_master(p, now) {
+                Ok(mut a) => {
+                    // a rename is said as before («renombrado master → main»); only its refusals join the acts
+                    if !a.done.is_empty() {
+                        renamed.push(p.clone());
+                        a.done.clear();
+                    }
+                    acts_of(&mut acts, p).absorb(a);
+                }
                 Err(e) => errors.push((p.clone(), format!("renombrar master: {e}"))),
             }
         }
@@ -324,13 +337,13 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             run("adopt", janitor::adopt(p, branches, now));
         }
     }
-    let inspect_all = |paths: &[PathBuf]| -> (Vec<Janitor>, usize) {
+    let inspect_all = |paths: &[PathBuf]| -> (Vec<Janitor>, Vec<(PathBuf, String)>) {
         let mut found: Vec<Janitor> = Vec::new();
-        let mut unreadable = 0usize;
+        let mut unread: Vec<(PathBuf, String)> = Vec::new();
         for p in paths {
             match janitor::inspect(p, stale_days, now) {
                 Ok(j) => found.push(j),
-                Err(_) => unreadable += 1,
+                Err(e) => unread.push((p.clone(), format!("leer: {e}"))),
             }
         }
         found.sort_by(|a, b| {
@@ -338,9 +351,11 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 .cmp(&a.blast_radius())
                 .then(a.repo.cmp(&b.repo))
         });
-        (found, unreadable)
+        (found, unread)
     };
-    let (mut found, unreadable) = inspect_all(&paths);
+    let (mut found, unread) = inspect_all(&paths);
+    let unreadable = unread.len();
+    errors.extend(unread);
     let mut swept: Vec<(PathBuf, janitor::Swept)> = Vec::new();
     if sweep {
         if *worktrees {
@@ -376,7 +391,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             if mine {
                 match janitor::sweep(&j.repo, j, what, now) {
                     Ok(n) => s.absorb(n),
-                    Err(e) if all => errors.push((j.repo.clone(), e.to_string())),
+                    Err(e) if many => errors.push((j.repo.clone(), e.to_string())),
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -497,7 +512,113 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 || !j.broken_worktrees.is_empty()
         })
     {
-        out.push_str("\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan). Cada rama borrada deja su commit en .git\\sounding-janitor.log. --rename-master renombra master a main.\n");
+        out.push_str(SWEEP_HINT);
     }
     Ok(out)
+}
+
+/// Said after the reading when something could be swept and `--sweep` was not given: every flag that acts.
+const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan); con --worktrees quita antes los worktrees enlazados terminados (limpios, sin bloqueo, en una rama que la base tiene, nombrada, o respaldada con --pushed/--gone); con --branch <rama> (un solo --repo, repetible) borra exactamente esa rama sea cual sea su clase. Sin --sweep: --rename-master renombra master a main; --trunk <rama> (un solo --repo) crea main en esa rama donde no hay main; --sync-main mueve main a origin/main cuando está por detrás; --adopt deja el checkout principal en main. Cada acto escribe antes su línea en .git\\sounding-janitor.log (hora, commit, clase, rama) y lo que no se hace se dice con su motivo.\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sounding-ws-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).expect("mkdir");
+        d
+    }
+
+    fn init(dir: &Path, head: &str) -> git2::Repository {
+        fs::create_dir_all(dir).expect("mkdir");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.initial_head(head);
+        git2::Repository::init_opts(dir, &o).expect("init")
+    }
+
+    fn commit(repo: &git2::Repository, dir: &Path, file: &str) -> git2::Oid {
+        fs::write(dir.join(file), file).expect("write");
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new(file)).expect("add");
+        idx.write().expect("write");
+        let tree = repo
+            .find_tree(idx.write_tree().expect("tree"))
+            .expect("tree");
+        let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+        let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, "c", &tree, &parents)
+            .expect("commit")
+    }
+
+    fn has(repo: &git2::Repository, branch: &str) -> bool {
+        repo.find_branch(branch, git2::BranchType::Local).is_ok()
+    }
+
+    /// A repository whose sweep fails: branches `x`, `y`, `z` and a worktree record without `gitdir` (something to
+    /// sweep), with `HEAD` on a `main` that has no commit, so the base the reading names cannot be read. Three
+    /// branches put it before a repository with one, in the order the sweep takes them.
+    fn unsweepable(dir: &Path) -> git2::Repository {
+        let repo = init(dir, "x");
+        let first = repo.find_commit(commit(&repo, dir, "a")).expect("c");
+        repo.branch("y", &first, false).expect("branch");
+        repo.branch("z", &first, false).expect("branch");
+        drop(first);
+        repo.set_head("refs/heads/main").expect("head");
+        fs::create_dir_all(repo.commondir().join("worktrees").join("ghost")).expect("mkdir");
+        repo
+    }
+
+    /// `main` with one commit and a branch `done` at it.
+    fn sweepable(dir: &Path) -> git2::Repository {
+        let repo = init(dir, "main");
+        let first = repo.find_commit(commit(&repo, dir, "a")).expect("c");
+        repo.branch("done", &first, false).expect("branch");
+        drop(first);
+        repo
+    }
+
+    fn sweep_opts() -> JanitorOpts {
+        JanitorOpts {
+            stale_days: 90,
+            sweep: true,
+            ..JanitorOpts::default()
+        }
+    }
+
+    #[test]
+    fn with_several_repositories_a_failed_sweep_is_named_and_the_next_one_is_still_swept() {
+        let base = scratch("several");
+        let (a, b) = (base.join("a-broken"), base.join("b-fine"));
+        let _broken = unsweepable(&a);
+        let fine = sweepable(&b);
+        let repos = [
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ];
+        let out = janitor(None, &repos, &sweep_opts())
+            .expect("one repository failing does not fail the call");
+        assert!(!has(&fine, "done"), "the second repository was swept");
+        assert!(has(&fine, "main"));
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("error en "))
+            .unwrap_or_else(|| panic!("the failure is named: {out}"));
+        assert!(line.contains("a-broken"), "{line}");
+        assert!(out.contains("limpiado "), "{out}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn with_one_repository_a_failed_sweep_still_fails_the_call() {
+        let base = scratch("single");
+        let a = base.join("a-broken");
+        let _broken = unsweepable(&a);
+        let repos = [a.to_string_lossy().into_owned()];
+        assert!(janitor(None, &repos, &sweep_opts()).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
 }

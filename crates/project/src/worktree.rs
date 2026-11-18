@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions, WorktreePruneOptions};
+use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions};
 use serde::Serialize;
 
 use crate::ProjectError;
@@ -311,21 +311,103 @@ pub(crate) fn keep_reason(f: &Feature) -> Option<String> {
     }
 }
 
+#[cfg(windows)]
+fn is_reparse_point(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Whether `p` itself is a directory: not a symbolic link, and on Windows not a junction or any other reparse point.
+/// The link is looked at, never what it points to.
+pub(crate) fn is_real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && !is_reparse_point(&m))
+}
+
+/// The path a `gitdir` pointer file names (`gitdir: <path>` in a worktree's `.git`, the bare path in the record's
+/// `gitdir`), resolved against `relative_to` and canonicalised. `None` when the file cannot be read, does not carry
+/// `prefix`, or names nothing that exists.
+fn pointer_target(file: &Path, prefix: &str, relative_to: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let named = text.lines().next()?.strip_prefix(prefix)?.trim();
+    if named.is_empty() {
+        return None;
+    }
+    std::fs::canonicalize(relative_to.join(named)).ok()
+}
+
+/// Why the folder of `f` is not provably the linked worktree its record names, when it is not. `None` only when all
+/// hold: the folder is a directory itself ([`is_real_dir`]); its `.git` is a file whose `gitdir:` line resolves to this
+/// repository's `<commondir>/worktrees/<name>`; and that record's `gitdir` file points back at this folder's `.git`.
+/// A record rewritten to name another directory fails the second check, whatever that directory holds.
+/// [`remove_checkout`] removes nothing recursively without it.
+pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String> {
+    let shown = f.path.display();
+    if f.name.is_empty() || f.name.contains(['/', '\\']) || f.name == "." || f.name == ".." {
+        return Some(format!(
+            "«{}» no es un nombre de registro de worktree: {shown} se queda",
+            f.name
+        ));
+    }
+    if !is_real_dir(&f.path) {
+        return Some(format!(
+            "{shown} no es una carpeta propia (es un enlace, una unión o no es una carpeta): se queda"
+        ));
+    }
+    let dotgit = f.path.join(".git");
+    let plain_file = std::fs::symlink_metadata(&dotgit)
+        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink() && !is_reparse_point(&m));
+    if !plain_file {
+        return Some(format!(
+            "{} no es un archivo: {shown} no es un worktree enlazado, se queda",
+            dotgit.display()
+        ));
+    }
+    let record = repo.commondir().join("worktrees").join(&f.name);
+    let record_real = std::fs::canonicalize(&record).ok();
+    if record_real.is_none() || pointer_target(&dotgit, "gitdir:", &f.path) != record_real {
+        return Some(format!(
+            "{} no apunta al registro {} de este repositorio: {shown} se queda",
+            dotgit.display(),
+            f.name
+        ));
+    }
+    let dotgit_real = std::fs::canonicalize(&dotgit).ok();
+    if dotgit_real.is_none() || pointer_target(&record.join("gitdir"), "", &record) != dotgit_real {
+        return Some(format!(
+            "el registro {} no apunta de vuelta a {}: {shown} se queda",
+            f.name,
+            dotgit.display()
+        ));
+    }
+    None
+}
+
 /// Removes the folder of `f` (when it still exists) and its worktree record. The caller has checked [`keep_reason`].
+/// The folder goes only when [`foreign_checkout`] finds nothing against it, checked here again just before the
+/// removal; `remove_dir_all` removes a link inside the folder as a link and does not enter it. The record is pruned
+/// without libgit2's working-tree flag, so git removes no folder of its own accord.
 ///
 /// # Errors
-/// Fails when the folder cannot be removed or git cannot prune the record.
+/// Fails when the folder is not provably this worktree's, cannot be removed, or git cannot prune the record.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
     if !f.missing {
+        if let Some(why) = foreign_checkout(repo, f) {
+            return Err(ProjectError::NotThisWorktree(why));
+        }
         std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
             path: f.path.clone(),
             source,
         })?;
     }
     let wt = repo.find_worktree(&f.name)?;
-    let mut p = WorktreePruneOptions::new();
-    p.working_tree(true);
-    wt.prune(Some(&mut p))?;
+    wt.prune(None)?;
     Ok(())
 }
 
@@ -359,6 +441,12 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         kept: Vec::new(),
     };
     if let Some(why) = keep_reason(f) {
+        out.kept.push(why);
+        return Ok(out);
+    }
+    if !f.missing
+        && let Some(why) = foreign_checkout(repo, f)
+    {
         out.kept.push(why);
         return Ok(out);
     }

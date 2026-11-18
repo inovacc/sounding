@@ -156,7 +156,8 @@ enum Cmd {
     /// only the classes you mean; they are skipped in a repository with no `origin/HEAD`, `main` or `master`, and a
     /// branch under `archive/`, `wip/`, `backup/` or `snapshot/` is never deleted as one of them). Never the base, `main`, a branch checked out anywhere or `copia/*`. Every deleted
     /// branch's tip is written first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back).
-    /// `--rename-master` renames `master` to `main` where `main` does not exist.
+    /// `--rename-master` renames `master` to `main` where `main` does not exist, its tip written to the same log first.
+    /// With several `--repo`, as with `--all`, a repository that fails is named in the answer and the others go on.
     ///
     /// Besides the classes, in this order within one call: `--trunk <branch>` makes `main` at that branch's tip where no
     /// `main` exists (one `--repo`); `--sync-main` moves `main` to `origin/main` when `main` is behind it; `--adopt` puts
