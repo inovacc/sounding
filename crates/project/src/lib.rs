@@ -156,6 +156,11 @@ pub enum ProjectError {
     /// A folder a worktree record names is not provably that worktree: it is not removed. Holds the reason.
     #[error("{0}")]
     NotThisWorktree(String),
+    /// The folder of a worktree holds something to keep (an uncommitted file, an ignored file no build makes again)
+    /// when it is about to be removed, although the caller's own check found nothing: it is not removed. Holds the
+    /// reason.
+    #[error("{0}")]
+    WorktreeKept(String),
 }
 
 /// Whether `name` is a repository name this crate accepts.

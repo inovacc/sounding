@@ -158,6 +158,8 @@ enum Cmd {
     /// branch's tip is written first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back).
     /// `--rename-master` renames `master` to `main` where `main` does not exist, its tip written to the same log first.
     /// With several `--repo`, as with `--all`, a repository that fails is named in the answer and the others go on.
+    /// With one repository a sweep that fails is named in the answer too, beside what the call already did there, and
+    /// the exit code is 1.
     ///
     /// Besides the classes, in this order within one call: `--trunk <branch>` makes `main` at that branch's tip where no
     /// `main` exists (one `--repo`); `--sync-main` moves `main` to `origin/main` when `main` is behind it; `--adopt` puts
@@ -1027,7 +1029,12 @@ fn execute(cli: Cli) -> Result<()> {
                 branches: branch,
                 json,
             };
-            println!("{}", workspace::janitor(home.as_deref(), &repo, &opts)?);
+            let answer = workspace::janitor(home.as_deref(), &repo, &opts)?;
+            println!("{}", answer.out);
+            // with one repository a failed sweep is in the answer just printed; the exit code still says it failed
+            if let Some(e) = answer.failure {
+                return Err(e);
+            }
         }
         Cmd::Plugin {
             action,

@@ -154,16 +154,37 @@ fn unreadable_worktree_records(repo: &Repository) -> Vec<String> {
         .collect()
 }
 
+/// Worktree records WITHOUT a `gitdir` file whose `HEAD` file neither names a branch nor holds a commit id. git lists
+/// none of them, and the linked checkout such a record belonged to may still stand on disk, on a branch nothing can
+/// name. A subset of [`broken_worktree_records`]; [`sweep`] removes these records as it removes every broken one.
+fn headless_broken_records(common: &Path) -> Vec<String> {
+    broken_worktree_records(common)
+        .into_iter()
+        .filter(|n| matches!(read_head_file(common, n), HeadFile::Unknown))
+        .collect()
+}
+
 /// Why an act that must know which branch every linked worktree holds cannot go on, when it cannot: a record of
-/// [`unreadable_worktree_records`] may hold the very branch the act would move or rename. Names every such record.
+/// [`unreadable_worktree_records`] or of [`headless_broken_records`] may hold the very branch the act would move or
+/// rename. Names every such record. Only [`rename_master`], [`sync_main`] and [`adopt`] ask this; what [`inspect`]
+/// reports and what [`sweep`] removes do not change with it.
 fn unreadable_refusal(repo: &Repository) -> Option<String> {
-    let v = unreadable_worktree_records(repo);
-    (!v.is_empty()).then(|| {
-        format!(
+    let mut why = Vec::new();
+    let unreadable = unreadable_worktree_records(repo);
+    if !unreadable.is_empty() {
+        why.push(format!(
             "el worktree {} no se puede leer: no se sabe qué rama tiene",
-            v.join(", ")
-        )
-    })
+            unreadable.join(", ")
+        ));
+    }
+    let headless = headless_broken_records(repo.commondir());
+    if !headless.is_empty() {
+        why.push(format!(
+            "el registro de worktree {} no tiene gitdir ni un HEAD legible: no se sabe qué rama tiene (--sweep quita ese registro)",
+            headless.join(", ")
+        ));
+    }
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 /// The remote-tracking reference the upstream of `name` names, when one is configured.
@@ -394,7 +415,8 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
 }
 
 /// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
-/// first, and an act whose line cannot be written does not happen.
+/// first, and an act whose line cannot be written does not happen. The one class written after an act's own line is
+/// `worktree-refused`: the removal that `worktree` line announced was refused at the last check and did not happen.
 fn write_log(common: &Path, now: i64, sha: &str, class: &str, field: &str) -> std::io::Result<()> {
     let line = format!("{now}\t{sha}\t{class}\t{field}\n");
     fs::OpenOptions::new()
@@ -925,8 +947,9 @@ pub fn adopt(path: &Path, named: &[String], now: i64) -> Result<Acts, ProjectErr
 /// the folder that `worktree::keep_reason` keeps (the rule of `done`), and the branch held by the base, named in
 /// `named`, or pushed or gone when `what` says so. A folder that is not provably the record's own worktree
 /// (`worktree::foreign_checkout`: a link, a `.git` that names another record or repository, a record that does not
-/// point back) is refused before anything in it is read. Logged as `worktree`, `{branch}@{path}`, with the branch tip.
-/// The branch itself is left to [`sweep`]. No-op on a bare repository.
+/// point back) is refused before anything in it is read. Logged as `worktree`, `{branch}@{path}`, with the branch tip;
+/// a folder that gained something to keep after that line was written stays, and a `worktree-refused` line with the
+/// same fields follows it (`log_then_remove`). The branch itself is left to [`sweep`]. No-op on a bare repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository or its worktrees cannot be listed.
@@ -996,19 +1019,47 @@ pub fn remove_worktrees(
             continue;
         }
         let field = format!("{branch}@{}", f.path.display());
-        if let Err(e) = write_log(repo.commondir(), now, &tip.to_string(), "worktree", &field) {
-            out.refuse(&label, format!("no se pudo anotar en el registro: {e}"));
-            continue;
-        }
-        match crate::worktree::remove_checkout(&repo, &f) {
+        match log_then_remove(&repo, &f, tip, &field, now) {
             Ok(()) => out.done.push(Act {
                 class: "worktree".to_owned(),
                 what: field,
             }),
-            Err(e) => out.refuse(&label, e.to_string()),
+            Err(why) => out.refuse(&label, why),
         }
     }
     Ok(out)
+}
+
+/// Writes the `worktree` line of `f` (`{now}\t{tip}\tworktree\t{field}`), then removes its checkout; the reason when
+/// either is not done. `worktree::remove_checkout` checks the folder once more after the line is written (it is this
+/// worktree's, and it holds nothing to keep): when that check refuses, nothing was removed and a second line,
+/// `{now}\t{tip}\tworktree-refused\t{field}`, is appended, so the log holds both and reads as an act that was
+/// announced and not done. When that second line cannot be written either, the reason says the log still holds the
+/// first one alone. A removal that fails part-way (the folder or the record could not be removed) leaves the
+/// `worktree` line alone, with the failure in the reason.
+fn log_then_remove(
+    repo: &Repository,
+    f: &crate::worktree::Feature,
+    tip: Oid,
+    field: &str,
+    now: i64,
+) -> Result<(), String> {
+    let common = repo.commondir();
+    let tip = tip.to_string();
+    write_log(common, now, &tip, "worktree", field)
+        .map_err(|e| format!("no se pudo anotar en el registro: {e}"))?;
+    match crate::worktree::remove_checkout(repo, f) {
+        Ok(()) => Ok(()),
+        Err(e @ (ProjectError::NotThisWorktree(_) | ProjectError::WorktreeKept(_))) => {
+            match write_log(common, now, &tip, "worktree-refused", field) {
+                Ok(()) => Err(e.to_string()),
+                Err(log) => Err(format!(
+                    "{e} (el registro guarda la línea «worktree» de este acto y no se pudo anotar que no se hizo: {log})"
+                )),
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Deletes exactly the local branches in `names`, whatever their class (log class `named`): this overrides
@@ -2059,6 +2110,91 @@ mod tests {
         assert!(
             a.done.is_empty() && reasons(&a).contains("w-main"),
             "{a:#?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
+    }
+
+    #[test]
+    fn a_record_without_gitdir_or_a_readable_head_stops_the_three_acts_until_the_sweep_removes_it()
+    {
+        let (dir, repo, c1, c2) = behind_origin("sync-headless");
+        let ghost = repo.commondir().join("worktrees").join("ghost");
+        fs::create_dir_all(&ghost).expect("mkdir");
+        fs::write(ghost.join("HEAD"), "").expect("head");
+
+        // the reading is what it was: a broken record, and not one of the unreadable ones
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        assert_eq!(j.broken_worktrees, ["ghost"], "{j:#?}");
+        assert!(j.unreadable_worktrees.is_empty(), "{j:#?}");
+
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert_eq!(tip(&repo, "main"), c1.to_string(), "main did not move");
+        assert!(a.done.is_empty(), "{a:#?}");
+        assert!(
+            reasons(&a).contains("el registro de worktree ghost no tiene gitdir"),
+            "the refusal names the record: {a:#?}"
+        );
+        assert!(log_of(&dir).is_empty(), "no log line for a refusal");
+
+        let a = adopt(&dir, &[], NOW).expect("adopt");
+        assert_eq!(tip(&repo, "main"), c1.to_string(), "main did not move");
+        assert_eq!(head_name(&repo).as_deref(), Some("dev"));
+        assert!(a.done.is_empty() && reasons(&a).contains("ghost"), "{a:#?}");
+
+        // the sweep removes the record as it always did, and the next call moves main
+        let s = sweep(&dir, &j, SweepClasses::default(), NOW).expect("sweep");
+        assert_eq!(s.pruned_worktrees, ["ghost"], "{s:#?}");
+        let a = sync_main(&dir, NOW).expect("sync");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert_eq!(tip(&repo, "main"), c2.to_string());
+
+        let other = scratch("rename-headless");
+        let repo = init(&other, "master");
+        commit_at(&repo, &other, "a", NOW - DAY);
+        let ghost = repo.commondir().join("worktrees").join("ghost");
+        fs::create_dir_all(&ghost).expect("mkdir");
+        let a = rename_master(&other, NOW).expect("rename");
+        assert!(a.done.is_empty() && reasons(&a).contains("ghost"), "{a:#?}");
+        assert!(exists(&repo, "master") && !exists(&repo, "main"));
+        assert!(log_of(&other).is_empty(), "no log line for a refusal");
+        // a record without gitdir whose HEAD holds a commit id holds no branch: nothing to refuse
+        fs::write(
+            ghost.join("HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("head");
+        let a = rename_master(&other, NOW).expect("rename");
+        assert_eq!(a.done.len(), 1, "{a:#?}");
+        assert!(exists(&repo, "main") && !exists(&repo, "master"));
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn a_worktree_that_gains_a_file_after_its_log_line_stays_and_the_log_says_it_was_refused() {
+        let (dir, repo, c1) = with_main("wt-late");
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("done-ok", &first, false).expect("branch");
+        drop(first);
+        let wt = beside(&dir, "wt");
+        add_worktree(&repo, "w-ok", &wt, "done-ok");
+        // the worktree as the act listed and checked it: clean, nothing to keep
+        let listed = list(&repo).expect("list");
+        let f = &listed[0];
+        assert_eq!(crate::worktree::keep_reason(f), None, "{f:#?}");
+        // an editor writes a file before the removal
+        fs::write(wt.join("late.txt"), "work").expect("write");
+
+        let field = format!("done-ok@{}", f.path.display());
+        let why = log_then_remove(&repo, f, c1, &field, NOW).expect_err("refused");
+        assert!(why.contains("1 archivos sin commit"), "{why}");
+        assert!(wt.join("late.txt").is_file(), "the file stays");
+        assert!(repo.find_worktree("w-ok").is_ok(), "the record stays");
+        assert_eq!(
+            log_of(&dir),
+            format!("{NOW}\t{c1}\tworktree\t{field}\n{NOW}\t{c1}\tworktree-refused\t{field}\n"),
+            "the line of the act, then the line that says it was not done"
         );
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(wt);

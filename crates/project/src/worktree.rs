@@ -394,12 +394,26 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 /// removal; `remove_dir_all` removes a link inside the folder as a link and does not enter it. The record is pruned
 /// without libgit2's working-tree flag, so git removes no folder of its own accord.
 ///
+/// [`keep_reason`] is asked a second time here, after the identity check and immediately before the removal, on the
+/// folder as it is now (the uncommitted count in `f` is as old as the listing that made it): a file an editor or a
+/// build wrote since the caller's check keeps the folder ([`ProjectError::WorktreeKept`]). This narrows the window
+/// and does not close it: nothing locks the folder, so a file written after this second check and before the
+/// removal ends is removed with it.
+///
 /// # Errors
-/// Fails when the folder is not provably this worktree's, cannot be removed, or git cannot prune the record.
+/// Fails when the folder is not provably this worktree's, holds something to keep, cannot be removed, or git cannot
+/// prune the record. In the first two cases nothing was removed.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
     if !f.missing {
         if let Some(why) = foreign_checkout(repo, f) {
             return Err(ProjectError::NotThisWorktree(why));
+        }
+        let as_it_is_now = Feature {
+            dirty: dirty_files(&f.path),
+            ..f.clone()
+        };
+        if let Some(why) = keep_reason(&as_it_is_now) {
+            return Err(ProjectError::WorktreeKept(why));
         }
         std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
             path: f.path.clone(),
@@ -450,8 +464,15 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         out.kept.push(why);
         return Ok(out);
     }
-    out.removed_folder = !f.missing;
-    remove_checkout(repo, f)?;
+    match remove_checkout(repo, f) {
+        Ok(()) => out.removed_folder = !f.missing,
+        // something to keep appeared in the folder after the check above: nothing was removed
+        Err(ProjectError::WorktreeKept(why)) => {
+            out.kept.push(why);
+            return Ok(out);
+        }
+        Err(e) => return Err(e),
+    }
     if let Some(b) = &f.branch {
         if f.merged {
             repo.find_branch(b, BranchType::Local)?.delete()?;
@@ -597,6 +618,50 @@ mod tests {
         fs::remove_dir_all(f.path.join("local")).expect("rm");
         let d = done(&repo, "env").expect("done");
         assert!(d.removed_folder, "target/ alone is rebuilt: {d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_file_written_after_the_callers_check_keeps_the_folder_at_the_removal() {
+        let base = scratch("recheck");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", ".env\ntarget/\n");
+        let root = base.join("wts");
+        let made = start(&repo, "late", None, &root).expect("start");
+        // what the caller holds: the worktree as it was listed, clean, with nothing to keep
+        let listed = list(&repo).expect("list");
+        let f = &listed[0];
+        assert_eq!(f.dirty, Some(0), "{f:#?}");
+        assert_eq!(keep_reason(f), None, "the caller's check found nothing");
+
+        // an editor writes an untracked file before the removal
+        fs::write(made.path.join("late.txt"), "work\n").expect("write");
+        let e = remove_checkout(&repo, f).expect_err("the folder stays");
+        assert!(
+            matches!(&e, ProjectError::WorktreeKept(why) if why.contains("1 archivos sin commit")),
+            "{e:?}"
+        );
+        assert!(
+            made.path.join("late.txt").is_file(),
+            "the untracked file is still there"
+        );
+        assert!(made.path.join("a.txt").is_file(), "and so is the checkout");
+        assert!(repo.find_worktree(&f.name).is_ok(), "the record stays");
+
+        // a tool writes an ignored file no build makes again
+        fs::remove_file(made.path.join("late.txt")).expect("rm");
+        fs::write(made.path.join(".env"), "PLACEHOLDER=1\n").expect("write");
+        let e = remove_checkout(&repo, f).expect_err("the folder stays");
+        assert!(
+            matches!(&e, ProjectError::WorktreeKept(why) if why.contains(".env")),
+            "{e:?}"
+        );
+        assert!(made.path.join(".env").is_file(), "the ignored file stays");
+
+        // with nothing to keep, the same stale listing lets the folder go
+        fs::remove_file(made.path.join(".env")).expect("rm");
+        remove_checkout(&repo, f).expect("removed");
+        assert!(!made.path.exists());
         let _ = fs::remove_dir_all(base);
     }
 

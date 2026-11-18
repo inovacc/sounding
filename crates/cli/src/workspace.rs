@@ -252,19 +252,31 @@ fn acts_of<'a>(v: &'a mut Vec<(PathBuf, janitor::Acts)>, repo: &Path) -> &'a mut
     &mut v.last_mut().expect("just pushed").1
 }
 
+/// What one `sounding janitor` call answers.
+#[derive(Debug)]
+pub struct JanitorAnswer {
+    /// The text or JSON to print: what the call read, did and refused, and every error by repository.
+    pub out: String,
+    /// The failure that ends the call with a non-zero exit code although it has an answer: with exactly one
+    /// repository, the sweep that could not read the repository or its base. It is also in the errors of `out`,
+    /// beside what the call had already done in that repository.
+    pub failure: Option<anyhow::Error>,
+}
+
 /// `sounding janitor`: the repositories `repos` (several allowed), or with `all` every repository under the home, most
 /// branches first. In order: `rename_master` (`master` becomes `main` where it can), `trunk`, `sync_main`, `adopt`;
 /// then the reading; with `sweep`, `worktrees` removes the finished linked worktrees, the branches named in `branches`
 /// are deleted, and the branches the base holds and those of the classes in `what` go with the worktree records that
 /// point nowhere. Every refusal is reported with its reason and never stops the other repositories: with several
 /// `repos` as with `all`, a repository that cannot be read, or whose act or sweep fails, is named in the errors of the
-/// answer and the next one goes on.
+/// answer and the next one goes on. With exactly one repository a sweep that fails is named in the errors the same
+/// way, beside what the call already did there (acts, worktrees removed, named deletions), and is returned in
+/// [`JanitorAnswer::failure`] as well, so the caller prints the answer and still ends with a non-zero exit code.
 ///
 /// # Errors
 /// Fails, before any repository is touched, when a name in `repos` resolves to no folder, `all` has no home, or
-/// `trunk` / `branches` are not given with exactly one repository; and with exactly one repository, when its sweep
-/// cannot read the repository or its base.
-pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Result<String> {
+/// `trunk` / `branches` are not given with exactly one repository.
+pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Result<JanitorAnswer> {
     let JanitorOpts {
         all,
         stale_days,
@@ -304,8 +316,11 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         v
     };
     // With more than one repository (several `--repo`, or `--all`) a failure in one is recorded under its name and
-    // the others go on; the call fails as a whole only on its arguments, before any repository is touched.
+    // the others go on; the call fails as a whole only on its arguments, before any repository is touched. With
+    // exactly one, a failed sweep is recorded the same way and kept in `failure`: the answer is printed, the exit
+    // code is not zero.
     let many = all || paths.len() > 1;
+    let mut failure: Option<anyhow::Error> = None;
     let mut renamed: Vec<PathBuf> = Vec::new();
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
     let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
@@ -391,8 +406,12 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             if mine {
                 match janitor::sweep(&j.repo, j, what, now) {
                     Ok(n) => s.absorb(n),
-                    Err(e) if many => errors.push((j.repo.clone(), e.to_string())),
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        errors.push((j.repo.clone(), e.to_string()));
+                        if !many {
+                            failure = Some(e.into());
+                        }
+                    }
                 }
             }
             if s != janitor::Swept::default() {
@@ -402,14 +421,15 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     }
     acts.retain(|(_, a)| !a.is_empty());
     if json {
-        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+        let out = serde_json::to_string_pretty(&serde_json::json!({
             "repositories": found,
             "unreadable": unreadable,
             "renamed": renamed,
             "acts": acts.iter().map(|(p, a)| serde_json::json!({"repo": p, "done": a.done, "refused": a.refused})).collect::<Vec<_>>(),
             "errors": errors.iter().map(|(p, e)| serde_json::json!({"repo": p, "error": e})).collect::<Vec<_>>(),
             "swept": swept.iter().map(|(p, s)| serde_json::json!({"repo": p, "swept": s})).collect::<Vec<_>>(),
-        }))?);
+        }))?;
+        return Ok(JanitorAnswer { out, failure });
     }
     let mut out = String::new();
     for p in &renamed {
@@ -514,7 +534,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     {
         out.push_str(SWEEP_HINT);
     }
-    Ok(out)
+    Ok(JanitorAnswer { out, failure })
 }
 
 /// Said after the reading when something could be swept and `--sweep` was not given: every flag that acts.
@@ -599,8 +619,14 @@ mod tests {
             a.to_string_lossy().into_owned(),
             b.to_string_lossy().into_owned(),
         ];
-        let out = janitor(None, &repos, &sweep_opts())
+        let answer = janitor(None, &repos, &sweep_opts())
             .expect("one repository failing does not fail the call");
+        assert!(
+            answer.failure.is_none(),
+            "nor the exit code: {:?}",
+            answer.failure
+        );
+        let out = answer.out;
         assert!(!has(&fine, "done"), "the second repository was swept");
         assert!(has(&fine, "main"));
         let line = out
@@ -612,13 +638,91 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// [`unsweepable`] with a linked worktree `w` on `z` at `<dir>-w`: `--sweep --worktrees --branch y --branch z`
+    /// removes the worktree and deletes both branches before the sweep fails on the base.
+    fn unsweepable_with_worktree(dir: &Path) -> (git2::Repository, PathBuf) {
+        let repo = unsweepable(dir);
+        let wt = dir.with_file_name(format!(
+            "{}-w",
+            dir.file_name().expect("name").to_string_lossy()
+        ));
+        {
+            let z = repo
+                .find_branch("z", git2::BranchType::Local)
+                .expect("branch");
+            let mut o = git2::WorktreeAddOptions::new();
+            o.reference(Some(z.get()));
+            repo.worktree("w", &wt, Some(&o)).expect("worktree");
+        }
+        (repo, wt)
+    }
+
+    fn worktrees_and_named() -> JanitorOpts {
+        JanitorOpts {
+            worktrees: true,
+            branches: vec!["y".to_owned(), "z".to_owned()],
+            ..sweep_opts()
+        }
+    }
+
     #[test]
-    fn with_one_repository_a_failed_sweep_still_fails_the_call() {
+    fn with_one_repository_a_failed_sweep_reports_what_was_already_done_and_fails_the_call() {
         let base = scratch("single");
         let a = base.join("a-broken");
-        let _broken = unsweepable(&a);
+        let (repo, wt) = unsweepable_with_worktree(&a);
         let repos = [a.to_string_lossy().into_owned()];
-        assert!(janitor(None, &repos, &sweep_opts()).is_err());
+        let answer = janitor(None, &repos, &worktrees_and_named())
+            .expect("the answer comes back with the failure, not instead of it");
+        assert!(!wt.exists(), "the worktree was removed");
+        assert!(
+            !has(&repo, "y") && !has(&repo, "z"),
+            "the named branches went"
+        );
+        assert!(has(&repo, "x"));
+        let failure = answer.failure.expect("the exit code is not zero");
+        let out = answer.out;
+        let done = out
+            .lines()
+            .find(|l| l.starts_with("hecho worktree en "))
+            .unwrap_or_else(|| panic!("the removed worktree is said: {out}"));
+        assert!(done.contains("z@"), "{done}");
+        let cleaned = out
+            .lines()
+            .find(|l| l.starts_with("limpiado "))
+            .unwrap_or_else(|| panic!("the named deletions are said: {out}"));
+        assert!(
+            cleaned.contains("2 nombradas") && cleaned.contains("(y, z)"),
+            "{cleaned}"
+        );
+        let error = out
+            .lines()
+            .find(|l| l.starts_with("error en "))
+            .unwrap_or_else(|| panic!("the failure is said: {out}"));
+        assert!(
+            error.contains("a-broken") && error.contains(&failure.to_string()),
+            "{error}"
+        );
+
+        // the same in JSON
+        let b = base.join("b-broken");
+        let (repo, wt) = unsweepable_with_worktree(&b);
+        let repos = [b.to_string_lossy().into_owned()];
+        let opts = JanitorOpts {
+            json: true,
+            ..worktrees_and_named()
+        };
+        let answer = janitor(None, &repos, &opts)
+            .expect("the answer comes back with the failure, not instead of it");
+        assert!(!wt.exists() && !has(&repo, "y") && !has(&repo, "z"));
+        let failure = answer.failure.expect("the exit code is not zero");
+        let v: serde_json::Value = serde_json::from_str(&answer.out).expect("json");
+        assert_eq!(v["acts"][0]["done"][0]["class"], "worktree", "{v:#}");
+        assert_eq!(
+            v["swept"][0]["swept"]["deleted_branches"],
+            serde_json::json!(["y", "z"]),
+            "{v:#}"
+        );
+        assert_eq!(v["errors"][0]["error"], failure.to_string(), "{v:#}");
         let _ = fs::remove_dir_all(base);
     }
 }
