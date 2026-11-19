@@ -234,7 +234,26 @@ pub fn start(
 
 /// Uncommitted files of the checkout at `dir`, untracked included and ignored left out.
 fn dirty_files(dir: &Path) -> Option<usize> {
-    dirty_count(&Repository::open(dir).ok()?)
+    let r = Repository::open(dir).ok()?;
+    Some(dirty_count(&r)? + submodule_work(&r)?)
+}
+
+/// Work inside the submodules of `r` that the parent's own count leaves out: each submodule's uncommitted paths (its
+/// own submodules included), plus one for a submodule checked out at a commit the parent has not recorded. `None`
+/// when a checked-out submodule cannot be read: the caller then keeps the folder.
+fn submodule_work(r: &Repository) -> Option<usize> {
+    let mut n = 0;
+    for s in r.submodules().ok()? {
+        if s.workdir_id().is_none() {
+            continue; // not checked out: nothing of it is in the folder
+        }
+        let sub = s.open().ok()?;
+        n += dirty_count(&sub)? + submodule_work(&sub)?;
+        if s.workdir_id() != s.index_id() {
+            n += 1;
+        }
+    }
+    Some(n)
 }
 
 /// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
@@ -726,6 +745,34 @@ mod tests {
         assert_eq!(acts.done[0].class, "worktree-record");
         assert!(open.path.join("a.txt").is_file(), "the open one stays");
         assert_eq!(list(&repo).expect("list").len(), 1);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_change_inside_a_submodule_keeps_a_pushed_worktree_open() {
+        let base = scratch("submodule");
+        let (_dir, repo) = main_repo(&base);
+        let lib_dir = base.join("lib-src");
+        fs::create_dir_all(&lib_dir).expect("mkdir");
+        let lib = Repository::init(&lib_dir).expect("init");
+        commit(&lib, &lib_dir, "l.txt", "lib\n");
+        let root = base.join("wts");
+        let f = start(&repo, "sub", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        let url = lib_dir.to_string_lossy().replace('\\', "/");
+        let mut s = wt
+            .submodule(&url, Path::new("lib"), true)
+            .expect("submodule");
+        s.clone(None).expect("clone");
+        s.add_finalize().expect("finalize");
+        commit(&wt, &f.path, "b.txt", "with a submodule\n");
+        pushed(&repo, "feat/sub");
+        let clean = &list(&repo).expect("list")[0];
+        assert!(clean.finished(), "{clean:#?}");
+        fs::write(f.path.join("lib").join("l.txt"), "changed\n").expect("write");
+        let changed = &list(&repo).expect("list")[0];
+        assert!(!changed.finished(), "{changed:#?}");
+        assert!(keep_reason(changed).is_some());
         let _ = fs::remove_dir_all(base);
     }
 
