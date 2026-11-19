@@ -80,6 +80,34 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Whether `text` can travel through Windows Terminal and `cmd /k` as one argument: neither parser's own characters
+/// (`;` separates commands for the terminal; `&`, `|`, `<`, `>`, `^`, `%`, `"` and a line break mean something to cmd).
+fn travels(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| matches!(c, ';' | '&' | '|' | '<' | '>' | '^' | '%' | '"') || c.is_control())
+}
+
+/// Why `s` cannot be opened as it is saved, if anything.
+fn refusal(s: &Saved) -> Option<String> {
+    if !valid_name(&s.name) {
+        return Some(format!("nombre no válido «{}»", s.name));
+    }
+    if !HARNESSES.contains(&s.harness.as_str()) {
+        return Some(format!("harness «{}»: usa claude o codex", s.harness));
+    }
+    if !travels(&s.dir.display().to_string()) {
+        return Some(format!(
+            "la carpeta lleva un carácter que el terminal interpreta: {}",
+            s.dir.display()
+        ));
+    }
+    s.args
+        .iter()
+        .find(|a| !travels(a))
+        .map(|a| format!("el argumento «{a}» lleva un carácter que el terminal o cmd interpretan (; & | < > ^ % \")"))
+}
+
 /// The harness's command line for `s`, without the terminal around it.
 #[must_use]
 pub fn harness_command(s: &Saved) -> Vec<String> {
@@ -174,12 +202,25 @@ fn registry_names(registry: &Path) -> Vec<(String, u64)> {
     out
 }
 
-/// Whether a process with this id runs now, asked of `tasklist`.
+/// Whether `line`, a CSV line of `tasklist`, is a claude process with this id: a process id is reused, so the
+/// image name is read too.
+fn is_claude_line(line: &str, pid: u64) -> bool {
+    let mut cols = line.trim().split(',').map(|c| c.trim_matches('"'));
+    let image = cols.next().unwrap_or("").to_ascii_lowercase();
+    let its_pid = cols.next().unwrap_or("");
+    its_pid == pid.to_string() && (image.starts_with("claude") || image.starts_with("node"))
+}
+
+/// Whether a claude process with this id runs now, asked of `tasklist`.
 fn process_runs(pid: u64) -> bool {
     Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| is_claude_line(l, pid))
+        })
 }
 
 /// The names of the claude sessions open now.
@@ -216,6 +257,9 @@ fn table(all: &[Saved], open: &[String]) -> String {
 
 /// Opens `s` in a new terminal tab.
 fn open_tab(s: &Saved) -> Result<()> {
+    if let Some(why) = refusal(s) {
+        bail!("{why}");
+    }
     if !s.dir.is_dir() {
         bail!("la carpeta de «{}» no existe: {}", s.name, s.dir.display());
     }
@@ -271,9 +315,6 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             if !valid_name(&name) {
                 bail!("nombre no válido «{name}»: letras, dígitos, - y _, hasta 40");
             }
-            if !HARNESSES.contains(&harness.as_str()) {
-                bail!("harness «{harness}»: usa claude o codex");
-            }
             let dir = std::path::absolute(&dir)
                 .with_context(|| format!("la carpeta {}", dir.display()))?;
             if !dir.is_dir() {
@@ -285,6 +326,9 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 harness,
                 args,
             };
+            if let Some(why) = refusal(&new) {
+                bail!("{why}");
+            }
             let said = match all.iter_mut().find(|s| s.name == name) {
                 Some(old) => {
                     *old = new;
@@ -340,6 +384,12 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 if is_open(s, &open) && !force {
                     out.push_str(&format!(
                         "{} ya está abierta; --force la abre otra vez\n",
+                        s.name
+                    ));
+                } else if let Some(why) = refusal(s).filter(|_| dry_run) {
+                    out.push_str(&format!(
+                        "{} no se abriría: {why}
+",
                         s.name
                     ));
                 } else if dry_run {
@@ -459,6 +509,54 @@ mod tests {
         assert!(!valid_name(""));
         assert!(!valid_name("a b"));
         assert!(!valid_name("a;b"));
+    }
+
+    #[test]
+    fn an_argument_the_terminal_or_cmd_would_interpret_is_refused_when_saving_and_when_opening()
+    -> Result<()> {
+        let idx = Index::open_in_memory()?;
+        for bad in [
+            "x&whoami", "a;b", "a|b", "%PATH%", "a\"b", "a>b", "a^b", "a
+b",
+        ] {
+            let r = run(
+                &idx,
+                Action::Add {
+                    name: "one".to_owned(),
+                    dir: std::env::temp_dir(),
+                    harness: "claude".to_owned(),
+                    args: vec![bad.to_owned()],
+                },
+            );
+            assert!(r.is_err(), "{bad} was saved");
+            assert!(refusal(&saved("one", "claude", &[bad])).is_some(), "{bad}");
+        }
+        assert!(load(&idx)?.is_empty());
+        assert_eq!(
+            refusal(&saved("one", "claude", &["--model", "a-b_c.1"])),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_claude_process_with_that_exact_id_counts_as_open() {
+        assert!(is_claude_line(
+            r#""claude.exe","15352","Console","1","777,284 K""#,
+            15352
+        ));
+        assert!(!is_claude_line(
+            r#""notepad.exe","15352","Console","1","9,000 K""#,
+            15352
+        ));
+        assert!(!is_claude_line(
+            r#""claude.exe","153520","Console","1","9,000 K""#,
+            15352
+        ));
+        assert!(!is_claude_line(
+            "INFO: No tasks are running which match the specified criteria.",
+            15352
+        ));
     }
 
     #[test]
