@@ -159,6 +159,43 @@ pub fn worktrees(
     Ok(out)
 }
 
+/// One line of the worktree listing: state, name, branch and, when there is one, a note.
+fn row(state: &str, name: &str, branch: &str, note: &str) -> String {
+    format!("  {state:<12} {name:<44} {branch:<34} {note}")
+        .trim_end()
+        .to_owned()
+        + "\n"
+}
+
+/// How a repository is named in the listing: `<org>/<repo>` under the home, else its folder.
+fn repo_label(home: Option<&Path>, repo: &Path) -> String {
+    home.and_then(|h| repo.strip_prefix(h).ok())
+        .unwrap_or(repo)
+        .display()
+        .to_string()
+        .replace('\\', "/")
+}
+
+/// The worktree's folder name and its branch, from what a removal is logged as (`<branch>@<folder>`, or the record's
+/// name alone for a record with no folder).
+fn removed_parts(what: &str) -> (String, String) {
+    match what.rsplit_once('@') {
+        Some((branch, path)) => (
+            path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+            branch.to_owned(),
+        ),
+        None => (what.to_owned(), "(sin carpeta)".to_owned()),
+    }
+}
+
+/// A refusal's reason without the folder it repeats and without its closing «el worktree se queda».
+fn short_reason(reason: &str, path: &Path) -> String {
+    let r = reason.replace(&format!("{} ", path.display()), "");
+    r.trim_end_matches(": el worktree se queda")
+        .trim_start_matches("tiene ")
+        .to_owned()
+}
+
 /// `sounding worktrees --all` and `--finish`: every worktree of the repositories named (one, or all under the home)
 /// with its state; with `finish`, the finished ones and the records without a folder are removed first and each act
 /// and refusal is named.
@@ -185,6 +222,10 @@ fn worktrees_of_many(
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let (mut open, mut finished, mut missing, mut removed, mut refused) = (0, 0, 0, 0, 0);
     for p in &paths {
+        // a linked worktree that sits among the repositories is its repository's, listed there
+        if p.join(".git").is_file() {
+            continue;
+        }
         let mut acts = janitor::Acts::default();
         if finish {
             match janitor::finish(p, now) {
@@ -200,12 +241,10 @@ fn worktrees_of_many(
         }
         removed += acts.done.len();
         refused += acts.refused.len();
-        out.push_str(&format!("{}  ({} worktrees)\n", p.display(), list.len()));
+        out.push_str(&format!("{}\n", repo_label(home, p)));
         for a in &acts.done {
-            out.push_str(&format!("  quitado  {}\n", a.what));
-        }
-        for r in &acts.refused {
-            out.push_str(&format!("  se queda  {}: {}\n", r.what, r.reason));
+            let (name, branch) = removed_parts(&a.what);
+            out.push_str(&row("quitado", &name, &branch, ""));
         }
         for f in &list {
             match f.state() {
@@ -213,14 +252,24 @@ fn worktrees_of_many(
                 "terminado" => finished += 1,
                 _ => missing += 1,
             }
-            out.push_str(&format!(
-                "  {:<12} {:<44} {}\n",
-                f.state(),
-                f.name,
-                f.branch.as_deref().unwrap_or("-")
+            // a finished one that stayed is named once, with why
+            let why = acts
+                .refused
+                .iter()
+                .find(|r| r.what.starts_with(&format!("worktree {} (", f.name)))
+                .map(|r| short_reason(&r.reason, &f.path));
+            out.push_str(&row(
+                if why.is_some() { "se queda" } else { f.state() },
+                &f.name,
+                f.branch
+                    .as_deref()
+                    .filter(|b| *b != "HEAD")
+                    .unwrap_or("(sin rama)"),
+                why.as_deref().unwrap_or(""),
             ));
             rows.push(serde_json::json!({
                 "repo": p, "name": f.name, "path": f.path, "branch": f.branch, "state": f.state(),
+                "kept": why,
             }));
         }
     }
@@ -233,7 +282,7 @@ fn worktrees_of_many(
     let total = open + finished + missing;
     let head = if finish {
         format!(
-            "{removed} quitados, {refused} se quedan con su motivo; ahora {total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta\n\n"
+            "quitados: {removed}    se quedan con motivo: {refused}\nahora hay {total}: {open} abiertos, {finished} terminados, {missing} sin carpeta\n\n"
         )
     } else {
         format!(
@@ -643,6 +692,42 @@ const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y q
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_listing_line_names_the_folder_once_and_the_reason_without_its_path() {
+        assert_eq!(
+            removed_parts("feat/dot-folders@B:/platform-worktrees/almanac-dotfolders"),
+            (
+                "almanac-dotfolders".to_owned(),
+                "feat/dot-folders".to_owned()
+            )
+        );
+        assert_eq!(
+            removed_parts("lost-record"),
+            ("lost-record".to_owned(), "(sin carpeta)".to_owned())
+        );
+        let path = Path::new("B:/wt/app-x");
+        assert_eq!(
+            short_reason(
+                "B:/wt/app-x tiene archivos que git ignora y ningún build rehace (tmp/): el worktree se queda",
+                path
+            ),
+            "archivos que git ignora y ningún build rehace (tmp/)"
+        );
+        assert_eq!(short_reason("bloqueado", path), "bloqueado");
+        assert_eq!(
+            repo_label(
+                Some(Path::new("B:/platform")),
+                Path::new("B:/platform/inovacc/almanac")
+            ),
+            "inovacc/almanac"
+        );
+        let line = row("abierto", "app-x", "feat/x", "");
+        assert_eq!(
+            line,
+            format!("  {:<12} {:<44} feat/x\n", "abierto", "app-x")
+        );
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sounding-ws-{name}-{}", std::process::id()));
