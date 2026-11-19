@@ -18,7 +18,7 @@ project = { path = "crates/project" }
 synergy = { path = "crates/synergy" }
 aihost = { path = "crates/aihost" }
 # git primitives (objects-only reads, object copy, reftable read and ref creation): the inovacc-shared/github crate, main (integ/sounding merged at 03253b4, 2026-11-13; path dep, local checkout)
-github = { path = "../../platform/inovacc-shared/github" }
+github = { path = "../../inovacc-shared/github" }
 cli = { path = "crates/cli" }
 complexity = { path = "shared/complexity/complexity" }
 anyhow = "1"
