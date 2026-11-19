@@ -176,7 +176,7 @@ pub fn pick(input: &str, n: usize) -> Option<Vec<usize>> {
 }
 
 /// The names the claude registry in `registry` holds, each with its process id.
-fn registry_names(registry: &Path) -> Vec<(String, u64)> {
+fn registry_names(registry: &Path) -> Vec<(String, u64, String)> {
     let Ok(entries) = std::fs::read_dir(registry) else {
         return Vec::new();
     };
@@ -196,7 +196,8 @@ fn registry_names(registry: &Path) -> Vec<(String, u64)> {
             v.get("name").and_then(|x| x.as_str()),
             v.get("pid").and_then(serde_json::Value::as_u64),
         ) {
-            out.push((name.to_owned(), pid));
+            let cwd = v.get("cwd").and_then(|x| x.as_str()).unwrap_or("");
+            out.push((name.to_owned(), pid, cwd.to_owned()));
         }
     }
     out
@@ -223,16 +224,32 @@ fn process_runs(pid: u64) -> bool {
         })
 }
 
-/// The names of the claude sessions open now.
-fn open_names() -> Vec<String> {
+/// The claude sessions open now: name and folder of each.
+fn open_sessions() -> Vec<(String, String)> {
     let Some(home) = std::env::var_os("USERPROFILE") else {
         return Vec::new();
     };
     registry_names(&Path::new(&home).join(".claude").join("sessions"))
         .into_iter()
-        .filter(|(_, pid)| process_runs(*pid))
-        .map(|(name, _)| name)
+        .filter(|(_, pid, _)| process_runs(*pid))
+        .map(|(name, _, cwd)| (name, cwd))
         .collect()
+}
+
+/// The names of the claude sessions open now.
+fn open_names() -> Vec<String> {
+    open_sessions().into_iter().map(|(name, _)| name).collect()
+}
+
+/// The open sessions that are not on the saved list, in name order.
+fn unsaved(all: &[Saved], open: &[(String, String)]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = open
+        .iter()
+        .filter(|(name, _)| !all.iter().any(|s| s.harness == "claude" && &s.name == name))
+        .cloned()
+        .collect();
+    v.sort();
+    v
 }
 
 fn is_open(s: &Saved, open: &[String]) -> bool {
@@ -285,26 +302,42 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
     let mut all = load(idx)?;
     match action {
         Action::List { json } => {
-            let open = open_names();
+            let live = open_sessions();
+            let open: Vec<String> = live.iter().map(|(name, _)| name.clone()).collect();
+            let extra = unsaved(&all, &live);
             if json {
-                let rows: Vec<serde_json::Value> = all
+                let mut rows: Vec<serde_json::Value> = all
                     .iter()
                     .map(|s| {
                         serde_json::json!({
                             "name": s.name, "dir": s.dir, "harness": s.harness, "args": s.args,
-                            "open": is_open(s, &open),
+                            "open": is_open(s, &open), "saved": true,
                         })
                     })
                     .collect();
+                rows.extend(extra.iter().map(|(name, dir)| {
+                    serde_json::json!({
+                        "name": name, "dir": dir, "harness": "claude", "args": [],
+                        "open": true, "saved": false,
+                    })
+                }));
                 return Ok(serde_json::to_string_pretty(&rows)?);
             }
-            if all.is_empty() {
-                return Ok(
-                    "sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>"
-                        .to_owned(),
+            let mut out = if all.is_empty() {
+                "sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>\n"
+                    .to_owned()
+            } else {
+                table(&all, &open)
+            };
+            if !extra.is_empty() {
+                out.push_str(
+                    "\nabiertas y sin guardar (sounding sessions add <nombre> --dir <carpeta>):\n",
                 );
+                for (name, dir) in &extra {
+                    out.push_str(&format!("  -  {name}  claude  {dir}\n"));
+                }
             }
-            Ok(table(&all, &open).trim_end().to_owned())
+            Ok(out.trim_end().to_owned())
         }
         Action::Add {
             name,
@@ -595,7 +628,24 @@ b",
         std::fs::write(dir.join("3.key"), r#"{"pid":42,"name":"a-key-file"}"#)?;
         let got = registry_names(&dir);
         std::fs::remove_dir_all(&dir)?;
-        assert_eq!(got, [("made-up".to_owned(), 41)]);
+        assert_eq!(got, [("made-up".to_owned(), 41, String::new())]);
         Ok(())
+    }
+
+    #[test]
+    fn an_open_session_that_is_not_saved_is_listed_apart_and_a_saved_one_is_not() {
+        let all = [saved("kept", "claude", &[]), saved("other", "codex", &[])];
+        let open = [
+            ("zeta".to_owned(), r"B:\z".to_owned()),
+            ("kept".to_owned(), r"B:\k".to_owned()),
+            ("other".to_owned(), r"B:\o".to_owned()),
+        ];
+        assert_eq!(
+            unsaved(&all, &open),
+            [
+                ("other".to_owned(), r"B:\o".to_owned()),
+                ("zeta".to_owned(), r"B:\z".to_owned())
+            ]
+        );
     }
 }
