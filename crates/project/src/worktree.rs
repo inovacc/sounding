@@ -10,21 +10,15 @@ use serde::Serialize;
 
 use crate::ProjectError;
 
-/// The folder feature worktrees go in: `<home>-worktrees` beside the home when it exists (`B:\platform-worktrees`),
-/// else `<home>\worktrees`.
+/// The folder every worktree goes in: `<home>\worktrees` (operator, 2026-11-13), never beside the home.
 #[must_use]
 pub fn worktrees_root(home: &Path) -> PathBuf {
-    let beside = home.with_file_name(format!(
-        "{}-worktrees",
-        home.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-    ));
-    if beside.is_dir() {
-        beside
-    } else {
-        home.join("worktrees")
-    }
+    home.join("worktrees")
 }
+
+/// How many worktrees a repository may have open at once (operator, 2026-11-19: a worktree exists only while its
+/// feature is worked on; a hundred at once was called unacceptable). [`start`] refuses beyond it.
+pub const MAX_OPEN: usize = 3;
 
 /// The main repository of `path`: the repository itself, or for a linked worktree the one it belongs to.
 ///
@@ -117,12 +111,80 @@ pub struct Feature {
     pub merged: bool,
     /// Commits on the branch the base lacks.
     pub ahead: usize,
+    /// The branch's remote branch holds its tip: the work is on the remote.
+    pub pushed: bool,
+    /// The branch names a remote branch that no longer exists (deleted there, as after a merged pull request).
+    pub gone: bool,
 }
 
-/// Makes branch `feat/<name>` from `from` (or the base branch) and checks it out in `<root>\<repo>-<name>`.
+impl Feature {
+    /// The feature is delivered and its folder has no reason to stay: nothing uncommitted, and the remote holds the
+    /// branch, or the base holds it and its remote branch is gone. A worktree just started (on the base, never
+    /// pushed) is not finished.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        !self.missing
+            && self.dirty == Some(0)
+            && self.branch.is_some()
+            && (self.pushed || (self.merged && self.gone))
+    }
+
+    /// `sin carpeta`, `terminado` or `abierto`.
+    #[must_use]
+    pub fn state(&self) -> &'static str {
+        if self.missing {
+            "sin carpeta"
+        } else if self.finished() {
+            "terminado"
+        } else {
+            "abierto"
+        }
+    }
+}
+
+/// The organization of `repo`: the folder its checkout is in (`<home>\<org>\<repo>`).
+fn org_name(repo: &Repository) -> String {
+    repo.workdir()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map_or_else(|| "org".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Why `repo` may not get another worktree now, when it may not: it has worktrees that are finished or have no
+/// folder (they go first), or [`MAX_OPEN`] are open already.
+fn refusal(existing: &[Feature]) -> Option<String> {
+    let over: Vec<&Feature> = existing
+        .iter()
+        .filter(|f| f.missing || f.finished())
+        .collect();
+    if !over.is_empty() {
+        return Some(format!(
+            "este repositorio tiene {} worktrees terminados o sin carpeta ({}): quítalos antes de abrir otro con «sounding worktrees --finish»",
+            over.len(),
+            over.iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    (existing.len() >= MAX_OPEN).then(|| {
+        format!(
+            "este repositorio ya tiene {} worktrees abiertos ({}) y el máximo es {MAX_OPEN}: entrega uno (commit, push, «sounding feature <nombre> --done») antes de abrir otro",
+            existing.len(),
+            existing
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// Makes branch `feat/<name>` from `from` (or the base branch) and checks it out in `<root>\<org>_<repo>_<name>`.
+/// Refused while the repository has a finished worktree, a worktree record with no folder, or [`MAX_OPEN`] open.
 ///
 /// # Errors
-/// Fails when the name is not valid, the branch or the folder already exists, or git fails.
+/// Fails when the name is not valid, the rule refuses it, the branch or the folder already exists, or git fails.
 pub fn start(
     repo: &Repository,
     name: &str,
@@ -132,9 +194,13 @@ pub fn start(
     if !crate::valid_name(name) {
         return Err(ProjectError::BadName(name.to_owned()));
     }
+    if let Some(why) = refusal(&list(repo)?) {
+        return Err(ProjectError::WorktreeRule(why));
+    }
     let base = from.map_or_else(|| base_branch(repo), str::to_owned);
     let branch_name = format!("feat/{name}");
-    let dir = root.join(format!("{}-{name}", repo_name(repo)));
+    let wt_name = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
+    let dir = root.join(&wt_name);
     if dir.exists() {
         return Err(ProjectError::Exists(dir));
     }
@@ -146,7 +212,6 @@ pub fn start(
     let branch = repo.branch(&branch_name, &tip, false)?;
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
-    let wt_name = format!("{}-{name}", repo_name(repo));
     if let Err(e) = repo.worktree(&wt_name, &dir, Some(&opts)) {
         // leave nothing half made: the branch was made just now and holds nothing new
         if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
@@ -162,6 +227,8 @@ pub fn start(
         dirty: Some(0),
         merged: true,
         ahead: 0,
+        pushed: false,
+        gone: false,
     })
 }
 
@@ -255,7 +322,12 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
         let (merged, ahead) = branch
             .as_deref()
             .map_or((false, 0), |b| against_base(repo, b, &base));
+        let (pushed, gone) = branch
+            .as_deref()
+            .map_or((false, false), |b| crate::janitor::on_remote(repo, b));
         out.push(Feature {
+            pushed,
+            gone,
             name: name.to_owned(),
             dirty: if missing { None } else { dirty_files(&path) },
             path,
@@ -443,10 +515,10 @@ pub struct Done {
 /// Fails when no such worktree exists or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
     let all = list(repo)?;
-    let suffix = format!("-{name}");
+    let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
     let f = all
         .iter()
-        .find(|f| f.name == name || f.name.ends_with(&suffix))
+        .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
         .ok_or_else(|| git2::Error::from_str(&format!("no hay un worktree «{name}»")))?;
     let mut out = Done {
         worktree: f.name.clone(),
@@ -556,7 +628,8 @@ mod tests {
         let root = base.join("wts");
         let f = start(&repo, "login", None, &root).expect("start");
         assert_eq!(f.branch.as_deref(), Some("feat/login"));
-        assert_eq!(f.path, root.join("app-login"));
+        let org = base.file_name().expect("name").to_string_lossy();
+        assert_eq!(f.path, root.join(format!("{org}_app_login")));
         assert!(f.path.join("a.txt").is_file(), "checked out");
         let listed = list(&repo).expect("list");
         assert_eq!(listed.len(), 1);
@@ -570,6 +643,104 @@ mod tests {
         assert!(!f.path.exists());
         assert!(repo.find_branch("feat/login", BranchType::Local).is_err());
         assert!(list(&repo).expect("list").is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Gives the worktree's branch a remote branch at its tip, as a push would.
+    fn pushed(repo: &Repository, branch: &str) {
+        let tip = repo
+            .find_branch(branch, BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip");
+        let short = branch.replace('/', "-");
+        repo.reference(&format!("refs/remotes/origin/{short}"), tip.id(), true, "t")
+            .expect("ref");
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str(&format!("branch.{branch}.remote"), "origin")
+            .expect("cfg");
+        cfg.set_str(
+            &format!("branch.{branch}.merge"),
+            &format!("refs/heads/{short}"),
+        )
+        .expect("cfg");
+    }
+
+    #[test]
+    fn a_worktree_is_finished_once_its_branch_is_on_the_remote_and_nothing_is_uncommitted() {
+        let base = scratch("finished");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let just_started = &list(&repo).expect("list")[0];
+        assert!(!just_started.finished(), "{just_started:#?}");
+        assert_eq!(just_started.state(), "abierto");
+        pushed(&repo, "feat/one");
+        fs::write(f.path.join("loose.txt"), "x\n").expect("write");
+        assert!(!list(&repo).expect("list")[0].finished(), "uncommitted");
+        fs::remove_file(f.path.join("loose.txt")).expect("rm");
+        let now = &list(&repo).expect("list")[0];
+        assert!(now.pushed && now.finished(), "{now:#?}");
+        assert_eq!(now.state(), "terminado");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_new_worktree_is_refused_while_a_finished_one_stays_and_made_once_it_is_gone() {
+        let base = scratch("rule");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let first = start(&repo, "one", None, &root).expect("start");
+        pushed(&repo, "feat/one");
+        let Err(ProjectError::WorktreeRule(why)) = start(&repo, "two", None, &root) else {
+            panic!("a second worktree was made beside a finished one");
+        };
+        assert!(why.contains("_app_one"), "{why}");
+        assert!(repo.find_branch("feat/two", BranchType::Local).is_err());
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert_eq!(acts.done.len(), 1, "{acts:#?}");
+        assert!(!first.path.exists());
+        assert!(
+            repo.find_branch("feat/one", BranchType::Local).is_ok(),
+            "the branch stays"
+        );
+        start(&repo, "two", None, &root).expect("start after the finished one went");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn finish_leaves_an_open_worktree_and_prunes_a_record_without_folder() {
+        let base = scratch("finish");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let open = start(&repo, "open", None, &root).expect("start");
+        let lost = start(&repo, "lost", None, &root).expect("start");
+        fs::remove_dir_all(&lost.path).expect("rm");
+        assert!(matches!(
+            start(&repo, "more", None, &root),
+            Err(ProjectError::WorktreeRule(_))
+        ));
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert_eq!(acts.done.len(), 1, "{acts:#?}");
+        assert_eq!(acts.done[0].class, "worktree-record");
+        assert!(open.path.join("a.txt").is_file(), "the open one stays");
+        assert_eq!(list(&repo).expect("list").len(), 1);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn no_more_than_the_maximum_are_open_in_one_repository() {
+        let base = scratch("max");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        for i in 0..MAX_OPEN {
+            start(&repo, &format!("f{i}"), None, &root).expect("start");
+        }
+        let Err(ProjectError::WorktreeRule(why)) = start(&repo, "over", None, &root) else {
+            panic!("one more than the maximum was made");
+        };
+        assert!(why.contains("máximo"), "{why}");
         let _ = fs::remove_dir_all(base);
     }
 

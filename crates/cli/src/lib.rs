@@ -111,8 +111,9 @@ enum Cmd {
         home: Option<PathBuf>,
     },
     /// A feature: branch `feat/<name>` from the base branch, checked out in its own folder
-    /// (`<home>-worktrees\<repo>-<name>`), and claude or codex opened there. With `--done`, its end: the folder goes
-    /// when nothing in it is uncommitted, the branch when the base holds it.
+    /// (`<home>\worktrees\<org>_<repo>_<name>`), and claude or codex opened there. Refused while the repository has a
+    /// finished worktree or a record without a folder (`sounding worktrees --finish` removes them) or three open.
+    /// With `--done`, its end: the folder goes when nothing in it is uncommitted, the branch when the base holds it.
     Feature {
         name: String,
         /// The repository: a folder, `<org>/<repo>` or a repository name; the current folder's by default.
@@ -148,10 +149,18 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SessionsCmd>,
     },
-    /// The worktrees of a repository: branch, uncommitted files, whether the base holds it.
+    /// The worktrees of a repository: branch, state (`abierto`, `terminado`: nothing uncommitted and the branch on its
+    /// remote, or `sin carpeta`), uncommitted files, whether the base holds it. `--all`: those of every repository
+    /// under the home, with the totals. `--finish` removes the finished ones and the records without a folder (of
+    /// one repository, or of all with `--all`); an open one is never touched and the branches stay. A worktree
+    /// exists only while its feature is worked on: `sounding feature` refuses a new one while a finished one stays.
     Worktrees {
         #[arg(long)]
         repo: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        finish: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1063,11 +1072,16 @@ fn execute(cli: Cli) -> Result<()> {
             };
             println!("{}", sessions::run(&idx, action)?);
         }
-        Cmd::Worktrees { repo, json } => {
+        Cmd::Worktrees {
+            repo,
+            all,
+            finish,
+            json,
+        } => {
             let home = newproject::home(&db, None).ok();
             println!(
                 "{}",
-                workspace::worktrees(home.as_deref(), repo.as_deref(), json)?
+                workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json)?
             );
         }
         Cmd::Janitor {

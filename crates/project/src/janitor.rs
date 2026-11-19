@@ -203,6 +203,17 @@ fn remote_holds(repo: &Repository, remote_ref: &str, tip: Oid) -> bool {
         .is_some_and(|c| c.id() == tip || repo.graph_descendant_of(c.id(), tip).unwrap_or(false))
 }
 
+/// How the local branch `name` stands on its remote: whether its remote branch holds its tip, and whether it names a
+/// remote branch that no longer exists. `(false, false)` for a branch with no remote branch configured.
+pub(crate) fn on_remote(repo: &Repository, name: &str) -> (bool, bool) {
+    let Some(upstream) = repo.config().ok().and_then(|c| upstream_ref(&c, name)) else {
+        return (false, false);
+    };
+    let gone = repo.find_reference(&upstream).is_err();
+    let pushed = tip_of(repo, name).is_some_and(|tip| remote_holds(repo, &upstream, tip));
+    (pushed, gone)
+}
+
 /// Folders of `<commondir>/worktrees` without a `gitdir` file.
 fn broken_worktree_records(common: &Path) -> Vec<String> {
     let mut out: Vec<String> = fs::read_dir(common.join("worktrees"))
@@ -1018,6 +1029,71 @@ pub fn remove_worktrees(
             );
             continue;
         }
+        let field = format!("{branch}@{}", f.path.display());
+        match log_then_remove(&repo, &f, tip, &field, now) {
+            Ok(()) => out.done.push(Act {
+                class: "worktree".to_owned(),
+                what: field,
+            }),
+            Err(why) => out.refuse(&label, why),
+        }
+    }
+    Ok(out)
+}
+
+/// Removes the worktrees of `path` whose feature is delivered (`Feature::finished`: nothing uncommitted, and the
+/// remote holds the branch, or the base holds it and its remote branch is gone) and the records whose folder is gone
+/// (class `worktree-record`). An open worktree is left alone and not named. A finished one that is locked, not
+/// provably this record's, or holding something to keep is refused with its reason. Logged as [`remove_worktrees`]
+/// logs; the branches stay. No-op on a bare repository.
+///
+/// # Errors
+/// Fails when `path` is not a repository or its worktrees cannot be listed.
+pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
+    let repo = crate::worktree::main_repository(path)?;
+    let mut out = Acts::default();
+    if repo.is_bare() {
+        return Ok(out);
+    }
+    for f in list(&repo)? {
+        let label = format!("worktree {} ({})", f.name, f.path.display());
+        if f.missing {
+            match repo.find_worktree(&f.name).and_then(|w| w.prune(None)) {
+                Ok(()) => out.done.push(Act {
+                    class: "worktree-record".to_owned(),
+                    what: f.name.clone(),
+                }),
+                Err(e) => out.refuse(&label, e.to_string()),
+            }
+            continue;
+        }
+        if !f.finished() {
+            continue;
+        }
+        let unlocked = repo
+            .find_worktree(&f.name)
+            .and_then(|w| w.is_locked())
+            .is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
+        if !unlocked {
+            out.refuse(&label, "bloqueado");
+            continue;
+        }
+        if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) {
+            out.refuse(&label, why);
+            continue;
+        }
+        if let Some(why) = crate::worktree::keep_reason(&f) {
+            out.refuse(&label, why);
+            continue;
+        }
+        let Some((branch, tip)) = f
+            .branch
+            .as_deref()
+            .and_then(|b| tip_of(&repo, b).map(|t| (b, t)))
+        else {
+            out.refuse(&label, "sin rama con commits");
+            continue;
+        };
         let field = format!("{branch}@{}", f.path.display());
         match log_then_remove(&repo, &f, tip, &field, now) {
             Ok(()) => out.done.push(Act {

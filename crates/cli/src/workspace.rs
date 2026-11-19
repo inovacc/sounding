@@ -109,7 +109,16 @@ pub fn feature(
 ///
 /// # Errors
 /// Fails when the repository cannot be found or read.
-pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<String> {
+pub fn worktrees(
+    home: Option<&Path>,
+    repo: Option<&str>,
+    all: bool,
+    finish: bool,
+    json: bool,
+) -> Result<String> {
+    if all || finish {
+        return worktrees_of_many(home, repo, all, finish, json);
+    }
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     let list = worktree::list(&repo)?;
@@ -132,9 +141,10 @@ pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<
             }
         };
         out.push_str(&format!(
-            "  {:<36} {:<32} {:<16} {}\n",
+            "  {:<44} {:<32} {:<12} {:<16} {}\n",
             f.name,
             f.branch.as_deref().unwrap_or("-"),
+            f.state(),
             state,
             if f.merged {
                 "ya en la base".to_owned()
@@ -147,6 +157,95 @@ pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<
         out.push_str("  (ningún worktree)\n");
     }
     Ok(out)
+}
+
+/// `sounding worktrees --all` and `--finish`: every worktree of the repositories named (one, or all under the home)
+/// with its state; with `finish`, the finished ones and the records without a folder are removed first and each act
+/// and refusal is named.
+fn worktrees_of_many(
+    home: Option<&Path>,
+    repo: Option<&str>,
+    all: bool,
+    finish: bool,
+    json: bool,
+) -> Result<String> {
+    let paths: Vec<PathBuf> = if all {
+        let home =
+            home.context("--all necesita tu carpeta de proyectos (sounding projects --set-home)")?;
+        project::orgs(home)
+            .into_iter()
+            .flat_map(|o| o.repos)
+            .map(|r| r.path)
+            .collect()
+    } else {
+        vec![resolve_repo(home, repo)?]
+    };
+    let now = now();
+    let mut out = String::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let (mut open, mut finished, mut missing, mut removed, mut refused) = (0, 0, 0, 0, 0);
+    for p in &paths {
+        let mut acts = janitor::Acts::default();
+        if finish {
+            match janitor::finish(p, now) {
+                Ok(a) => acts = a,
+                Err(e) => out.push_str(&format!("{}: {e}\n", p.display())),
+            }
+        }
+        let Ok(list) = worktree::main_repository(p).and_then(|r| worktree::list(&r)) else {
+            continue;
+        };
+        if list.is_empty() && acts.is_empty() {
+            continue;
+        }
+        removed += acts.done.len();
+        refused += acts.refused.len();
+        out.push_str(&format!("{}  ({} worktrees)\n", p.display(), list.len()));
+        for a in &acts.done {
+            out.push_str(&format!("  quitado  {}\n", a.what));
+        }
+        for r in &acts.refused {
+            out.push_str(&format!("  se queda  {}: {}\n", r.what, r.reason));
+        }
+        for f in &list {
+            match f.state() {
+                "abierto" => open += 1,
+                "terminado" => finished += 1,
+                _ => missing += 1,
+            }
+            out.push_str(&format!(
+                "  {:<12} {:<44} {}\n",
+                f.state(),
+                f.name,
+                f.branch.as_deref().unwrap_or("-")
+            ));
+            rows.push(serde_json::json!({
+                "repo": p, "name": f.name, "path": f.path, "branch": f.branch, "state": f.state(),
+            }));
+        }
+    }
+    if json {
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "worktrees": rows, "open": open, "finished": finished, "missing": missing,
+            "removed": removed, "refused": refused,
+        }))?);
+    }
+    let total = open + finished + missing;
+    let head = if finish {
+        format!(
+            "{removed} quitados, {refused} se quedan con su motivo; ahora {total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta\n\n"
+        )
+    } else {
+        format!(
+            "{total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta{}\n\n",
+            if finished + missing > 0 {
+                " («sounding worktrees --all --finish» quita los terminados y los registros sin carpeta)"
+            } else {
+                ""
+            }
+        )
+    };
+    Ok(format!("{head}{out}").trim_end().to_owned())
 }
 
 fn now() -> i64 {
