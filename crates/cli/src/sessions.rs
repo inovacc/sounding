@@ -120,12 +120,27 @@ fn conversation_folder(projects: &Path, dir: &Path) -> PathBuf {
     )
 }
 
-/// Whether claude has a conversation of `dir` to continue: a `.jsonl` in its folder under `projects`.
+/// Whether the conversation file `file` is one `claude --continue` goes on with: one of its first lines says it was
+/// held at the terminal (`"entrypoint":"cli"`). A conversation of a run without a terminal (`sdk-cli`) is left out
+/// by claude, and `--continue` then ends at once.
+fn is_resumable(file: &Path) -> bool {
+    use std::io::BufRead;
+    std::fs::File::open(file).is_ok_and(|f| {
+        std::io::BufReader::new(f)
+            .lines()
+            .take(40)
+            .map_while(Result::ok)
+            .any(|l| l.contains(r#""entrypoint":"cli""#))
+    })
+}
+
+/// Whether claude has a conversation of `dir` to continue: a resumable `.jsonl` in its folder under `projects`.
 fn has_conversation(projects: &Path, dir: &Path) -> bool {
     std::fs::read_dir(conversation_folder(projects, dir)).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+        entries.flatten().any(|e| {
+            let p = e.path();
+            p.extension().and_then(|x| x.to_str()) == Some("jsonl") && is_resumable(&p)
+        })
     })
 }
 
@@ -546,7 +561,18 @@ mod tests {
         std::fs::create_dir_all(&folder)?;
         std::fs::write(folder.join("notes.txt"), "x")?;
         assert!(!has_conversation(&projects, dir), "no conversation file");
-        std::fs::write(folder.join("made-up.jsonl"), "{}")?;
+        std::fs::write(
+            folder.join("no-terminal.jsonl"),
+            "{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}\n",
+        )?;
+        assert!(
+            !has_conversation(&projects, dir),
+            "a run without a terminal is not continued"
+        );
+        std::fs::write(
+            folder.join("made-up.jsonl"),
+            "{\"type\":\"summary\"}\n{\"type\":\"user\",\"entrypoint\":\"cli\"}\n",
+        )?;
         assert!(has_conversation(&projects, dir));
         let _ = std::fs::remove_dir_all(&projects);
         Ok(())
