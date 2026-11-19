@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:018 (RFC 3339) 2026-10-31T18:44:28Z -->
+<!-- rev:019 (RFC 3339) 2026-11-19T10:34:12Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -63,6 +63,10 @@ untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved
 
 `sounding scan <folder>` indexes from a terminal into the same file; `repos`, `log`, `files`, `refs`, `status` and
 `diff` read it back (`sounding --help`). It is the same program as the window: with no argument it opens the window.
+
+`sounding sessions` keeps the claude and codex sessions you work in (name, folder, harness): it lists them with which
+ones are open now, and `sounding sessions open` shows a menu and opens the ones you choose, one Windows Terminal tab
+each, continuing its last conversation. `sounding sessions add <name> --dir <folder>` saves one.
 
 ## Requirements
 

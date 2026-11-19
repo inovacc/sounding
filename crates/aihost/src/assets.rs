@@ -64,6 +64,16 @@ harness; tell the person to open the folder in a new session when they want to s
 - `sounding feature <name> --repo <repo> --done` ends it: the folder goes only when nothing in it is uncommitted, the
   branch only when the base holds it; otherwise it says what it kept and why. Never remove a worktree by hand.
 
+## Sessions
+
+- `sounding sessions list --json` lists the claude and codex sessions the person keeps: name, folder, harness, and
+  whether each is open now (read from claude's own registry; a codex session is never reported as open).
+- `sounding sessions add <name> --dir <folder> --harness claude|codex -- <their arguments>` saves one;
+  `sounding sessions remove <name>` takes it off the list and touches nothing else.
+- `sounding sessions open <name>...` opens each in a new Windows Terminal tab, continuing its last conversation; one
+  that is already open is skipped unless `--force`. `--dry-run` prints the commands. Each session takes memory: open
+  the ones the person names, never `--all` on your own. The menu (no names) needs a terminal, so it is the person's.
+
 ## Branch cleaning
 
 - `sounding janitor --repo <repo> --json` names, for one repository: the branches the base already holds, those whose

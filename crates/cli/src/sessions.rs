@@ -1,0 +1,503 @@
+//! `sounding sessions`: the harness sessions the person keeps (claude, codex), each with its name and folder, saved
+//! in the index, listed with which ones are open now, and opened from a menu, one Windows Terminal tab each,
+//! continuing its last conversation.
+//!
+//! A claude session is opened as `claude --continue --remote-control <name> <its arguments>`; a codex session as
+//! `codex resume --last <its arguments>`. Whether a claude session is open is read from the harness's own registry
+//! (`~/.claude/sessions/<pid>.json`, the record's `name` and a live `pid`); codex keeps no such registry, so a
+//! codex session is never reported as open.
+
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context as _, Result, bail};
+use index::Index;
+use serde::{Deserialize, Serialize};
+
+/// The harnesses a session can run.
+const HARNESSES: [&str; 2] = ["claude", "codex"];
+
+/// A session the person keeps.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Saved {
+    pub name: String,
+    pub dir: PathBuf,
+    pub harness: String,
+    /// The person's own arguments for the harness, after the ones Sounding gives.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// What `sounding sessions` was asked.
+pub enum Action {
+    List {
+        json: bool,
+    },
+    Add {
+        name: String,
+        dir: PathBuf,
+        harness: String,
+        args: Vec<String>,
+    },
+    Remove {
+        name: String,
+    },
+    Open {
+        names: Vec<String>,
+        all: bool,
+        /// Open a session the registry says is already open.
+        force: bool,
+        /// Print the commands and open nothing.
+        dry_run: bool,
+    },
+}
+
+/// The saved sessions, in the order they were added.
+fn load(idx: &Index) -> Result<Vec<Saved>> {
+    match idx.setting(index::SETTING_SESSIONS)? {
+        Some(text) => serde_json::from_str(&text).context("las sesiones guardadas no se leen"),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn store(idx: &Index, all: &[Saved]) -> Result<()> {
+    let text = if all.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(all)?
+    };
+    idx.set_setting(index::SETTING_SESSIONS, &text)?;
+    Ok(())
+}
+
+/// A name is what the tab is titled and what other sessions address it by: letters, digits, `-` and `_`.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The harness's command line for `s`, without the terminal around it.
+#[must_use]
+pub fn harness_command(s: &Saved) -> Vec<String> {
+    let mut v = vec![s.harness.clone()];
+    if s.harness == "codex" {
+        v.extend(["resume".to_owned(), "--last".to_owned()]);
+    } else {
+        v.extend([
+            "--continue".to_owned(),
+            "--remote-control".to_owned(),
+            s.name.clone(),
+        ]);
+    }
+    v.extend(s.args.iter().cloned());
+    v
+}
+
+/// The arguments given to `wt` to open `s` in a new tab of the current window.
+#[must_use]
+pub fn tab_arguments(s: &Saved) -> Vec<String> {
+    let mut v = vec![
+        "-w".to_owned(),
+        "0".to_owned(),
+        "new-tab".to_owned(),
+        "--title".to_owned(),
+        s.name.clone(),
+        "-d".to_owned(),
+        s.dir.display().to_string(),
+        "cmd".to_owned(),
+        "/k".to_owned(),
+    ];
+    v.extend(harness_command(s));
+    v
+}
+
+/// What the person typed at the menu, as positions in a list of `n`: numbers and ranges (`1 3`, `2-4`, `1,5`),
+/// `a` or `*` for all. `None` when any part is not one of those or is out of range; an empty line chooses nothing.
+#[must_use]
+pub fn pick(input: &str, n: usize) -> Option<Vec<usize>> {
+    let input = input.trim();
+    if input.eq_ignore_ascii_case("a") || input == "*" {
+        return Some((0..n).collect());
+    }
+    let mut out: Vec<usize> = Vec::new();
+    for part in input
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+    {
+        let (from, to) = match part.split_once('-') {
+            Some((a, b)) => (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?),
+            None => {
+                let x = part.parse::<usize>().ok()?;
+                (x, x)
+            }
+        };
+        if from == 0 || to < from || to > n {
+            return None;
+        }
+        for i in from..=to {
+            if !out.contains(&(i - 1)) {
+                out.push(i - 1);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The names the claude registry in `registry` holds, each with its process id.
+fn registry_names(registry: &Path) -> Vec<(String, u64)> {
+    let Ok(entries) = std::fs::read_dir(registry) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        if let (Some(name), Some(pid)) = (
+            v.get("name").and_then(|x| x.as_str()),
+            v.get("pid").and_then(serde_json::Value::as_u64),
+        ) {
+            out.push((name.to_owned(), pid));
+        }
+    }
+    out
+}
+
+/// Whether a process with this id runs now, asked of `tasklist`.
+fn process_runs(pid: u64) -> bool {
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+}
+
+/// The names of the claude sessions open now.
+fn open_names() -> Vec<String> {
+    let Some(home) = std::env::var_os("USERPROFILE") else {
+        return Vec::new();
+    };
+    registry_names(&Path::new(&home).join(".claude").join("sessions"))
+        .into_iter()
+        .filter(|(_, pid)| process_runs(*pid))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn is_open(s: &Saved, open: &[String]) -> bool {
+    s.harness == "claude" && open.iter().any(|n| n == &s.name)
+}
+
+fn table(all: &[Saved], open: &[String]) -> String {
+    let w = all.iter().map(|s| s.name.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (i, s) in all.iter().enumerate() {
+        out.push_str(&format!(
+            "{:>3}  {:<w$}  {:<6}  {:<8}  {}\n",
+            i + 1,
+            s.name,
+            s.harness,
+            if is_open(s, open) { "abierta" } else { "" },
+            s.dir.display()
+        ));
+    }
+    out
+}
+
+/// Opens `s` in a new terminal tab.
+fn open_tab(s: &Saved) -> Result<()> {
+    if !s.dir.is_dir() {
+        bail!("la carpeta de «{}» no existe: {}", s.name, s.dir.display());
+    }
+    if crate::newproject::on_path(&s.harness).is_none() {
+        bail!("«{}» no está en el PATH", s.harness);
+    }
+    let st = Command::new("wt")
+        .args(tab_arguments(s))
+        .status()
+        .context("abriendo Windows Terminal (wt)")?;
+    if !st.success() {
+        bail!("wt terminó con {st}");
+    }
+    Ok(())
+}
+
+/// `sounding sessions`.
+///
+/// # Errors
+/// Fails when a name or a harness is not valid, a session does not exist, the menu is needed and there is no
+/// terminal, or a tab cannot be opened.
+pub fn run(idx: &Index, action: Action) -> Result<String> {
+    let mut all = load(idx)?;
+    match action {
+        Action::List { json } => {
+            let open = open_names();
+            if json {
+                let rows: Vec<serde_json::Value> = all
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "name": s.name, "dir": s.dir, "harness": s.harness, "args": s.args,
+                            "open": is_open(s, &open),
+                        })
+                    })
+                    .collect();
+                return Ok(serde_json::to_string_pretty(&rows)?);
+            }
+            if all.is_empty() {
+                return Ok(
+                    "sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>"
+                        .to_owned(),
+                );
+            }
+            Ok(table(&all, &open).trim_end().to_owned())
+        }
+        Action::Add {
+            name,
+            dir,
+            harness,
+            args,
+        } => {
+            if !valid_name(&name) {
+                bail!("nombre no válido «{name}»: letras, dígitos, - y _, hasta 40");
+            }
+            if !HARNESSES.contains(&harness.as_str()) {
+                bail!("harness «{harness}»: usa claude o codex");
+            }
+            let dir = std::path::absolute(&dir)
+                .with_context(|| format!("la carpeta {}", dir.display()))?;
+            if !dir.is_dir() {
+                bail!("la carpeta no existe: {}", dir.display());
+            }
+            let new = Saved {
+                name: name.clone(),
+                dir,
+                harness,
+                args,
+            };
+            let said = match all.iter_mut().find(|s| s.name == name) {
+                Some(old) => {
+                    *old = new;
+                    "actualizada"
+                }
+                None => {
+                    all.push(new);
+                    "guardada"
+                }
+            };
+            store(idx, &all)?;
+            Ok(format!("{name} {said}"))
+        }
+        Action::Remove { name } => {
+            let before = all.len();
+            all.retain(|s| s.name != name);
+            if all.len() == before {
+                bail!("no hay una sesión «{name}»");
+            }
+            store(idx, &all)?;
+            Ok(format!(
+                "{name} quitada de la lista (su carpeta y su conversación no se tocan)"
+            ))
+        }
+        Action::Open {
+            names,
+            all: every,
+            force,
+            dry_run,
+        } => {
+            if all.is_empty() {
+                bail!("sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>");
+            }
+            let open = open_names();
+            let chosen: Vec<Saved> = if every {
+                all.clone()
+            } else if names.is_empty() {
+                menu(&all, &open)?
+            } else {
+                let mut v = Vec::new();
+                for n in &names {
+                    v.push(
+                        all.iter()
+                            .find(|s| &s.name == n)
+                            .cloned()
+                            .with_context(|| format!("no hay una sesión «{n}»"))?,
+                    );
+                }
+                v
+            };
+            let mut out = String::new();
+            for s in &chosen {
+                if is_open(s, &open) && !force {
+                    out.push_str(&format!(
+                        "{} ya está abierta; --force la abre otra vez\n",
+                        s.name
+                    ));
+                } else if dry_run {
+                    out.push_str(&format!("wt {}\n", tab_arguments(s).join(" ")));
+                } else {
+                    match open_tab(s) {
+                        Ok(()) => out.push_str(&format!("{} abierta\n", s.name)),
+                        Err(e) => out.push_str(&format!("{} no se abrió: {e:#}\n", s.name)),
+                    }
+                }
+            }
+            if chosen.is_empty() {
+                out.push_str("nada elegido");
+            }
+            Ok(out.trim_end().to_owned())
+        }
+    }
+}
+
+/// The menu: the list, one question, the sessions chosen.
+fn menu(all: &[Saved], open: &[String]) -> Result<Vec<Saved>> {
+    if !std::io::stdin().is_terminal() {
+        bail!("sin terminal no hay menú: nombra las sesiones o usa --all");
+    }
+    print!("{}", table(all, open));
+    loop {
+        print!("¿Cuáles abro? (números, 2-4, a = todas, Enter = ninguna): ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Ok(Vec::new());
+        }
+        match pick(&line, all.len()) {
+            Some(ix) => return Ok(ix.into_iter().map(|i| all[i].clone()).collect()),
+            None => println!("no lo entendí: escribe números entre 1 y {}", all.len()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(name: &str, harness: &str, args: &[&str]) -> Saved {
+        Saved {
+            name: name.to_owned(),
+            dir: PathBuf::from(r"B:\somewhere\a folder"),
+            harness: harness.to_owned(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_claude_session_continues_under_its_name_with_the_persons_arguments_last() {
+        let s = saved("specs", "claude", &["--model", "opus"]);
+        assert_eq!(
+            harness_command(&s),
+            [
+                "claude",
+                "--continue",
+                "--remote-control",
+                "specs",
+                "--model",
+                "opus"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_codex_session_resumes_its_last_conversation() {
+        assert_eq!(
+            harness_command(&saved("x", "codex", &[])),
+            ["codex", "resume", "--last"]
+        );
+    }
+
+    #[test]
+    fn the_tab_is_titled_with_the_name_and_starts_in_the_folder() {
+        let v = tab_arguments(&saved("docket", "claude", &[]));
+        assert_eq!(
+            &v[..9],
+            [
+                "-w",
+                "0",
+                "new-tab",
+                "--title",
+                "docket",
+                "-d",
+                r"B:\somewhere\a folder",
+                "cmd",
+                "/k"
+            ]
+        );
+        assert_eq!(v[9], "claude");
+    }
+
+    #[test]
+    fn the_menu_reads_numbers_ranges_and_all() {
+        assert_eq!(pick("1 3", 4), Some(vec![0, 2]));
+        assert_eq!(pick("2-4,1", 4), Some(vec![1, 2, 3, 0]));
+        assert_eq!(pick("a", 3), Some(vec![0, 1, 2]));
+        assert_eq!(pick("3 3", 3), Some(vec![2]));
+        assert_eq!(pick("", 3), Some(vec![]));
+    }
+
+    #[test]
+    fn the_menu_refuses_what_is_out_of_range_or_not_a_number() {
+        assert_eq!(pick("0", 3), None);
+        assert_eq!(pick("4", 3), None);
+        assert_eq!(pick("3-2", 3), None);
+        assert_eq!(pick("dos", 3), None);
+    }
+
+    #[test]
+    fn a_name_is_letters_digits_dash_and_underscore() {
+        assert!(valid_name("lumi-browser_2"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("a b"));
+        assert!(!valid_name("a;b"));
+    }
+
+    #[test]
+    fn sessions_are_saved_replaced_by_name_and_removed() -> Result<()> {
+        let idx = Index::open_in_memory()?;
+        let dir = std::env::temp_dir();
+        let add = |h: &str| Action::Add {
+            name: "one".to_owned(),
+            dir: dir.clone(),
+            harness: h.to_owned(),
+            args: vec![],
+        };
+        assert_eq!(run(&idx, add("claude"))?, "one guardada");
+        assert_eq!(run(&idx, add("codex"))?, "one actualizada");
+        let all = load(&idx)?;
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].harness, "codex");
+        assert!(run(&idx, add("other")).is_err());
+        run(
+            &idx,
+            Action::Remove {
+                name: "one".to_owned(),
+            },
+        )?;
+        assert!(load(&idx)?.is_empty());
+        assert_eq!(idx.setting(index::SETTING_SESSIONS)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn the_registry_gives_each_records_name_and_pid_and_skips_what_is_not_a_record() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("sounding-sessions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("1.json"), r#"{"pid":41,"name":"made-up"}"#)?;
+        std::fs::write(dir.join("2.json"), "not json")?;
+        std::fs::write(dir.join("3.key"), r#"{"pid":42,"name":"a-key-file"}"#)?;
+        let got = registry_names(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(got, [("made-up".to_owned(), 41)]);
+        Ok(())
+    }
+}

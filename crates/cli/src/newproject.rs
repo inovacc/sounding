@@ -350,7 +350,7 @@ fn publish(brief: &Brief, dir: &Path) -> Result<String> {
 }
 
 /// The program `name` on the PATH (`.exe`, `.cmd`, `.bat`), as the command that runs it.
-fn on_path(name: &str) -> Option<Command> {
+pub(crate) fn on_path(name: &str) -> Option<Command> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
         for ext in ["exe", "cmd", "bat"] {

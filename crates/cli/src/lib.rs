@@ -7,6 +7,7 @@ pub mod almanac;
 pub mod newproject;
 pub mod plugin;
 pub mod repocmd;
+pub mod sessions;
 pub mod workspace;
 
 use std::ffi::OsString;
@@ -139,6 +140,13 @@ enum Cmd {
         /// `owner-without-origin`, `client-names` or `destination`.
         key: String,
         value: Option<String>,
+    },
+    /// The claude and codex sessions you keep, each with its name and folder: listed with which ones are open now,
+    /// and opened from a menu, one Windows Terminal tab each, continuing its last conversation. Without a
+    /// subcommand it lists them.
+    Sessions {
+        #[command(subcommand)]
+        cmd: Option<SessionsCmd>,
     },
     /// The worktrees of a repository: branch, uncommitted files, whether the base holds it.
     Worktrees {
@@ -408,6 +416,44 @@ enum Cmd {
         /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
         #[arg(long)]
         numstat: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCmd {
+    /// The saved sessions: position, name, harness, whether it is open now, folder.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Saves a session, or replaces the one of the same name.
+    Add {
+        /// The tab's title and, for claude, the name other sessions address it by.
+        name: String,
+        /// The folder it opens in; the current one by default.
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// claude or codex.
+        #[arg(long, default_value = "claude")]
+        harness: String,
+        /// Your own arguments for the harness, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Takes a session off the list; its folder and its conversation are not touched.
+    Remove { name: String },
+    /// Opens sessions, one terminal tab each. Without names it shows the menu.
+    Open {
+        names: Vec<String>,
+        /// Every saved session.
+        #[arg(long)]
+        all: bool,
+        /// Also one that is already open.
+        #[arg(long)]
+        force: bool,
+        /// Print the commands and open nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -987,6 +1033,35 @@ fn execute(cli: Cli) -> Result<()> {
                 Some(v) => println!("{key} = {v}"),
                 None => println!("{key} sin valor"),
             }
+        }
+        Cmd::Sessions { cmd } => {
+            let action = match cmd.unwrap_or(SessionsCmd::List { json: false }) {
+                SessionsCmd::List { json } => sessions::Action::List { json },
+                SessionsCmd::Add {
+                    name,
+                    dir,
+                    harness,
+                    args,
+                } => sessions::Action::Add {
+                    name,
+                    dir,
+                    harness,
+                    args,
+                },
+                SessionsCmd::Remove { name } => sessions::Action::Remove { name },
+                SessionsCmd::Open {
+                    names,
+                    all,
+                    force,
+                    dry_run,
+                } => sessions::Action::Open {
+                    names,
+                    all,
+                    force,
+                    dry_run,
+                },
+            };
+            println!("{}", sessions::run(&idx, action)?);
         }
         Cmd::Worktrees { repo, json } => {
             let home = newproject::home(&db, None).ok();
