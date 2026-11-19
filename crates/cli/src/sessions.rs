@@ -108,18 +108,53 @@ fn refusal(s: &Saved) -> Option<String> {
         .map(|a| format!("el argumento «{a}» lleva un carácter que el terminal o cmd interpretan (; & | < > ^ % \")"))
 }
 
-/// The harness's command line for `s`, without the terminal around it.
+/// The folder under `projects` (claude's `~/.claude/projects`) where claude keeps the conversations of `dir`: the
+/// path with every character that is not a letter or a digit turned into `-`.
+fn conversation_folder(projects: &Path, dir: &Path) -> PathBuf {
+    projects.join(
+        dir.display()
+            .to_string()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>(),
+    )
+}
+
+/// Whether claude has a conversation of `dir` to continue: a `.jsonl` in its folder under `projects`.
+fn has_conversation(projects: &Path, dir: &Path) -> bool {
+    std::fs::read_dir(conversation_folder(projects, dir)).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+    })
+}
+
+/// Whether `s` has a conversation to go on with. Claude: read from its conversations. Codex keeps no record by
+/// folder that is read here, so it is always asked to resume.
+fn resumes(s: &Saved) -> bool {
+    if s.harness != "claude" {
+        return true;
+    }
+    std::env::var_os("USERPROFILE").is_some_and(|home| {
+        has_conversation(&Path::new(&home).join(".claude").join("projects"), &s.dir)
+    })
+}
+
+/// The harness's command line for `s`, without the terminal around it. With `resume` it goes on with the folder's
+/// last conversation; without, claude starts a new one (in a folder with no conversation `--continue` ends at once
+/// and the tab is left at a prompt).
 #[must_use]
-pub fn harness_command(s: &Saved) -> Vec<String> {
+pub fn harness_command(s: &Saved, resume: bool) -> Vec<String> {
     let mut v = vec![s.harness.clone()];
     if s.harness == "codex" {
-        v.extend(["resume".to_owned(), "--last".to_owned()]);
+        if resume {
+            v.extend(["resume".to_owned(), "--last".to_owned()]);
+        }
     } else {
-        v.extend([
-            "--continue".to_owned(),
-            "--remote-control".to_owned(),
-            s.name.clone(),
-        ]);
+        if resume {
+            v.push("--continue".to_owned());
+        }
+        v.extend(["--remote-control".to_owned(), s.name.clone()]);
     }
     v.extend(s.args.iter().cloned());
     v
@@ -127,7 +162,7 @@ pub fn harness_command(s: &Saved) -> Vec<String> {
 
 /// The arguments given to `wt` to open `s` in a new tab of the current window.
 #[must_use]
-pub fn tab_arguments(s: &Saved) -> Vec<String> {
+pub fn tab_arguments(s: &Saved, resume: bool) -> Vec<String> {
     let mut v = vec![
         "-w".to_owned(),
         "0".to_owned(),
@@ -139,7 +174,7 @@ pub fn tab_arguments(s: &Saved) -> Vec<String> {
         "cmd".to_owned(),
         "/k".to_owned(),
     ];
-    v.extend(harness_command(s));
+    v.extend(harness_command(s, resume));
     v
 }
 
@@ -284,7 +319,7 @@ fn open_tab(s: &Saved) -> Result<()> {
         bail!("«{}» no está en el PATH", s.harness);
     }
     let st = Command::new("wt")
-        .args(tab_arguments(s))
+        .args(tab_arguments(s, resumes(s)))
         .status()
         .context("abriendo Windows Terminal (wt)")?;
     if !st.success() {
@@ -426,7 +461,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                         s.name
                     ));
                 } else if dry_run {
-                    out.push_str(&format!("wt {}\n", tab_arguments(s).join(" ")));
+                    out.push_str(&format!("wt {}\n", tab_arguments(s, resumes(s)).join(" ")));
                 } else {
                     match open_tab(s) {
                         Ok(()) => out.push_str(&format!("{} abierta\n", s.name)),
@@ -479,7 +514,7 @@ mod tests {
     fn a_claude_session_continues_under_its_name_with_the_persons_arguments_last() {
         let s = saved("specs", "claude", &["--model", "opus"]);
         assert_eq!(
-            harness_command(&s),
+            harness_command(&s, true),
             [
                 "claude",
                 "--continue",
@@ -492,16 +527,42 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_no_conversation_starts_a_new_one_instead_of_continuing() -> Result<()> {
+        let s = saved("new", "claude", &["--model", "opus"]);
+        assert_eq!(
+            harness_command(&s, false),
+            ["claude", "--remote-control", "new", "--model", "opus"]
+        );
+        assert_eq!(harness_command(&saved("x", "codex", &[]), false), ["codex"]);
+        let projects = std::env::temp_dir().join(format!("sounding-conv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&projects);
+        let dir = Path::new(r"B:\platform\worktrees\inovacc_prumo_sesion-prumo");
+        let folder = conversation_folder(&projects, dir);
+        assert_eq!(
+            folder.file_name().and_then(|n| n.to_str()),
+            Some("B--platform-worktrees-inovacc-prumo-sesion-prumo")
+        );
+        assert!(!has_conversation(&projects, dir), "no folder");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("notes.txt"), "x")?;
+        assert!(!has_conversation(&projects, dir), "no conversation file");
+        std::fs::write(folder.join("made-up.jsonl"), "{}")?;
+        assert!(has_conversation(&projects, dir));
+        let _ = std::fs::remove_dir_all(&projects);
+        Ok(())
+    }
+
+    #[test]
     fn a_codex_session_resumes_its_last_conversation() {
         assert_eq!(
-            harness_command(&saved("x", "codex", &[])),
+            harness_command(&saved("x", "codex", &[]), true),
             ["codex", "resume", "--last"]
         );
     }
 
     #[test]
     fn the_tab_is_titled_with_the_name_and_starts_in_the_folder() {
-        let v = tab_arguments(&saved("docket", "claude", &[]));
+        let v = tab_arguments(&saved("docket", "claude", &[]), true);
         assert_eq!(
             &v[..9],
             [
