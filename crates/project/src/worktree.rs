@@ -152,10 +152,19 @@ fn org_name(repo: &Repository) -> String {
 
 /// Why `repo` may not get another worktree now, when it may not: it has worktrees that are finished or have no
 /// folder (they go first), or [`MAX_OPEN`] are open already.
-fn refusal(existing: &[Feature]) -> Option<String> {
+fn refusal(repo: &Repository, existing: &[Feature]) -> Option<String> {
+    // a finished worktree that `janitor::finish` itself keeps (locked, not this repository's, ignored work inside)
+    // cannot be taken away by the session asking, so it does not close the repository to it
+    let removable = |f: &Feature| {
+        repo.find_worktree(&f.name)
+            .and_then(|w| w.is_locked())
+            .is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked))
+            && foreign_checkout(repo, f).is_none()
+            && keep_reason(f).is_none()
+    };
     let over: Vec<&Feature> = existing
         .iter()
-        .filter(|f| f.missing || f.finished())
+        .filter(|f| f.missing || (f.finished() && removable(f)))
         .collect();
     if !over.is_empty() {
         return Some(format!(
@@ -191,19 +200,92 @@ pub fn start(
     from: Option<&str>,
     root: &Path,
 ) -> Result<Feature, ProjectError> {
+    start_kind(repo, name, "feat", from, root)
+}
+
+/// The kinds of branch Sounding makes: the conventional-commit types, each the prefix of its branches.
+pub const KINDS: [&str; 7] = ["feat", "fix", "chore", "docs", "refactor", "test", "perf"];
+
+/// What Sounding answers when asked whether a branch may be made: what it would make, and why not when it may not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verdict {
+    pub branch: String,
+    pub worktree: String,
+    pub folder: PathBuf,
+    pub base: String,
+    /// Why the branch may not be made now; `None` when it may.
+    pub refusal: Option<String>,
+}
+
+/// Whether branch `<kind>/<name>` may be made in `repo` now, and what would be made. Nothing is changed.
+///
+/// # Errors
+/// Fails when the name or the kind is not valid, or the repository cannot be read.
+pub fn consult(
+    repo: &Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+) -> Result<Verdict, ProjectError> {
     if !crate::valid_name(name) {
         return Err(ProjectError::BadName(name.to_owned()));
     }
-    if let Some(why) = refusal(&list(repo)?) {
-        return Err(ProjectError::WorktreeRule(why));
+    if !KINDS.contains(&kind) {
+        return Err(ProjectError::BadName(format!(
+            "{kind} (el tipo es uno de: {})",
+            KINDS.join(", ")
+        )));
     }
     let base = from.map_or_else(|| base_branch(repo), str::to_owned);
-    let branch_name = format!("feat/{name}");
-    let wt_name = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
-    let dir = root.join(&wt_name);
-    if dir.exists() {
-        return Err(ProjectError::Exists(dir));
+    let branch = format!("{kind}/{name}");
+    let worktree = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
+    let folder = root.join(&worktree);
+    let refusal = if let Some(why) = refusal(repo, &list(repo)?) {
+        Some(why)
+    } else if repo.find_branch(&branch, BranchType::Local).is_ok() {
+        Some(format!(
+            "la rama {branch} ya existe en este repositorio: sigue en ella o elige otro nombre"
+        ))
+    } else if repo
+        .find_branch(&format!("origin/{branch}"), BranchType::Remote)
+        .is_ok()
+    {
+        Some(format!(
+            "la rama {branch} ya existe en el remoto: sigue en ella o elige otro nombre"
+        ))
+    } else if folder.exists() {
+        Some(format!("la carpeta {} ya existe", folder.display()))
+    } else if repo.revparse_single(&base).is_err() {
+        Some(format!("la base {base} no existe en este repositorio"))
+    } else {
+        None
+    };
+    Ok(Verdict {
+        branch,
+        worktree,
+        folder,
+        base,
+        refusal,
+    })
+}
+
+/// [`start`] for a branch of `kind` (one of [`KINDS`]): branch `<kind>/<name>`.
+///
+/// # Errors
+/// As [`start`]; also when [`consult`] refuses the branch.
+pub fn start_kind(
+    repo: &Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+) -> Result<Feature, ProjectError> {
+    let v = consult(repo, name, kind, from, root)?;
+    if let Some(why) = v.refusal {
+        return Err(ProjectError::WorktreeRule(why));
     }
+    let (base, branch_name, wt_name, dir) = (v.base, v.branch, v.worktree, v.folder);
     std::fs::create_dir_all(root).map_err(|source| ProjectError::Io {
         path: root.to_path_buf(),
         source,
@@ -702,6 +784,41 @@ mod tests {
         let now = &list(&repo).expect("list")[0];
         assert!(now.pushed && now.finished(), "{now:#?}");
         assert_eq!(now.state(), "terminado");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_finished_worktree_that_finish_keeps_does_not_close_the_repository() {
+        // BUG-53: ignored work inside keeps the folder at `finish`, so no session could remove it to open another
+        let base = scratch("kept-open");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", ".env\n");
+        let root = base.join("wts");
+        let first = start(&repo, "one", None, &root).expect("start");
+        pushed(&repo, "feat/one");
+        fs::write(first.path.join(".env"), "k=v\n").expect("write");
+        let one = &list(&repo).expect("list")[0];
+        assert!(one.finished() && keep_reason(one).is_some(), "{one:#?}");
+        start(&repo, "two", None, &root).expect("a second one is made");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn sounding_answers_whether_a_branch_may_be_made_and_makes_it_under_its_kind() {
+        let base = scratch("consult");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let v = consult(&repo, "login", "fix", None, &root).expect("consult");
+        assert_eq!((v.branch.as_str(), v.refusal.as_deref()), ("fix/login", None));
+        assert!(repo.find_branch("fix/login", BranchType::Local).is_err(), "asking makes nothing");
+        assert!(!v.folder.exists());
+        let f = start_kind(&repo, "login", "fix", None, &root).expect("start");
+        assert_eq!(f.branch.as_deref(), Some("fix/login"));
+        let again = consult(&repo, "login", "fix", None, &root).expect("consult");
+        assert!(again.refusal.is_some_and(|w| w.contains("ya existe")));
+        assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
+        let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
+        assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
         let _ = fs::remove_dir_all(base);
     }
 

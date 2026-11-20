@@ -50,18 +50,36 @@ pub fn resolve_repo(home: Option<&Path>, given: Option<&str>) -> Result<PathBuf>
     }
 }
 
-/// `sounding feature <name>`: the branch `feat/<name>` and its folder; with `done`, the end of it.
+/// What `sounding feature` was asked besides the repository and the name.
+#[derive(Clone, Copy)]
+pub struct FeatureAsk<'a> {
+    pub from: Option<&'a str>,
+    pub done: bool,
+    pub harness: Option<&'a str>,
+    /// The branch's kind, its prefix.
+    pub kind: &'a str,
+    /// Only answer whether the branch may be made.
+    pub check: bool,
+}
+
+/// `sounding feature <name>`: the branch `<kind>/<name>` and its folder; with `check`, only whether it may be made;
+/// with `done`, the end of it.
 ///
 /// # Errors
-/// Fails when the repository cannot be found or git fails.
+/// Fails when the repository cannot be found, the branch is refused, or git fails.
 pub fn feature(
     home: Option<&Path>,
     repo: Option<&str>,
     name: &str,
-    from: Option<&str>,
-    done: bool,
-    harness: Option<&str>,
+    ask: &FeatureAsk<'_>,
 ) -> Result<()> {
+    let FeatureAsk {
+        from,
+        done,
+        harness,
+        kind,
+        check,
+    } = *ask;
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     if done {
@@ -91,13 +109,44 @@ pub fn feature(
             .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees")),
     };
     let name = project::slug(name);
-    let f = worktree::start(&repo, &name, from, &root)?;
+    if check {
+        // the consultation: what would be made and whether it may be, nothing changed
+        let v = worktree::consult(&repo, &name, kind, from, &root)?;
+        match &v.refusal {
+            None => println!(
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
+                v.branch,
+                v.folder.display(),
+                v.base,
+                path.display()
+            ),
+            Some(why) => {
+                println!("no  {}: {why}", v.branch);
+                bail!("Sounding no deja crear {} ahora", v.branch);
+            }
+        }
+        return Ok(());
+    }
+    let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
     println!(
         "feature  {}  en {}  desde {}",
         f.branch.as_deref().unwrap_or(""),
         f.path.display(),
         from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
     );
+    if f.path.join(".gitmodules").is_file() {
+        // a worktree starts with its submodules empty: the build needs them
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&f.path)
+            .args(["submodule", "update", "--init", "--recursive"])
+            .status();
+        match st {
+            Ok(s) if s.success() => println!("submódulos traídos"),
+            Ok(s) => println!("los submódulos no se trajeron (git terminó con {s}): corre «git submodule update --init --recursive» en la carpeta"),
+            Err(e) => println!("los submódulos no se trajeron ({e}): corre «git submodule update --init --recursive» en la carpeta"),
+        }
+    }
     if let Some(h @ ("claude" | "codex")) = harness.map(str::to_lowercase).as_deref() {
         crate::newproject::launch(h, &f.path)?;
     }

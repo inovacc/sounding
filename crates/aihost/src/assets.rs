@@ -56,9 +56,14 @@ harness; tell the person to open the folder in a new session when they want to s
 
 ## A feature
 
-- `sounding feature <name> --repo <org/repo or folder>` creates branch `feat/<name>` from the base branch and checks it
-  out in its own folder inside the home (`<home>\worktrees\<org>_<repo>_<name>`). It prints the folder; work there.
-  `--from <branch>` starts elsewhere.
+- Sounding is the one door for a new branch (operator, 2026-11-20): never `git branch`, `git checkout -b`,
+  `git switch -c` or `git worktree add` by hand. Ask first: `sounding feature <name> --repo <org/repo or folder>
+  --kind <feat|fix|chore|docs|refactor|test|perf> --check` answers `sí` or `no` with the reason and makes nothing.
+  On `no`, do what it says (finish or deliver what is open, or continue in the branch that exists); do not go around it.
+- `sounding feature <name> --repo <org/repo or folder> --kind <kind>` creates branch `<kind>/<name>` (`feat` by
+  default) from the base branch and checks it out in its own folder inside the home
+  (`<home>\worktrees\<org>_<repo>_<name>`), with its submodules. It prints the folder; work there. `--from <branch>`
+  starts elsewhere.
 - A worktree exists only while its feature is worked on. `sounding feature` refuses a new one while the repository
   has a finished worktree (nothing uncommitted and the branch on its remote) or a record with no folder, and beyond
   three open ones. When the feature is delivered (pushed, pull request open) remove its worktree in the same turn.

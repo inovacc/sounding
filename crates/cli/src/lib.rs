@@ -110,9 +110,11 @@ enum Cmd {
         #[arg(long)]
         home: Option<PathBuf>,
     },
-    /// A feature: branch `feat/<name>` from the base branch, checked out in its own folder
-    /// (`<home>\worktrees\<org>_<repo>_<name>`), and claude or codex opened there. Refused while the repository has a
-    /// finished worktree or a record without a folder (`sounding worktrees --finish` removes them) or three open.
+    /// The one door for a new branch: branch `<kind>/<name>` (`feat` by default) from the base branch, checked out in
+    /// its own folder (`<home>\worktrees\<org>_<repo>_<name>`) with its submodules, and claude or codex opened there.
+    /// `--check` only asks: it says whether the branch may be made now and makes nothing. Refused while the
+    /// repository has a finished worktree that can be removed or a record without a folder (`sounding worktrees
+    /// --finish` removes them), three open, or a branch of that name here or on the remote.
     /// With `--done`, its end: the folder goes when nothing in it is uncommitted, the branch when the base holds it.
     Feature {
         name: String,
@@ -127,6 +129,13 @@ enum Cmd {
         /// claude, codex or none.
         #[arg(long)]
         harness: Option<String>,
+        /// The kind of branch, its prefix: feat, fix, chore, docs, refactor, test or perf.
+        #[arg(long, default_value = "feat")]
+        kind: String,
+        /// Only ask: says whether the branch may be made now and what would be made, and makes nothing. Exit code 1
+        /// when it may not.
+        #[arg(long)]
+        check: bool,
     },
     /// Repositories as `gh repo` handles them, each one in its place `<destination>\<org>\<repo>`.
     Repo {
@@ -1009,15 +1018,21 @@ fn execute(cli: Cli) -> Result<()> {
             from,
             done,
             harness,
+            kind,
+            check,
         } => {
             let home = newproject::home(&db, None).ok();
             workspace::feature(
                 home.as_deref(),
                 repo.as_deref(),
                 &name,
-                from.as_deref(),
-                done,
-                harness.as_deref(),
+                &workspace::FeatureAsk {
+                    from: from.as_deref(),
+                    done,
+                    harness: harness.as_deref(),
+                    kind: &kind,
+                    check,
+                },
             )?;
         }
         Cmd::Repo { cmd } => match cmd {
