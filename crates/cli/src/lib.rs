@@ -1075,7 +1075,10 @@ fn execute(cli: Cli) -> Result<()> {
                     shell,
                 },
             };
-            println!("{}", sessions::run(&idx, action)?);
+            let said = sessions::run(&idx, action)?;
+            if !said.is_empty() {
+                println!("{said}");
+            }
         }
         Cmd::Worktrees {
             repo,

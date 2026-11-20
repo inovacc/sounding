@@ -289,67 +289,107 @@ fn registry_names(registry: &Path) -> Vec<(String, u64, String)> {
 
 /// Whether `line`, a CSV line of `tasklist`, is a claude process with this id: a process id is reused, so the
 /// image name is read too.
+#[cfg(test)]
 fn is_claude_line(line: &str, pid: u64) -> bool {
+    claude_pid(line) == Some(pid)
+}
+
+/// The process id in `line`, a CSV line of `tasklist`, when its image is claude's.
+fn claude_pid(line: &str) -> Option<u64> {
     let mut cols = line.trim().split(',').map(|c| c.trim_matches('"'));
     let image = cols.next().unwrap_or("").to_ascii_lowercase();
-    let its_pid = cols.next().unwrap_or("");
-    its_pid == pid.to_string() && (image.starts_with("claude") || image.starts_with("node"))
+    let pid = cols.next().unwrap_or("").parse::<u64>().ok()?;
+    (image.starts_with("claude") || image.starts_with("node")).then_some(pid)
 }
 
-/// Whether a claude process with this id runs now, asked of `tasklist`.
-fn process_runs(pid: u64) -> bool {
+/// The ids of the claude processes running now, read from one `tasklist`.
+fn live_claude_pids() -> Vec<u64> {
     Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .args(["/FO", "CSV", "/NH"])
         .output()
-        .is_ok_and(|o| {
+        .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
-                .any(|l| is_claude_line(l, pid))
+                .filter_map(claude_pid)
+                .collect()
         })
+        .unwrap_or_default()
 }
 
-/// The claude sessions open now: name and folder of each.
-fn open_sessions() -> Vec<(String, String)> {
-    let Some(home) = std::env::var_os("USERPROFILE") else {
+/// A session in claude's registry: the name claude gave it, its process id, its folder.
+type Live = (String, u64, String);
+
+fn registry_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join(".claude").join("sessions"))
+}
+
+/// The claude sessions open now: those of the registry whose process runs.
+fn open_sessions() -> Vec<Live> {
+    let Some(registry) = registry_dir() else {
         return Vec::new();
     };
-    registry_names(&Path::new(&home).join(".claude").join("sessions"))
+    let live = live_claude_pids();
+    registry_names(&registry)
         .into_iter()
-        .filter(|(_, pid, _)| process_runs(*pid))
-        .map(|(name, _, cwd)| (name, cwd))
+        .filter(|(_, pid, _)| live.contains(pid))
         .collect()
 }
 
-/// The names of the claude sessions open now.
-fn open_names() -> Vec<String> {
-    open_sessions().into_iter().map(|(name, _)| name).collect()
+/// Whether `cwd`, a folder as claude's registry writes it, is `dir`: Windows paths, compared without case, with
+/// either slash and without a slash at the end.
+fn same_folder(cwd: &str, dir: &Path) -> bool {
+    let norm = |t: &str| {
+        t.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    !cwd.is_empty() && norm(cwd) == norm(&dir.display().to_string())
 }
 
-/// The open sessions that are not on the saved list, in name order.
-fn unsaved(all: &[Saved], open: &[(String, String)]) -> Vec<(String, String)> {
+/// The open session that is `s`: the one under its name, or else the one in its folder. Claude registers a
+/// continued conversation under the name that conversation already had, which need not be the saved one.
+fn opened_as<'a>(s: &Saved, open: &'a [Live]) -> Option<&'a Live> {
+    if s.harness != "claude" {
+        return None;
+    }
+    open.iter()
+        .find(|(name, _, _)| name == &s.name)
+        .or_else(|| open.iter().find(|(_, _, cwd)| same_folder(cwd, &s.dir)))
+}
+
+/// The open sessions that are no saved session, by name or by folder: name and folder, in name order.
+fn unsaved(all: &[Saved], open: &[Live]) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = open
         .iter()
-        .filter(|(name, _)| !all.iter().any(|s| s.harness == "claude" && &s.name == name))
-        .cloned()
+        .filter(|live| {
+            !all.iter()
+                .any(|s| opened_as(s, std::slice::from_ref(*live)).is_some())
+        })
+        .map(|(name, _, cwd)| (name.clone(), cwd.clone()))
         .collect();
     v.sort();
     v
 }
 
-fn is_open(s: &Saved, open: &[String]) -> bool {
-    s.harness == "claude" && open.iter().any(|n| n == &s.name)
+fn is_open(s: &Saved, open: &[Live]) -> bool {
+    opened_as(s, open).is_some()
 }
 
-fn table(all: &[Saved], open: &[String]) -> String {
+fn table(all: &[Saved], open: &[Live]) -> String {
     let w = all.iter().map(|s| s.name.len()).max().unwrap_or(0);
     let mut out = String::new();
     for (i, s) in all.iter().enumerate() {
+        let live = opened_as(s, open);
+        let other = live
+            .filter(|(name, _, _)| name != &s.name)
+            .map(|(name, _, _)| format!("  (claude la llama {name})"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "{:>3}  {:<w$}  {:<6}  {:<8}  {}\n",
+            "{:>3}  {:<w$}  {:<6}  {:<8}  {}{other}\n",
             i + 1,
             s.name,
             s.harness,
-            if is_open(s, open) { "abierta" } else { "" },
+            if live.is_some() { "abierta" } else { "" },
             s.dir.display()
         ));
     }
@@ -359,29 +399,73 @@ fn table(all: &[Saved], open: &[String]) -> String {
 /// How long a claude session is given to appear in claude's registry after its tab is opened, in seconds.
 const REGISTER_WAIT_SECS: u64 = 20;
 
-/// Whether `now`, the registry read after a tab was opened, holds a session named `name` whose process was not in
-/// `before`, the registry's process ids read before.
-fn registered_since(before: &[u64], now: &[(String, u64, String)], name: &str) -> bool {
-    now.iter()
-        .any(|(n, pid, _)| n == name && !before.contains(pid))
+/// The session of `now`, the registry read after a tab was opened, that is `s` and whose process was not in
+/// `before`, the registry's process ids read before the tab.
+fn registered_since<'a>(before: &[u64], now: &'a [Live], s: &Saved) -> Option<&'a Live> {
+    let new: Vec<&Live> = now
+        .iter()
+        .filter(|(_, pid, _)| !before.contains(pid))
+        .collect();
+    new.iter()
+        .find(|(name, _, _)| name == &s.name)
+        .or_else(|| new.iter().find(|(_, _, cwd)| same_folder(cwd, &s.dir)))
+        .copied()
 }
 
-fn registry_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join(".claude").join("sessions"))
+/// One line of progress, shown at once: `open` takes seconds and says what it is doing while it does it.
+fn say(line: &str) {
+    println!("{line}");
+    let _ = std::io::stdout().flush();
 }
 
-/// What became of a tab that was opened.
-enum Opened {
-    /// The harness is in claude's registry under the session's name, its process running.
-    Registered,
-    /// The tab was opened and the harness did not appear in the registry in the time given.
-    Unseen,
-    /// The harness keeps no registry (codex): only the tab is known.
-    TabOnly,
+/// Waits for each of `pending` (claude sessions whose tab was just opened) to appear in claude's registry, saying
+/// each one as it appears and, every five seconds, which ones are still missing. Returns how many appeared.
+fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
+    let total = pending.len();
+    if total == 0 {
+        return 0;
+    }
+    say(&format!(
+        "esperando a que claude registre {total} (hasta {REGISTER_WAIT_SECS} s)"
+    ));
+    let started = std::time::Instant::now();
+    let mut told = 0;
+    while !pending.is_empty() && started.elapsed().as_secs() < REGISTER_WAIT_SECS {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now = open_sessions();
+        pending.retain(|s| match registered_since(before, &now, s) {
+            Some((name, pid, _)) => {
+                let other = if name == &s.name {
+                    String::new()
+                } else {
+                    format!(", claude la llama {name}")
+                };
+                say(&format!(
+                    "  {}: abierta, claude la registró (proceso {pid}{other})",
+                    s.name
+                ));
+                false
+            }
+            None => true,
+        });
+        let secs = started.elapsed().as_secs();
+        if !pending.is_empty() && secs / 5 > told {
+            told = secs / 5;
+            let names: Vec<&str> = pending.iter().map(|s| s.name.as_str()).collect();
+            say(&format!("  {secs} s, faltan: {}", names.join(", ")));
+        }
+    }
+    for s in &pending {
+        say(&format!(
+            "  {}: la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)",
+            s.name
+        ));
+    }
+    total - pending.len()
 }
 
-/// Opens `s` in a new terminal tab and, for claude, waits for it to appear in claude's registry.
-fn open_tab(s: &Saved, shell: &str) -> Result<Opened> {
+/// Opens `s` in a new terminal tab. It returns when the terminal took the tab, not when the harness is up.
+fn open_tab(s: &Saved, shell: &str) -> Result<()> {
     if let Some(why) = refusal(s) {
         bail!("{why}");
     }
@@ -391,14 +475,6 @@ fn open_tab(s: &Saved, shell: &str) -> Result<Opened> {
     if crate::newproject::on_path(&s.harness).is_none() {
         bail!("«{}» no está en el PATH", s.harness);
     }
-    let registry = registry_dir();
-    let before: Vec<u64> = registry
-        .as_deref()
-        .map(registry_names)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(_, pid, _)| pid)
-        .collect();
     let st = Command::new("wt")
         .args(tab_arguments(s, resumes(s), shell))
         .status()
@@ -406,20 +482,7 @@ fn open_tab(s: &Saved, shell: &str) -> Result<Opened> {
     if !st.success() {
         bail!("wt terminó con {st}");
     }
-    let Some(registry) = registry.filter(|_| s.harness == "claude") else {
-        return Ok(Opened::TabOnly);
-    };
-    for _ in 0..REGISTER_WAIT_SECS {
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        let now: Vec<(String, u64, String)> = registry_names(&registry)
-            .into_iter()
-            .filter(|(_, pid, _)| process_runs(*pid))
-            .collect();
-        if registered_since(&before, &now, &s.name) {
-            return Ok(Opened::Registered);
-        }
-    }
-    Ok(Opened::Unseen)
+    Ok(())
 }
 
 /// `sounding sessions`.
@@ -431,9 +494,8 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
     let mut all = load(idx)?;
     match action {
         Action::List { json } => {
-            let live = open_sessions();
-            let open: Vec<String> = live.iter().map(|(name, _)| name.clone()).collect();
-            let extra = unsaved(&all, &live);
+            let open = open_sessions();
+            let extra = unsaved(&all, &open);
             if json {
                 let mut rows: Vec<serde_json::Value> = all
                     .iter()
@@ -441,6 +503,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                         serde_json::json!({
                             "name": s.name, "dir": s.dir, "harness": s.harness, "args": s.args,
                             "open": is_open(s, &open), "saved": true,
+                            "open_as": opened_as(s, &open).map(|(name, _, _)| name),
                         })
                     })
                     .collect();
@@ -528,7 +591,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             if all.is_empty() {
                 bail!("sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>");
             }
-            let open = open_names();
+            let open = open_sessions();
             let chosen: Vec<Saved> = if every {
                 all.clone()
             } else if names.is_empty() {
@@ -545,52 +608,79 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 }
                 v
             };
-            let mut out = String::new();
-            for s in &chosen {
-                if is_open(s, &open) && !force {
-                    out.push_str(&format!(
-                        "{} ya está abierta; --force la abre otra vez\n",
-                        s.name
+            if chosen.is_empty() {
+                return Ok("nada elegido".to_owned());
+            }
+            // Each step is said when it happens: opening several tabs and waiting for claude takes seconds.
+            let before: Vec<u64> = registry_dir()
+                .as_deref()
+                .map(registry_names)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, pid, _)| pid)
+                .collect();
+            let n = chosen.len();
+            let (mut tabs, mut failed, mut skipped) = (0, 0, 0);
+            let mut pending: Vec<Saved> = Vec::new();
+            for (i, s) in chosen.iter().enumerate() {
+                let at = format!("[{}/{n}] {}", i + 1, s.name);
+                if let Some(live) = opened_as(s, &open).filter(|_| !force) {
+                    skipped += 1;
+                    say(&format!(
+                        "{at}: ya está abierta (proceso {}); --force la abre otra vez",
+                        live.1
                     ));
                 } else if let Some(why) = refusal(s).filter(|_| dry_run) {
-                    out.push_str(&format!(
-                        "{} no se abriría: {why}
-",
-                        s.name
-                    ));
+                    say(&format!("{at}: no se abriría: {why}"));
                 } else if dry_run {
-                    out.push_str(&format!(
-                        "wt {}\n",
+                    say(&format!(
+                        "{at}: wt {}",
                         tab_arguments(s, resumes(s), &shell).join(" ")
                     ));
                 } else {
+                    let resume = resumes(s);
+                    say(&format!(
+                        "{at}: abriendo pestaña ({shell}), {} en {}",
+                        if resume {
+                            "sigue su conversación"
+                        } else {
+                            "conversación nueva"
+                        },
+                        s.dir.display()
+                    ));
                     match open_tab(s, &shell) {
-                        Ok(Opened::Registered) => out.push_str(&format!(
-                            "{} abierta: claude la registró\n",
-                            s.name
-                        )),
-                        Ok(Opened::Unseen) => out.push_str(&format!(
-                            "{}: la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)\n",
-                            s.name
-                        )),
-                        Ok(Opened::TabOnly) => out.push_str(&format!(
-                            "{}: la pestaña se abrió ({} no deja registro que leer)\n",
-                            s.name, s.harness
-                        )),
-                        Err(e) => out.push_str(&format!("{} no se abrió: {e:#}\n", s.name)),
+                        Ok(()) => {
+                            tabs += 1;
+                            if s.harness == "claude" {
+                                pending.push(s.clone());
+                            } else {
+                                say(&format!(
+                                    "  {}: pestaña abierta ({} no deja registro que leer)",
+                                    s.name, s.harness
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            say(&format!("  {}: no se abrió: {e:#}", s.name));
+                        }
                     }
                 }
             }
-            if chosen.is_empty() {
-                out.push_str("nada elegido");
+            if dry_run {
+                return Ok(String::new());
             }
-            Ok(out.trim_end().to_owned())
+            let waited = pending.len();
+            let registered = wait_registered(pending, &before);
+            Ok(format!(
+                "{tabs} pestañas abiertas; claude registró {registered} de {waited}; {skipped} ya estaban abiertas; {failed} no se abrieron"
+            ))
         }
     }
 }
 
 /// The menu: the list, one question, the sessions chosen.
-fn menu(all: &[Saved], open: &[String]) -> Result<Vec<Saved>> {
+fn menu(all: &[Saved], open: &[Live]) -> Result<Vec<Saved>> {
     if !std::io::stdin().is_terminal() {
         bail!("sin terminal no hay menú: nombra las sesiones o usa --all");
     }
@@ -724,9 +814,34 @@ mod tests {
             ("prumo".to_owned(), 7, String::new()),
             ("docket".to_owned(), 9, String::new()),
         ];
-        assert!(registered_since(&[9], &now, "prumo"));
-        assert!(!registered_since(&[7, 9], &now, "prumo"));
-        assert!(!registered_since(&[], &now, "lastro"));
+        let prumo = saved("prumo", "claude", &[]);
+        assert_eq!(registered_since(&[9], &now, &prumo).map(|l| l.1), Some(7));
+        assert!(registered_since(&[7, 9], &now, &prumo).is_none());
+        assert!(registered_since(&[], &now, &saved("lastro", "claude", &[])).is_none());
+    }
+
+    #[test]
+    fn a_session_claude_registered_under_another_name_is_known_by_its_folder() {
+        // seen 2026-11-20: `--continue --remote-control prumo` registered as `inovacc-prumo-sesion-prumo-f8`
+        let s = saved("prumo", "claude", &[]);
+        let open = vec![
+            ("docket".to_owned(), 9, r"B:\other".to_owned()),
+            ("some-other-name".to_owned(), 7, "b:/somewhere/A folder/".to_owned()),
+        ];
+        assert_eq!(opened_as(&s, &open).map(|l| l.1), Some(7));
+        assert_eq!(registered_since(&[9], &open, &s).map(|l| l.1), Some(7));
+        let all = [s];
+        assert!(table(&all, &open).contains("abierta"));
+        assert!(table(&all, &open).contains("claude la llama some-other-name"));
+        assert_eq!(unsaved(&all, &open), [("docket".to_owned(), r"B:\other".to_owned())]);
+        assert!(opened_as(&saved("prumo", "codex", &[]), &open).is_none());
+    }
+
+    #[test]
+    fn one_tasklist_line_gives_a_claude_process_id_and_no_other() {
+        assert_eq!(claude_pid(r#""claude.exe","15352","Console","1","7 K""#), Some(15352));
+        assert_eq!(claude_pid(r#""notepad.exe","15352","Console","1","7 K""#), None);
+        assert_eq!(claude_pid("INFO: No tasks are running."), None);
     }
 
     #[test]
@@ -846,9 +961,9 @@ b",
     fn an_open_session_that_is_not_saved_is_listed_apart_and_a_saved_one_is_not() {
         let all = [saved("kept", "claude", &[]), saved("other", "codex", &[])];
         let open = [
-            ("zeta".to_owned(), r"B:\z".to_owned()),
-            ("kept".to_owned(), r"B:\k".to_owned()),
-            ("other".to_owned(), r"B:\o".to_owned()),
+            ("zeta".to_owned(), 1, r"B:\z".to_owned()),
+            ("kept".to_owned(), 2, r"B:\k".to_owned()),
+            ("other".to_owned(), 3, r"B:\o".to_owned()),
         ];
         assert_eq!(
             unsaved(&all, &open),

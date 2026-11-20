@@ -15,8 +15,16 @@ fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() == 1 || args.get(1).is_some_and(|a| a == "mcp") {
         let Some(exe) = window_exe() else {
+            if args.len() == 1 {
+                // no window known on this machine: the terminal gets the commands instead of a dead end
+                eprintln!(
+                    "la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:\n"
+                );
+                let code = cli::run(vec![args[0].clone(), "--help".into()]);
+                return ExitCode::from(u8::try_from(code).unwrap_or(1));
+            }
             eprintln!(
-                "no sé dónde está la ventana de Sounding: ábrela una vez y quedará anotada (window.path junto al índice)"
+                "sounding mcp lo sirve la ventana de Sounding y su ruta no está anotada (window.path junto al índice): abre la ventana una vez"
             );
             return ExitCode::from(1);
         };
