@@ -463,6 +463,9 @@ enum SessionsCmd {
         /// Print the commands and open nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The shell the tab runs the harness in: powershell or cmd. It stays open when the harness ends.
+        #[arg(long, default_value = "powershell")]
+        shell: String,
     },
 }
 
@@ -1063,11 +1066,13 @@ fn execute(cli: Cli) -> Result<()> {
                     all,
                     force,
                     dry_run,
+                    shell,
                 } => sessions::Action::Open {
                     names,
                     all,
                     force,
                     dry_run,
+                    shell,
                 },
             };
             println!("{}", sessions::run(&idx, action)?);

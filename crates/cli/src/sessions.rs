@@ -3,7 +3,9 @@
 //! continuing its last conversation.
 //!
 //! A claude session is opened as `claude --continue --remote-control <name> <its arguments>`; a codex session as
-//! `codex resume --last <its arguments>`. Whether a claude session is open is read from the harness's own registry
+//! `codex resume --last <its arguments>`. The tab runs PowerShell or `cmd`, which stays open when the harness ends;
+//! after opening a claude tab, `open` waits for the session to appear in claude's registry and says whether it did.
+//! Whether a claude session is open is read from the harness's own registry
 //! (`~/.claude/sessions/<pid>.json`, the record's `name` and a live `pid`); codex keeps no such registry, so a
 //! codex session is never reported as open.
 
@@ -50,6 +52,8 @@ pub enum Action {
         force: bool,
         /// Print the commands and open nothing.
         dry_run: bool,
+        /// The shell the tab runs: `powershell` or `cmd`.
+        shell: String,
     },
 }
 
@@ -104,8 +108,38 @@ fn refusal(s: &Saved) -> Option<String> {
     }
     s.args
         .iter()
-        .find(|a| !travels(a))
-        .map(|a| format!("el argumento «{a}» lleva un carácter que el terminal o cmd interpretan (; & | < > ^ % \")"))
+        .find(|a| !travels(a) || !travels_powershell(a))
+        .map(|a| format!("el argumento «{a}» lleva un carácter que el terminal, cmd o PowerShell interpretan (; & | < > ^ % \" $ ` ' ( ) {{ }} # @ ,)"))
+}
+
+/// Whether `text` reaches the harness as written when PowerShell reads it after `-Command`: none of the characters
+/// PowerShell gives a meaning to. The folder does not go through the shell, so only the arguments are asked this.
+fn travels_powershell(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| matches!(c, '$' | '`' | '\'' | '(' | ')' | '{' | '}' | '#' | '@' | ','))
+}
+
+/// The shells a tab can run the harness in.
+pub const SHELLS: [&str; 2] = ["powershell", "cmd"];
+
+/// The program and the arguments that make `shell` run a command and stay open after it. PowerShell is `pwsh` when
+/// it is installed, Windows PowerShell otherwise.
+fn shell_prefix(shell: &str) -> Vec<String> {
+    if shell == "cmd" {
+        return vec!["cmd".to_owned(), "/k".to_owned()];
+    }
+    let exe = if crate::newproject::on_path("pwsh").is_some() {
+        "pwsh"
+    } else {
+        "powershell"
+    };
+    vec![
+        exe.to_owned(),
+        "-NoLogo".to_owned(),
+        "-NoExit".to_owned(),
+        "-Command".to_owned(),
+    ]
 }
 
 /// The folder under `projects` (claude's `~/.claude/projects`) where claude keeps the conversations of `dir`: the
@@ -175,9 +209,10 @@ pub fn harness_command(s: &Saved, resume: bool) -> Vec<String> {
     v
 }
 
-/// The arguments given to `wt` to open `s` in a new tab of the current window.
+/// The arguments given to `wt` to open `s` in a new tab of the current window, the harness run by `shell`
+/// (`powershell` or `cmd`), which stays open when the harness ends.
 #[must_use]
-pub fn tab_arguments(s: &Saved, resume: bool) -> Vec<String> {
+pub fn tab_arguments(s: &Saved, resume: bool, shell: &str) -> Vec<String> {
     let mut v = vec![
         "-w".to_owned(),
         "0".to_owned(),
@@ -186,9 +221,8 @@ pub fn tab_arguments(s: &Saved, resume: bool) -> Vec<String> {
         s.name.clone(),
         "-d".to_owned(),
         s.dir.display().to_string(),
-        "cmd".to_owned(),
-        "/k".to_owned(),
     ];
+    v.extend(shell_prefix(shell));
     v.extend(harness_command(s, resume));
     v
 }
@@ -322,8 +356,32 @@ fn table(all: &[Saved], open: &[String]) -> String {
     out
 }
 
-/// Opens `s` in a new terminal tab.
-fn open_tab(s: &Saved) -> Result<()> {
+/// How long a claude session is given to appear in claude's registry after its tab is opened, in seconds.
+const REGISTER_WAIT_SECS: u64 = 20;
+
+/// Whether `now`, the registry read after a tab was opened, holds a session named `name` whose process was not in
+/// `before`, the registry's process ids read before.
+fn registered_since(before: &[u64], now: &[(String, u64, String)], name: &str) -> bool {
+    now.iter()
+        .any(|(n, pid, _)| n == name && !before.contains(pid))
+}
+
+fn registry_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join(".claude").join("sessions"))
+}
+
+/// What became of a tab that was opened.
+enum Opened {
+    /// The harness is in claude's registry under the session's name, its process running.
+    Registered,
+    /// The tab was opened and the harness did not appear in the registry in the time given.
+    Unseen,
+    /// The harness keeps no registry (codex): only the tab is known.
+    TabOnly,
+}
+
+/// Opens `s` in a new terminal tab and, for claude, waits for it to appear in claude's registry.
+fn open_tab(s: &Saved, shell: &str) -> Result<Opened> {
     if let Some(why) = refusal(s) {
         bail!("{why}");
     }
@@ -333,14 +391,35 @@ fn open_tab(s: &Saved) -> Result<()> {
     if crate::newproject::on_path(&s.harness).is_none() {
         bail!("«{}» no está en el PATH", s.harness);
     }
+    let registry = registry_dir();
+    let before: Vec<u64> = registry
+        .as_deref()
+        .map(registry_names)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, pid, _)| pid)
+        .collect();
     let st = Command::new("wt")
-        .args(tab_arguments(s, resumes(s)))
+        .args(tab_arguments(s, resumes(s), shell))
         .status()
         .context("abriendo Windows Terminal (wt)")?;
     if !st.success() {
         bail!("wt terminó con {st}");
     }
-    Ok(())
+    let Some(registry) = registry.filter(|_| s.harness == "claude") else {
+        return Ok(Opened::TabOnly);
+    };
+    for _ in 0..REGISTER_WAIT_SECS {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let now: Vec<(String, u64, String)> = registry_names(&registry)
+            .into_iter()
+            .filter(|(_, pid, _)| process_runs(*pid))
+            .collect();
+        if registered_since(&before, &now, &s.name) {
+            return Ok(Opened::Registered);
+        }
+    }
+    Ok(Opened::Unseen)
 }
 
 /// `sounding sessions`.
@@ -441,7 +520,11 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             all: every,
             force,
             dry_run,
+            shell,
         } => {
+            if !SHELLS.contains(&shell.as_str()) {
+                bail!("shell «{shell}»: usa powershell o cmd");
+            }
             if all.is_empty() {
                 bail!("sin sesiones guardadas: sounding sessions add <nombre> --dir <carpeta>");
             }
@@ -476,10 +559,24 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                         s.name
                     ));
                 } else if dry_run {
-                    out.push_str(&format!("wt {}\n", tab_arguments(s, resumes(s)).join(" ")));
+                    out.push_str(&format!(
+                        "wt {}\n",
+                        tab_arguments(s, resumes(s), &shell).join(" ")
+                    ));
                 } else {
-                    match open_tab(s) {
-                        Ok(()) => out.push_str(&format!("{} abierta\n", s.name)),
+                    match open_tab(s, &shell) {
+                        Ok(Opened::Registered) => out.push_str(&format!(
+                            "{} abierta: claude la registró\n",
+                            s.name
+                        )),
+                        Ok(Opened::Unseen) => out.push_str(&format!(
+                            "{}: la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)\n",
+                            s.name
+                        )),
+                        Ok(Opened::TabOnly) => out.push_str(&format!(
+                            "{}: la pestaña se abrió ({} no deja registro que leer)\n",
+                            s.name, s.harness
+                        )),
                         Err(e) => out.push_str(&format!("{} no se abrió: {e:#}\n", s.name)),
                     }
                 }
@@ -588,7 +685,7 @@ mod tests {
 
     #[test]
     fn the_tab_is_titled_with_the_name_and_starts_in_the_folder() {
-        let v = tab_arguments(&saved("docket", "claude", &[]), true);
+        let v = tab_arguments(&saved("docket", "claude", &[]), true, "cmd");
         assert_eq!(
             &v[..9],
             [
@@ -604,6 +701,32 @@ mod tests {
             ]
         );
         assert_eq!(v[9], "claude");
+    }
+
+    #[test]
+    fn a_powershell_tab_stays_open_and_runs_the_harness_as_its_command() {
+        let v = tab_arguments(&saved("docket", "claude", &[]), false, "powershell");
+        assert!(v[7] == "pwsh" || v[7] == "powershell", "{}", v[7]);
+        assert_eq!(&v[8..11], ["-NoLogo", "-NoExit", "-Command"]);
+        assert_eq!(&v[11..], ["claude", "--remote-control", "docket"]);
+    }
+
+    #[test]
+    fn an_argument_powershell_would_interpret_is_refused() {
+        for bad in ["$env:X", "a`b", "a'b", "(x)", "{x}", "#x", "@x", "a,b"] {
+            assert!(refusal(&saved("one", "claude", &[bad])).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_session_counts_as_registered_only_under_its_name_and_a_new_process() {
+        let now = vec![
+            ("prumo".to_owned(), 7, String::new()),
+            ("docket".to_owned(), 9, String::new()),
+        ];
+        assert!(registered_since(&[9], &now, "prumo"));
+        assert!(!registered_since(&[7, 9], &now, "prumo"));
+        assert!(!registered_since(&[], &now, "lastro"));
     }
 
     #[test]
