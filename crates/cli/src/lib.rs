@@ -110,9 +110,12 @@ enum Cmd {
         #[arg(long)]
         home: Option<PathBuf>,
     },
-    /// A feature: branch `feat/<name>` from the base branch, checked out in its own folder
-    /// (`<home>-worktrees\<repo>-<name>`), and claude or codex opened there. With `--done`, its end: the folder goes
-    /// when nothing in it is uncommitted, the branch when the base holds it.
+    /// The one door for a new branch: branch `<kind>/<name>` (`feat` by default) from the base branch, checked out in
+    /// its own folder (`<home>\worktrees\<org>_<repo>_<name>`) with its submodules, and claude or codex opened there.
+    /// `--check` only asks: it says whether the branch may be made now and makes nothing. Refused while the
+    /// repository has a finished worktree that can be removed or a record without a folder (`sounding worktrees
+    /// --finish` removes them), three open, or a branch of that name here or on the remote.
+    /// With `--done`, its end: the folder goes when nothing in it is uncommitted, the branch when the base holds it.
     Feature {
         name: String,
         /// The repository: a folder, `<org>/<repo>` or a repository name; the current folder's by default.
@@ -126,6 +129,13 @@ enum Cmd {
         /// claude, codex or none.
         #[arg(long)]
         harness: Option<String>,
+        /// The kind of branch, its prefix: feat, fix, chore, docs, refactor, test or perf.
+        #[arg(long, default_value = "feat")]
+        kind: String,
+        /// Only ask: says whether the branch may be made now and what would be made, and makes nothing. Exit code 1
+        /// when it may not.
+        #[arg(long)]
+        check: bool,
     },
     /// Repositories as `gh repo` handles them, each one in its place `<destination>\<org>\<repo>`.
     Repo {
@@ -148,10 +158,18 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SessionsCmd>,
     },
-    /// The worktrees of a repository: branch, uncommitted files, whether the base holds it.
+    /// The worktrees of a repository: branch, state (`abierto`, `terminado`: nothing uncommitted and the branch on its
+    /// remote, or `sin carpeta`), uncommitted files, whether the base holds it. `--all`: those of every repository
+    /// under the home, with the totals. `--finish` removes the finished ones and the records without a folder (of
+    /// one repository, or of all with `--all`); an open one is never touched and the branches stay. A worktree
+    /// exists only while its feature is worked on: `sounding feature` refuses a new one while a finished one stays.
     Worktrees {
         #[arg(long)]
         repo: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        finish: bool,
         #[arg(long)]
         json: bool,
     },
@@ -454,6 +472,9 @@ enum SessionsCmd {
         /// Print the commands and open nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The shell the tab runs the harness in: powershell or cmd. It stays open when the harness ends.
+        #[arg(long, default_value = "powershell")]
+        shell: String,
     },
 }
 
@@ -997,15 +1018,21 @@ fn execute(cli: Cli) -> Result<()> {
             from,
             done,
             harness,
+            kind,
+            check,
         } => {
             let home = newproject::home(&db, None).ok();
             workspace::feature(
                 home.as_deref(),
                 repo.as_deref(),
                 &name,
-                from.as_deref(),
-                done,
-                harness.as_deref(),
+                &workspace::FeatureAsk {
+                    from: from.as_deref(),
+                    done,
+                    harness: harness.as_deref(),
+                    kind: &kind,
+                    check,
+                },
             )?;
         }
         Cmd::Repo { cmd } => match cmd {
@@ -1054,20 +1081,30 @@ fn execute(cli: Cli) -> Result<()> {
                     all,
                     force,
                     dry_run,
+                    shell,
                 } => sessions::Action::Open {
                     names,
                     all,
                     force,
                     dry_run,
+                    shell,
                 },
             };
-            println!("{}", sessions::run(&idx, action)?);
+            let said = sessions::run(&idx, action)?;
+            if !said.is_empty() {
+                println!("{said}");
+            }
         }
-        Cmd::Worktrees { repo, json } => {
+        Cmd::Worktrees {
+            repo,
+            all,
+            finish,
+            json,
+        } => {
             let home = newproject::home(&db, None).ok();
             println!(
                 "{}",
-                workspace::worktrees(home.as_deref(), repo.as_deref(), json)?
+                workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json)?
             );
         }
         Cmd::Janitor {

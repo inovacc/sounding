@@ -50,18 +50,36 @@ pub fn resolve_repo(home: Option<&Path>, given: Option<&str>) -> Result<PathBuf>
     }
 }
 
-/// `sounding feature <name>`: the branch `feat/<name>` and its folder; with `done`, the end of it.
+/// What `sounding feature` was asked besides the repository and the name.
+#[derive(Clone, Copy)]
+pub struct FeatureAsk<'a> {
+    pub from: Option<&'a str>,
+    pub done: bool,
+    pub harness: Option<&'a str>,
+    /// The branch's kind, its prefix.
+    pub kind: &'a str,
+    /// Only answer whether the branch may be made.
+    pub check: bool,
+}
+
+/// `sounding feature <name>`: the branch `<kind>/<name>` and its folder; with `check`, only whether it may be made;
+/// with `done`, the end of it.
 ///
 /// # Errors
-/// Fails when the repository cannot be found or git fails.
+/// Fails when the repository cannot be found, the branch is refused, or git fails.
 pub fn feature(
     home: Option<&Path>,
     repo: Option<&str>,
     name: &str,
-    from: Option<&str>,
-    done: bool,
-    harness: Option<&str>,
+    ask: &FeatureAsk<'_>,
 ) -> Result<()> {
+    let FeatureAsk {
+        from,
+        done,
+        harness,
+        kind,
+        check,
+    } = *ask;
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     if done {
@@ -91,13 +109,44 @@ pub fn feature(
             .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees")),
     };
     let name = project::slug(name);
-    let f = worktree::start(&repo, &name, from, &root)?;
+    if check {
+        // the consultation: what would be made and whether it may be, nothing changed
+        let v = worktree::consult(&repo, &name, kind, from, &root)?;
+        match &v.refusal {
+            None => println!(
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
+                v.branch,
+                v.folder.display(),
+                v.base,
+                path.display()
+            ),
+            Some(why) => {
+                println!("no  {}: {why}", v.branch);
+                bail!("Sounding no deja crear {} ahora", v.branch);
+            }
+        }
+        return Ok(());
+    }
+    let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
     println!(
         "feature  {}  en {}  desde {}",
         f.branch.as_deref().unwrap_or(""),
         f.path.display(),
         from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
     );
+    if f.path.join(".gitmodules").is_file() {
+        // a worktree starts with its submodules empty: the build needs them
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&f.path)
+            .args(["submodule", "update", "--init", "--recursive"])
+            .status();
+        match st {
+            Ok(s) if s.success() => println!("submódulos traídos"),
+            Ok(s) => println!("los submódulos no se trajeron (git terminó con {s}): corre «git submodule update --init --recursive» en la carpeta"),
+            Err(e) => println!("los submódulos no se trajeron ({e}): corre «git submodule update --init --recursive» en la carpeta"),
+        }
+    }
     if let Some(h @ ("claude" | "codex")) = harness.map(str::to_lowercase).as_deref() {
         crate::newproject::launch(h, &f.path)?;
     }
@@ -109,7 +158,16 @@ pub fn feature(
 ///
 /// # Errors
 /// Fails when the repository cannot be found or read.
-pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<String> {
+pub fn worktrees(
+    home: Option<&Path>,
+    repo: Option<&str>,
+    all: bool,
+    finish: bool,
+    json: bool,
+) -> Result<String> {
+    if all || finish {
+        return worktrees_of_many(home, repo, all, finish, json);
+    }
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     let list = worktree::list(&repo)?;
@@ -132,9 +190,10 @@ pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<
             }
         };
         out.push_str(&format!(
-            "  {:<36} {:<32} {:<16} {}\n",
+            "  {:<44} {:<32} {:<12} {:<16} {}\n",
             f.name,
             f.branch.as_deref().unwrap_or("-"),
+            f.state(),
             state,
             if f.merged {
                 "ya en la base".to_owned()
@@ -147,6 +206,144 @@ pub fn worktrees(home: Option<&Path>, repo: Option<&str>, json: bool) -> Result<
         out.push_str("  (ningún worktree)\n");
     }
     Ok(out)
+}
+
+/// One line of the worktree listing: state, name, branch and, when there is one, a note.
+fn row(state: &str, name: &str, branch: &str, note: &str) -> String {
+    format!("  {state:<12} {name:<44} {branch:<34} {note}")
+        .trim_end()
+        .to_owned()
+        + "\n"
+}
+
+/// How a repository is named in the listing: `<org>/<repo>` under the home, else its folder.
+fn repo_label(home: Option<&Path>, repo: &Path) -> String {
+    home.and_then(|h| repo.strip_prefix(h).ok())
+        .unwrap_or(repo)
+        .display()
+        .to_string()
+        .replace('\\', "/")
+}
+
+/// The worktree's folder name and its branch, from what a removal is logged as (`<branch>@<folder>`, or the record's
+/// name alone for a record with no folder).
+fn removed_parts(what: &str) -> (String, String) {
+    match what.rsplit_once('@') {
+        Some((branch, path)) => (
+            path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+            branch.to_owned(),
+        ),
+        None => (what.to_owned(), "(sin carpeta)".to_owned()),
+    }
+}
+
+/// A refusal's reason without the folder it repeats and without its closing «el worktree se queda».
+fn short_reason(reason: &str, path: &Path) -> String {
+    let r = reason.replace(&format!("{} ", path.display()), "");
+    r.trim_end_matches(": el worktree se queda")
+        .trim_start_matches("tiene ")
+        .to_owned()
+}
+
+/// `sounding worktrees --all` and `--finish`: every worktree of the repositories named (one, or all under the home)
+/// with its state; with `finish`, the finished ones and the records without a folder are removed first and each act
+/// and refusal is named.
+fn worktrees_of_many(
+    home: Option<&Path>,
+    repo: Option<&str>,
+    all: bool,
+    finish: bool,
+    json: bool,
+) -> Result<String> {
+    let paths: Vec<PathBuf> = if all {
+        let home =
+            home.context("--all necesita tu carpeta de proyectos (sounding projects --set-home)")?;
+        project::orgs(home)
+            .into_iter()
+            .flat_map(|o| o.repos)
+            .map(|r| r.path)
+            .collect()
+    } else {
+        vec![resolve_repo(home, repo)?]
+    };
+    let now = now();
+    let mut out = String::new();
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let (mut open, mut finished, mut missing, mut removed, mut refused) = (0, 0, 0, 0, 0);
+    for p in &paths {
+        // a linked worktree that sits among the repositories is its repository's, listed there
+        if p.join(".git").is_file() {
+            continue;
+        }
+        let mut acts = janitor::Acts::default();
+        if finish {
+            match janitor::finish(p, now) {
+                Ok(a) => acts = a,
+                Err(e) => out.push_str(&format!("{}: {e}\n", p.display())),
+            }
+        }
+        let Ok(list) = worktree::main_repository(p).and_then(|r| worktree::list(&r)) else {
+            continue;
+        };
+        if list.is_empty() && acts.is_empty() {
+            continue;
+        }
+        removed += acts.done.len();
+        refused += acts.refused.len();
+        out.push_str(&format!("{}\n", repo_label(home, p)));
+        for a in &acts.done {
+            let (name, branch) = removed_parts(&a.what);
+            out.push_str(&row("quitado", &name, &branch, ""));
+        }
+        for f in &list {
+            match f.state() {
+                "abierto" => open += 1,
+                "terminado" => finished += 1,
+                _ => missing += 1,
+            }
+            // a finished one that stayed is named once, with why
+            let why = acts
+                .refused
+                .iter()
+                .find(|r| r.what.starts_with(&format!("worktree {} (", f.name)))
+                .map(|r| short_reason(&r.reason, &f.path));
+            out.push_str(&row(
+                if why.is_some() { "se queda" } else { f.state() },
+                &f.name,
+                f.branch
+                    .as_deref()
+                    .filter(|b| *b != "HEAD")
+                    .unwrap_or("(sin rama)"),
+                why.as_deref().unwrap_or(""),
+            ));
+            rows.push(serde_json::json!({
+                "repo": p, "name": f.name, "path": f.path, "branch": f.branch, "state": f.state(),
+                "kept": why,
+            }));
+        }
+    }
+    if json {
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "worktrees": rows, "open": open, "finished": finished, "missing": missing,
+            "removed": removed, "refused": refused,
+        }))?);
+    }
+    let total = open + finished + missing;
+    let head = if finish {
+        format!(
+            "quitados: {removed}    se quedan con motivo: {refused}\nahora hay {total}: {open} abiertos, {finished} terminados, {missing} sin carpeta\n\n"
+        )
+    } else {
+        format!(
+            "{total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta{}\n\n",
+            if finished + missing > 0 {
+                " («sounding worktrees --all --finish» quita los terminados y los registros sin carpeta)"
+            } else {
+                ""
+            }
+        )
+    };
+    Ok(format!("{head}{out}").trim_end().to_owned())
 }
 
 fn now() -> i64 {
@@ -544,6 +741,42 @@ const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y q
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_listing_line_names_the_folder_once_and_the_reason_without_its_path() {
+        assert_eq!(
+            removed_parts("feat/dot-folders@B:/platform-worktrees/almanac-dotfolders"),
+            (
+                "almanac-dotfolders".to_owned(),
+                "feat/dot-folders".to_owned()
+            )
+        );
+        assert_eq!(
+            removed_parts("lost-record"),
+            ("lost-record".to_owned(), "(sin carpeta)".to_owned())
+        );
+        let path = Path::new("B:/wt/app-x");
+        assert_eq!(
+            short_reason(
+                "B:/wt/app-x tiene archivos que git ignora y ningún build rehace (tmp/): el worktree se queda",
+                path
+            ),
+            "archivos que git ignora y ningún build rehace (tmp/)"
+        );
+        assert_eq!(short_reason("bloqueado", path), "bloqueado");
+        assert_eq!(
+            repo_label(
+                Some(Path::new("B:/platform")),
+                Path::new("B:/platform/inovacc/almanac")
+            ),
+            "inovacc/almanac"
+        );
+        let line = row("abierto", "app-x", "feat/x", "");
+        assert_eq!(
+            line,
+            format!("  {:<12} {:<44} feat/x\n", "abierto", "app-x")
+        );
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sounding-ws-{name}-{}", std::process::id()));
