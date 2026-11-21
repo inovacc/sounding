@@ -30,7 +30,7 @@ pub fn destination(idx: &Index, given: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
-fn client() -> Result<github::Client> {
+pub(crate) fn client() -> Result<github::Client> {
     let token = github::auth::token_for_host("github.com")
         .context("leyendo la sesión de GitHub")?
         .context("no hay sesión de GitHub en esta máquina (gh auth login)")?;

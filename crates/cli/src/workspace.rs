@@ -65,22 +65,7 @@ pub fn feature(
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     if done {
-        let d = worktree::done(&repo, name)?;
-        println!(
-            "{}: carpeta {}, rama {}",
-            d.worktree,
-            if d.removed_folder {
-                "quitada"
-            } else {
-                "se queda"
-            },
-            d.deleted_branch
-                .as_deref()
-                .map_or_else(|| "se queda".to_owned(), |b| format!("{b} borrada"))
-        );
-        for k in &d.kept {
-            println!("  {k}");
-        }
+        println!("{}", done_lines(&worktree::done(&repo, name)?));
         return Ok(());
     }
     let root = match home {
@@ -103,6 +88,354 @@ pub fn feature(
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())
+}
+
+/// What `--done` says: the folder and the branch, then each reason something stayed.
+fn done_lines(d: &worktree::Done) -> String {
+    let mut s = format!(
+        "{}: carpeta {}, rama {}",
+        d.worktree,
+        if d.removed_folder {
+            "quitada"
+        } else {
+            "se queda"
+        },
+        d.deleted_branch
+            .as_deref()
+            .map_or_else(|| "se queda".to_owned(), |b| format!("{b} borrada"))
+    );
+    for k in &d.kept {
+        s.push_str("\n  ");
+        s.push_str(k);
+    }
+    s
+}
+
+/// A pull request as `--deliver` needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrInfo {
+    pub number: u64,
+    pub url: String,
+}
+
+/// An open pull request whose head branch is the one asked about, and where that head lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPr {
+    pub info: PrInfo,
+    /// The owner of the head repository; `None` when GitHub does not say (a deleted fork).
+    pub head_owner: Option<String>,
+    /// The head is in another repository (a fork).
+    pub cross_repository: bool,
+}
+
+/// A branch or base name git could read as an option, or that is empty.
+fn check_ref(what: &str, name: &str) -> Result<()> {
+    if name.is_empty() || name.starts_with('-') {
+        bail!("{what} «{name}» no es un nombre de rama que se pueda pasar a git");
+    }
+    Ok(())
+}
+
+/// What `--deliver` asks of GitHub; the real one is [`GithubForge`], the tests' is a fake.
+pub trait Forge {
+    /// The owner of the repository the branch is delivered in.
+    fn owner(&self) -> &str;
+
+    /// The open pull requests whose head branch is named `branch`, wherever their head lives.
+    ///
+    /// # Errors
+    /// GitHub could not be asked.
+    fn open_prs(&self, branch: &str) -> Result<Vec<OpenPr>>;
+
+    /// Opens a pull request of `branch` into `base`.
+    ///
+    /// # Errors
+    /// GitHub refused.
+    fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo>;
+
+    /// Merges pull request `number` with a merge commit.
+    ///
+    /// # Errors
+    /// GitHub refused (checks, conflicts, reviews); its reason is in the error.
+    fn merge(&self, number: u64) -> Result<()>;
+}
+
+/// [`Forge`] over the shared `github` client.
+pub struct GithubForge {
+    client: github::Client,
+    repo: github::Repository,
+}
+
+impl GithubForge {
+    /// # Errors
+    /// No GitHub session, or `origin` is not a GitHub address.
+    pub fn new(origin: &str) -> Result<Self> {
+        let repo = github::Repository::from_remote(origin)
+            .with_context(|| format!("origin «{origin}» no es un repositorio de GitHub"))?;
+        Ok(Self {
+            client: crate::repocmd::client()?,
+            repo,
+        })
+    }
+}
+
+impl Forge for GithubForge {
+    fn owner(&self) -> &str {
+        self.repo.owner()
+    }
+
+    fn open_prs(&self, branch: &str) -> Result<Vec<OpenPr>> {
+        let opts = github::pr::PrListOptions {
+            head: Some(branch.to_owned()),
+            ..Default::default()
+        };
+        let list = self
+            .client
+            .pr_list(&self.repo, &opts)
+            .context("leyendo los pull requests en GitHub")?;
+        Ok(list
+            .prs
+            .into_iter()
+            .filter(|p| p.state == "OPEN" && p.head_ref_name == branch)
+            .map(|p| OpenPr {
+                head_owner: p.head_repository_owner.as_ref().map(|o| o.login.clone()),
+                cross_repository: p.is_cross_repository,
+                info: PrInfo {
+                    number: p.number,
+                    url: p.url,
+                },
+            })
+            .collect())
+    }
+
+    fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo> {
+        let mut spec = github::pr_write::PrCreate::new(title, branch, base);
+        spec.body = Some(body.to_owned());
+        let c = self
+            .client
+            .pr_create(&self.repo, &spec)
+            .context("abriendo el pull request")?;
+        Ok(PrInfo {
+            number: c.number,
+            url: c.url,
+        })
+    }
+
+    fn merge(&self, number: u64) -> Result<()> {
+        use github::pr_write::{MergeMethod, MergeOptions, MergeResult};
+        let n = github::tracker::PullNumber::new(number)?;
+        let out = self
+            .client
+            .pr_merge(&self.repo, n, &MergeOptions::now(MergeMethod::Merge))?;
+        match out.result {
+            MergeResult::Merged { .. } | MergeResult::AlreadyMerged => Ok(()),
+            other => bail!("GitHub no fusionó: {other:?}"),
+        }
+    }
+}
+
+/// The URL of `origin` in the repository at `path`.
+///
+/// # Errors
+/// The folder is not a repository or has no `origin`.
+pub fn origin_url(path: &Path) -> Result<String> {
+    let repo = worktree::main_repository(path)?;
+    let remote = repo
+        .find_remote("origin")
+        .context("el repositorio no tiene origin")?;
+    remote
+        .url()
+        .map(str::to_owned)
+        .context("la dirección de origin no se lee")
+}
+
+/// Runs `git` in `dir` and returns its output, or git's own message when it refuses.
+fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("git {}", args.join(" ")))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    bail!("git {}: {err}", args.join(" "))
+}
+
+/// The subjects of the commits of `branch` that `base` does not hold, oldest first.
+fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<Vec<String>> {
+    let tip = repo
+        .find_branch(branch, git2::BranchType::Local)?
+        .get()
+        .peel_to_commit()?
+        .id();
+    let base_ref = if repo
+        .find_reference(&format!("refs/remotes/origin/{base}"))
+        .is_ok()
+    {
+        format!("refs/remotes/origin/{base}")
+    } else {
+        format!("refs/heads/{base}")
+    };
+    let mut walk = repo.revwalk()?;
+    walk.push(tip)?;
+    walk.hide_ref(&base_ref)?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)?;
+    let mut out = Vec::new();
+    for oid in walk {
+        let c = repo.find_commit(oid?)?;
+        out.push(c.summary().unwrap_or("").to_owned());
+    }
+    Ok(out)
+}
+
+/// `sounding feature <name> --deliver [--merge]`: the end of a feature in one command. The worktree must be clean and
+/// its branch pushed (this never pushes). An open pull request of the branch is reused, else one is opened against the
+/// base; with `merge` it is merged, the base checkout is brought up to date and indexed again; then what `--done`
+/// does. A refused merge stops with the worktree untouched.
+///
+/// # Errors
+/// The feature is not found, has uncommitted files or an unpushed branch, GitHub or git refuses a step that stops the
+/// delivery, or the repository cannot be read.
+pub fn deliver(
+    home: Option<&Path>,
+    repo: Option<&str>,
+    name: &str,
+    merge: bool,
+    forge: &dyn Forge,
+    idx: &mut index::Index,
+) -> Result<String> {
+    let path = resolve_repo(home, repo)?;
+    let main = worktree::main_repository(&path)?;
+    let all = worktree::list(&main)?;
+    let suffix = format!("-{name}");
+    let f = all
+        .iter()
+        .find(|f| f.name == name || f.name.ends_with(&suffix))
+        .with_context(|| format!("no hay un worktree «{name}»"))?;
+    let Some(branch) = f.branch.clone().filter(|_| !f.missing) else {
+        bail!("el worktree {} no tiene carpeta o rama que entregar", f.name);
+    };
+    match f.dirty {
+        Some(0) => {}
+        Some(n) => bail!(
+            "{} tiene {n} archivos sin commit: confírmalos antes de entregar",
+            f.path.display()
+        ),
+        None => bail!("no se pudo leer {}", f.path.display()),
+    }
+    let main_dir = main
+        .workdir()
+        .map(Path::to_path_buf)
+        .context("el repositorio no tiene carpeta de trabajo")?;
+    let tip = main
+        .find_branch(&branch, git2::BranchType::Local)?
+        .get()
+        .peel_to_commit()?
+        .id()
+        .to_string();
+    let base = worktree::base_branch(&main);
+    check_ref("la rama", &branch)?;
+    check_ref("la base", &base)?;
+    let remote = git_in(
+        &main_dir,
+        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+    )?;
+    if remote.split_whitespace().next() != Some(tip.as_str()) {
+        bail!("la rama {branch} no está en origin con la misma punta: falta `git push origin {branch}`");
+    }
+    let mut lines = Vec::new();
+    // only a pull request whose head is in this repository: a fork's branch of the same name is someone else's
+    let own = forge.open_prs(&branch)?.into_iter().find(|p| {
+        !p.cross_repository
+            && p.head_owner
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case(forge.owner()))
+    });
+    let pr = if let Some(p) = own.map(|p| p.info) {
+        lines.push(format!("pull request: ya hay uno abierto, {}", p.url));
+        p
+    } else {
+        let subjects = subjects_ahead(&main, &branch, &base)?;
+        let title = main
+            .find_branch(&branch, git2::BranchType::Local)?
+            .get()
+            .peel_to_commit()?
+            .summary()
+            .unwrap_or(&branch)
+            .to_owned();
+        let p = forge.create_pr(&branch, &base, &title, &subjects.join("\n"))?;
+        lines.push(format!(
+            "pull request: abierto contra {base}, {}",
+            p.url
+        ));
+        p
+    };
+    if merge {
+        forge.merge(pr.number).map_err(|e| {
+            anyhow::anyhow!(
+                "GitHub no fusionó {}: {e:#}; el worktree no se tocó",
+                pr.url
+            )
+        })?;
+        lines.push(format!("fusión: {} fusionado con un merge commit", pr.url));
+        let clean = {
+            let mut o = git2::StatusOptions::new();
+            o.include_untracked(true).include_ignored(false);
+            main.statuses(Some(&mut o))?.is_empty()
+        };
+        let on_base = main
+            .head()
+            .ok()
+            .and_then(|h| h.shorthand().map(str::to_owned))
+            .as_deref()
+            == Some(base.as_str());
+        if clean && on_base {
+            let step = git_in(&main_dir, &[
+                    "pull",
+                    "--ff-only",
+                    "origin",
+                    &format!("refs/heads/{base}"),
+                ],
+            )
+                .and_then(|_| git_in(&main_dir, &["submodule", "update", "--init"]));
+            lines.push(match step {
+                Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
+                Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
+            });
+        } else {
+            lines.push(format!(
+                "checkout base: se salta, {}",
+                if clean {
+                    format!("no está en {base}")
+                } else {
+                    "tiene cambios sin commit".to_owned()
+                }
+            ));
+        }
+    }
+    lines.push(format!(
+        "worktree: {}",
+        done_lines(&worktree::done(&main, name)?)
+    ));
+    if merge {
+        let mut seen = crate::ScanOutcome::default();
+        crate::store_read(
+            idx,
+            &main_dir,
+            &crate::read_repo(&main_dir, git::ScanLimits::default()),
+            &mut seen,
+        )?;
+        lines.push(if seen.indexed > 0 {
+            "índice: checkout base leído de nuevo".to_owned()
+        } else {
+            "índice: el checkout base no se pudo leer".to_owned()
+        });
+    }
+    Ok(lines.join("\n"))
 }
 
 /// `sounding worktrees`.
@@ -724,5 +1057,247 @@ mod tests {
         );
         assert_eq!(v["errors"][0]["error"], failure.to_string(), "{v:#}");
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// What the fake GitHub knows and was asked.
+    struct FakeForge {
+        open: Vec<OpenPr>,
+        refuse_merge: bool,
+        remote: PathBuf,
+        created: std::cell::RefCell<Vec<(String, String, String, String)>>,
+        merges: std::cell::Cell<u32>,
+    }
+
+    impl FakeForge {
+        fn new(remote: &Path, open: Option<PrInfo>, refuse_merge: bool) -> Self {
+            Self {
+                open: open
+                    .map(|info| OpenPr {
+                        info,
+                        head_owner: Some("Acme".into()),
+                        cross_repository: false,
+                    })
+                    .into_iter()
+                    .collect(),
+                refuse_merge,
+                remote: remote.to_path_buf(),
+                created: std::cell::RefCell::default(),
+                merges: std::cell::Cell::new(0),
+            }
+        }
+
+        /// An open pull request of the same branch name from somebody's fork.
+        fn with_fork_pr(mut self, info: PrInfo) -> Self {
+            self.open.push(OpenPr {
+                info,
+                head_owner: Some("stranger".into()),
+                cross_repository: true,
+            });
+            self
+        }
+    }
+
+    impl Forge for FakeForge {
+        fn owner(&self) -> &str {
+            "acme"
+        }
+        fn open_prs(&self, _: &str) -> Result<Vec<OpenPr>> {
+            Ok(self.open.clone())
+        }
+        fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo> {
+            self.created
+                .borrow_mut()
+                .push((branch.into(), base.into(), title.into(), body.into()));
+            Ok(PrInfo {
+                number: 7,
+                url: "https://example.invalid/pull/7".into(),
+            })
+        }
+        fn merge(&self, _: u64) -> Result<()> {
+            self.merges.set(self.merges.get() + 1);
+            if self.refuse_merge {
+                bail!("checks pendientes");
+            }
+            // the branch holds the base, so merging it is moving the base to its tip
+            git_in(
+                &self.remote,
+                &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+            )?;
+            Ok(())
+        }
+    }
+
+    /// A bare remote, a main checkout on `main` pushed to it, and a worktree `feat/login` with one commit. Returns
+    /// `(base, main checkout, worktree folder, remote)`; the branch is not pushed.
+    fn delivery(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = scratch(name);
+        let remote = base.join("remote.git");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.bare(true).initial_head("main");
+        git2::Repository::init_opts(&remote, &o).expect("bare");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        repo.remote("origin", &remote.to_string_lossy())
+            .expect("origin");
+        git_in(&dir, &["push", "origin", "main"]).expect("push main");
+        let f = worktree::start(&repo, "login", None, &base.join("wts")).expect("start");
+        let wt = git2::Repository::open(&f.path).expect("open wt");
+        commit(&wt, &f.path, "login.txt");
+        (base, dir, f.path, remote)
+    }
+
+    fn deliver_in(
+        dir: &Path,
+        merge: bool,
+        forge: &FakeForge,
+        idx: &mut index::Index,
+    ) -> Result<String> {
+        deliver(None, Some(&dir.to_string_lossy()), "login", merge, forge, idx)
+    }
+
+    #[test]
+    fn deliver_refuses_uncommitted_files_and_an_unpushed_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-refuse");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let err = deliver_in(&dir, false, &forge, &mut idx).expect_err("unpushed");
+        assert!(format!("{err}").contains("git push"), "{err}");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        fs::write(wt.join("loose.txt"), "x").expect("write");
+        let err = deliver_in(&dir, false, &forge, &mut idx).expect_err("dirty");
+        assert!(format!("{err}").contains("sin commit"), "{err}");
+        assert!(forge.created.borrow().is_empty() && wt.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_opens_a_pull_request_or_reuses_the_open_one() {
+        let (base, dir, wt, remote) = delivery("deliver-pr");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        {
+            let created = forge.created.borrow();
+            assert_eq!(created.len(), 1, "{said}");
+            assert_eq!(created[0].0, "feat/login");
+            assert_eq!(created[0].1, "main");
+            assert_eq!(created[0].2, "c");
+            assert_eq!(created[0].3, "c", "the commits the base lacks, one per line");
+        }
+        assert!(said.contains("pull/7"), "{said}");
+        let _ = fs::remove_dir_all(&base);
+
+        let (base, dir, wt, remote) = delivery("deliver-reuse");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let open = PrInfo {
+            number: 3,
+            url: "https://example.invalid/pull/3".into(),
+        };
+        let forge = FakeForge::new(&remote, Some(open), false);
+        let said = deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        assert!(forge.created.borrow().is_empty(), "{said}");
+        assert!(said.contains("pull/3"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_without_merge_removes_the_worktree_and_keeps_the_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-nomerge");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        assert_eq!(forge.merges.get(), 0);
+        assert!(!wt.exists(), "{said}");
+        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(said.contains("se queda"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_with_merge_updates_the_base_and_removes_worktree_and_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-merge");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert_eq!(forge.merges.get(), 1);
+        assert!(dir.join("login.txt").exists(), "base fast-forwarded: {said}");
+        assert!(!wt.exists(), "{said}");
+        assert!(!has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert_eq!(idx.repositories().expect("rows").len(), 1, "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_with_a_refused_merge_leaves_the_worktree() {
+        let (base, dir, wt, remote) = delivery("deliver-refused");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, true);
+        let err = deliver_in(&dir, true, &forge, &mut idx).expect_err("refused");
+        assert!(format!("{err}").contains("checks pendientes"), "{err}");
+        assert!(wt.exists());
+        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(!dir.join("login.txt").exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_does_not_reuse_a_pull_request_from_a_fork_with_the_same_branch_name() {
+        let (base, dir, wt, remote) = delivery("deliver-fork");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let fork = PrInfo {
+            number: 9,
+            url: "https://example.invalid/pull/9".into(),
+        };
+        let forge = FakeForge::new(&remote, None, false).with_fork_pr(fork);
+        let said = deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        assert_eq!(forge.created.borrow().len(), 1, "{said}");
+        assert!(
+            said.contains("pull/7") && !said.contains("pull/9"),
+            "{said}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_skips_a_dirty_base_checkout_and_keeps_the_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-dirtybase");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        fs::write(dir.join("loose.txt"), "x").expect("write");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("checkout base: se salta"), "{said}");
+        assert!(!dir.join("login.txt").exists(), "{said}");
+        assert!(!wt.exists(), "the worktree goes by --done's rules: {said}");
+        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_reports_a_base_that_cannot_fast_forward_and_keeps_the_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-diverged");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let main = git2::Repository::open(&dir).expect("open");
+        commit(&main, &dir, "local-only.txt");
+        drop(main);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("no se pudo poner al día"), "{said}");
+        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_name_that_git_would_read_as_an_option_is_refused() {
+        assert!(check_ref("la rama", "-delete").is_err());
+        assert!(check_ref("la base", "").is_err());
+        assert!(check_ref("la base", "main").is_ok());
     }
 }
