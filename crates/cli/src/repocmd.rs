@@ -227,6 +227,346 @@ pub fn clone(idx: &mut Index, arg: &str, dest: &Path) -> Result<String> {
     Ok(s)
 }
 
+/// What a move asks of GitHub; the real one is [`GithubTransfer`], the tests' is a fake.
+pub trait Transfer {
+    /// Asks GitHub to hand `org/repo` to `to`.
+    ///
+    /// # Errors
+    /// GitHub refused or could not be reached.
+    fn transfer(&self, org: &str, repo: &str, to: &str) -> Result<()>;
+
+    /// Returns once `to/repo` answers on GitHub.
+    ///
+    /// # Errors
+    /// It did not answer in time.
+    fn wait_ready(&self, to: &str, repo: &str) -> Result<()>;
+}
+
+/// [`Transfer`] over the shared `github` client: `POST /repos/{org}/{repo}/transfer`, then `GET /repos/{to}/{repo}`
+/// every 2 s for up to 30 s.
+pub struct GithubTransfer(github::Client);
+
+impl GithubTransfer {
+    /// # Errors
+    /// No GitHub session on this machine.
+    pub fn new() -> Result<Self> {
+        Ok(Self(client()?))
+    }
+}
+
+impl Transfer for GithubTransfer {
+    fn transfer(&self, org: &str, repo: &str, to: &str) -> Result<()> {
+        self.0
+            .api()
+            .post::<serde_json::Value>(
+                &format!("repos/{org}/{repo}/transfer"),
+                &serde_json::json!({ "new_owner": to }),
+            )
+            .map(|_| ())
+            .with_context(|| format!("GitHub no aceptó la transferencia de {org}/{repo} a {to}"))
+    }
+
+    fn wait_ready(&self, to: &str, repo: &str) -> Result<()> {
+        let started = std::time::Instant::now();
+        loop {
+            if self
+                .0
+                .api()
+                .get::<serde_json::Value>(&format!("repos/{to}/{repo}"), &[])
+                .is_ok()
+            {
+                return Ok(());
+            }
+            if started.elapsed() >= std::time::Duration::from_secs(30) {
+                bail!("{to}/{repo} no respondió en 30 s");
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
+/// The [`Transfer`] of a `--dry-run`, which never reaches GitHub: it has no session to ask for and refuses any call.
+pub struct NoTransfer;
+
+impl Transfer for NoTransfer {
+    fn transfer(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        bail!("--dry-run no habla con GitHub")
+    }
+
+    fn wait_ready(&self, _: &str, _: &str) -> Result<()> {
+        bail!("--dry-run no habla con GitHub")
+    }
+}
+
+/// `url` with its GitHub owner segment replaced by `to`, the form kept (https, scp-like or ssh). `None` when `url`
+/// has no `github.com/<owner>/` or `github.com:<owner>/` in it.
+fn retarget_origin(url: &str, to: &str) -> Option<String> {
+    let host = url.to_ascii_lowercase().find("github.com")? + "github.com".len();
+    let rest = url.get(host..)?;
+    rest.chars().next().filter(|c| matches!(c, '/' | ':'))?;
+    let owner = rest[1..].find('/')?;
+    Some(format!("{}{}{to}{}", &url[..host], &rest[..1], &rest[1 + owner..]))
+}
+
+/// The lowercase, backslash form of `p`, for comparing roots the way Windows does.
+fn folded(p: &str) -> String {
+    p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Whether `path` is `root` or inside it.
+fn is_under(path: &str, root: &str) -> bool {
+    let (p, r) = (folded(path), folded(root));
+    p == r || p.starts_with(&format!("{r}\\"))
+}
+
+/// Why the working tree at `root` cannot move, if it cannot: uncommitted or untracked files, or a linked worktree.
+fn blocked(root: &Path) -> Result<Option<String>> {
+    let repo =
+        git2::Repository::open(root).with_context(|| format!("abriendo {}", root.display()))?;
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).include_ignored(false);
+    let n = repo.statuses(Some(&mut opts))?.len();
+    if n > 0 {
+        return Ok(Some(format!(
+            "{} tiene {n} archivos sin confirmar o sin seguimiento: confírmalos o guárdalos primero",
+            root.display()
+        )));
+    }
+    let linked = repo.worktrees()?;
+    if !linked.is_empty() {
+        let names: Vec<&str> = linked.iter().flatten().collect();
+        return Ok(Some(format!(
+            "{} tiene worktrees abiertos ({}): ciérralos primero",
+            root.display(),
+            names.join(", ")
+        )));
+    }
+    Ok(None)
+}
+
+/// The lines (`path:line`, at most `max`) of the repository's own tracked text files that mention `needle`
+/// (case-insensitive). Submodule contents, binary files and files over 1 MB are skipped.
+fn mentions(root: &Path, needle: &str, max: usize) -> Vec<String> {
+    let Ok(repo) = git2::Repository::open(root) else {
+        return Vec::new();
+    };
+    let Ok(ix) = repo.index() else {
+        return Vec::new();
+    };
+    let needle = needle.to_lowercase();
+    let mut out = Vec::new();
+    for e in ix.iter() {
+        // 0o160000 is a submodule's own entry: its files are not this repository's
+        if e.mode == 0o160_000 {
+            continue;
+        }
+        let Ok(rel) = std::str::from_utf8(&e.path) else {
+            continue;
+        };
+        let file = root.join(rel);
+        let Ok(meta) = std::fs::metadata(&file) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > 1_000_000 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
+        };
+        if bytes.contains(&0) {
+            continue;
+        }
+        for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            if line.to_lowercase().contains(&needle) {
+                out.push(format!("{rel}:{}", i + 1));
+                if out.len() >= max {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `sounding repo move <org>/<repo> --to <new org>`: the repository changes organization. It is transferred on GitHub,
+/// its folder is renamed to `<parent of the org folder>\<new org>\<repo>`, `origin` points at the new address, the
+/// index drops the old rows and reads the new root, and the saved sessions in the old folder are pointed at the new
+/// one. With `dry_run` it only says what it would do. Everything is checked before GitHub is asked.
+///
+/// # Errors
+/// The repository is not in the index (or more than once), it has uncommitted files or a linked worktree, the target
+/// folder exists, GitHub refuses or does not answer, or a local step fails; the message says what was already done.
+pub fn move_repo(
+    idx: &mut Index,
+    arg: &str,
+    to: &str,
+    dry_run: bool,
+    gh: &dyn Transfer,
+) -> Result<String> {
+    let Some((org, repo)) = arg.split_once('/').filter(|(o, r)| {
+        !o.is_empty() && !r.is_empty() && !r.contains('/') && !o.contains(':') && !r.contains(':')
+    }) else {
+        bail!("«{arg}» no es <org>/<repo>");
+    };
+    if to.is_empty() || to.contains(['/', ':', '\\']) {
+        bail!("«{to}» no es una organización");
+    }
+    if org.eq_ignore_ascii_case(to) {
+        bail!("{org}/{repo} ya está en {to}: no hay nada que mover");
+    }
+    let roots = local_roots(idx)?.remove(&key_of(arg)).unwrap_or_default();
+    let old = match roots.as_slice() {
+        [one] => PathBuf::from(one),
+        [] => bail!("{arg} no está en el índice de esta máquina (sounding scan)"),
+        many => bail!("{arg} está más de una vez: {}", many.join(", ")),
+    };
+    let (Some(org_dir), Some(base)) = (old.parent(), old.parent().and_then(Path::parent)) else {
+        bail!("{} no está en <carpeta>\\<org>\\<repo>", old.display());
+    };
+    let layout_ok = org_dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(org))
+        && old
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(repo));
+    if !layout_ok {
+        bail!(
+            "{} no está en <carpeta>\\{org}\\{repo}: ponlo en su lugar antes de moverlo",
+            old.display()
+        );
+    }
+    let new = base.join(to).join(repo);
+    if new.exists() {
+        bail!("{} ya existe: no se mueve encima", new.display());
+    }
+    if let Some(why) = blocked(&old)? {
+        bail!("{why}");
+    }
+    let origin = {
+        let git_repo = git2::Repository::open(&old)?;
+        git_repo
+            .find_remote("origin")
+            .ok()
+            .and_then(|r| r.url().map(str::to_owned))
+            .context("el repositorio no tiene origin")?
+    };
+    let new_origin = retarget_origin(&origin, to)
+        .with_context(|| format!("origin «{origin}» no es una dirección de github.com"))?;
+    let old_s = old.to_string_lossy().into_owned();
+    let nested: Vec<(i64, String)> = idx
+        .repositories()?
+        .into_iter()
+        .filter(|r| is_under(&r.root, &old_s))
+        .map(|r| (r.id, r.root))
+        .collect();
+    let sessions = crate::sessions::repoint(idx, &old, &new, false)?;
+
+    if dry_run {
+        return Ok(format!(
+            "con --dry-run no se cambia nada. Se haría:\n  GitHub: transferir {arg} a {to}\n  carpeta: {} -> {}\n  origin: {origin} -> {new_origin}\n  índice: se olvidan {} filas bajo la carpeta vieja y se lee la nueva\n  sesiones guardadas que apuntarían a la nueva carpeta: {sessions}",
+            old.display(),
+            new.display(),
+            nested.len()
+        ));
+    }
+
+    gh.transfer(org, repo, to)?;
+    gh.wait_ready(to, repo).with_context(|| {
+        format!("se pidió la transferencia de {arg} a {to}, pero la carpeta local no se tocó")
+    })?;
+    std::fs::create_dir_all(base.join(to)).with_context(|| {
+        format!(
+            "creando {} (la transferencia ya se hizo)",
+            base.join(to).display()
+        )
+    })?;
+    std::fs::rename(&old, &new).with_context(|| {
+        format!(
+            "moviendo {} a {} (la transferencia ya se hizo)",
+            old.display(),
+            new.display()
+        )
+    })?;
+    // The folder moved: from here no step aborts the rest. Each failure is a line with the command that repairs it.
+    let mut failed: Vec<String> = Vec::new();
+    let repointed = crate::sessions::repoint(idx, &old, &new, true).unwrap_or_else(|e| {
+        failed.push(format!(
+            "sesiones guardadas: {e:#}; se repara con `sounding sessions remove <nombre>` y `sounding sessions add <nombre> {}`",
+            new.display()
+        ));
+        0
+    });
+    if let Err(e) = git2::Repository::open(&new)
+        .and_then(|r| r.remote_set_url("origin", &new_origin))
+    {
+        failed.push(format!(
+            "origin: {e}; se repara con `git -C {} remote set-url origin {new_origin}`",
+            new.display()
+        ));
+    }
+    let mut seen = ScanOutcome::default();
+    let mut re_read = 0usize;
+    for (id, root) in &nested {
+        if let Err(e) = idx.remove_repository(*id) {
+            failed.push(format!(
+                "índice: no se olvidó {root}: {e}; se repara con `sounding scan {}`",
+                new.display()
+            ));
+        }
+    }
+    for (_, root) in &nested {
+        let suffix = root.get(old_s.len()..).unwrap_or("");
+        let target = PathBuf::from(format!("{}{suffix}", new.display()));
+        if target.join(".git").exists() {
+            match store_read(
+                idx,
+                &target,
+                &read_repo(&target, git::ScanLimits::default()),
+                &mut seen,
+            ) {
+                Ok(()) => re_read += 1,
+                Err(e) => failed.push(format!(
+                    "índice: no se leyó {}: {e:#}; se repara con `sounding scan {}`",
+                    target.display(),
+                    target.display()
+                )),
+            }
+        }
+    }
+    let left = mentions(&new, arg, 20);
+    let mut s = format!(
+        "{arg} movido a {to}/{repo}\n  carpeta: {}\n  origin: {new_origin}\n  índice: {} filas viejas olvidadas, {re_read} leídas de nuevo ({} indexadas)\n  sesiones guardadas apuntadas a la nueva carpeta: {repointed}",
+        new.display(),
+        nested.len(),
+        seen.indexed
+    );
+    if re_read < nested.len() {
+        let _ = write!(
+            s,
+            "\n  {} repositorios anidados no se leyeron de nuevo: `sounding scan {}` los trae",
+            nested.len() - re_read,
+            new.display()
+        );
+    }
+    if left.is_empty() {
+        s.push_str("\n  ningún archivo propio menciona la dirección vieja");
+    } else {
+        let _ = write!(
+            s,
+            "\n  menciones de {arg} que quedan (máx. 20):\n    {}",
+            left.join("\n    ")
+        );
+    }
+    if !failed.is_empty() {
+        let _ = write!(
+            s,
+            "\n  pasos que fallaron:\n    {}",
+            failed.join("\n    ")
+        );
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +587,7 @@ mod tests {
         std::fs::write(root.join("a.txt"), "a\n").expect("write");
         let mut ix = repo.index().expect("index");
         ix.add_path(Path::new("a.txt")).expect("add");
+        ix.write().expect("write index");
         let tree = repo
             .find_tree(ix.write_tree().expect("tree"))
             .expect("tree");
@@ -310,5 +651,291 @@ mod tests {
             destination(&idx, Some(PathBuf::from(r"E:\x"))).expect("flag"),
             PathBuf::from(r"E:\x")
         );
+    }
+
+    struct Fake {
+        calls: std::cell::Cell<u32>,
+        refuse: bool,
+    }
+
+    impl Fake {
+        fn new(refuse: bool) -> Self {
+            Self {
+                calls: std::cell::Cell::new(0),
+                refuse,
+            }
+        }
+    }
+
+    impl Transfer for Fake {
+        fn transfer(&self, _: &str, _: &str, _: &str) -> Result<()> {
+            self.calls.set(self.calls.get() + 1);
+            if self.refuse {
+                bail!("GitHub dijo que no");
+            }
+            Ok(())
+        }
+        fn wait_ready(&self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn origin_of(root: &Path) -> String {
+        Repository::open(root)
+            .expect("open")
+            .find_remote("origin")
+            .expect("origin")
+            .url()
+            .expect("url")
+            .to_owned()
+    }
+
+    fn roots(idx: &Index) -> Vec<String> {
+        idx.repositories()
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.root)
+            .collect()
+    }
+
+    #[test]
+    fn the_origin_keeps_its_form_and_changes_its_owner() {
+        assert_eq!(
+            retarget_origin("https://github.com/Acme/Tool.git", "beta").as_deref(),
+            Some("https://github.com/beta/Tool.git")
+        );
+        assert_eq!(
+            retarget_origin("git@github.com:Acme/Tool.git", "beta").as_deref(),
+            Some("git@github.com:beta/Tool.git")
+        );
+        assert_eq!(
+            retarget_origin("ssh://git@github.com/Acme/Tool", "beta").as_deref(),
+            Some("ssh://git@github.com/beta/Tool")
+        );
+        assert_eq!(retarget_origin("https://example.com/a/b", "x"), None);
+    }
+
+    #[test]
+    fn a_move_changes_the_folder_origin_index_and_sessions() {
+        let base = scratch("move");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        // a tracked file that mentions the old address, committed so the tree is clean
+        std::fs::write(old.join("a.txt"), "see acme/tool\n").expect("write");
+        {
+        let repo = Repository::open(&old).expect("open");
+        let mut ix = repo.index().expect("ix");
+        ix.add_path(Path::new("a.txt")).expect("add");
+        ix.write().expect("write");
+        let tree = repo.find_tree(ix.write_tree().expect("tree")).expect("tree");
+        let parent = repo.head().expect("head").peel_to_commit().expect("c");
+        let sig = Signature::now("t", "t@t").expect("sig");
+        repo.commit(Some("HEAD"), &sig, &sig, "b", &tree, &[&parent])
+            .expect("commit");
+        }
+        crate::sessions::run(
+            &idx,
+            crate::sessions::Action::Add {
+                name: "tool".into(),
+                dir: old.clone(),
+                harness: "claude".into(),
+                args: vec![],
+            },
+        )
+        .expect("add session");
+
+        let fake = Fake::new(false);
+        let said = move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect("moved");
+        let new = base.join("beta").join("tool");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(new.join("a.txt").exists() && !old.exists(), "{said}");
+        assert_eq!(origin_of(&new), "https://github.com/beta/tool.git");
+        let held = roots(&idx);
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert!(folded(&held[0]).ends_with("beta\\tool"), "{held:?}");
+        let listed =
+            crate::sessions::run(&idx, crate::sessions::Action::List { json: true }).expect("list");
+        assert!(listed.contains("beta"), "{listed}");
+        assert!(!listed.contains("acme"), "{listed}");
+        assert!(said.contains("a.txt:1"), "the old address mention: {said}");
+    }
+
+    #[test]
+    fn uncommitted_files_refuse_the_move_and_nothing_changes() {
+        let base = scratch("dirty");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        std::fs::write(old.join("loose.txt"), "x").expect("write");
+        let fake = Fake::new(false);
+        let err = move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect_err("refused");
+        assert!(format!("{err}").contains("sin confirmar"), "{err}");
+        assert_eq!(fake.calls.get(), 0);
+        assert!(old.exists() && !base.join("beta").exists());
+        assert_eq!(origin_of(&old), "https://github.com/acme/tool.git");
+    }
+
+    #[test]
+    fn an_existing_target_folder_refuses_the_move() {
+        let base = scratch("taken");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        std::fs::create_dir_all(base.join("beta").join("tool")).expect("mkdir");
+        let fake = Fake::new(false);
+        let err = move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect_err("refused");
+        assert!(format!("{err}").contains("ya existe"), "{err}");
+        assert_eq!(fake.calls.get(), 0);
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn a_dry_run_changes_nothing_and_asks_nothing_of_github() {
+        let base = scratch("dry");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        let fake = Fake::new(false);
+        let said = move_repo(&mut idx, "acme/tool", "beta", true, &fake).expect("dry");
+        assert!(said.contains("dry-run"), "{said}");
+        assert_eq!(fake.calls.get(), 0);
+        assert!(old.exists() && !base.join("beta").exists());
+        assert_eq!(origin_of(&old), "https://github.com/acme/tool.git");
+        assert_eq!(roots(&idx).len(), 1);
+    }
+
+    #[test]
+    fn a_transfer_github_refuses_leaves_everything_as_it_was() {
+        let base = scratch("refused");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        let fake = Fake::new(true);
+        let err = move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect_err("refused");
+        assert!(format!("{err}").contains("dijo que no"), "{err}");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(old.exists() && !base.join("beta").exists());
+        assert_eq!(origin_of(&old), "https://github.com/acme/tool.git");
+        let held = roots(&idx);
+        assert_eq!(held.len(), 1);
+        assert!(folded(&held[0]).ends_with("acme\\tool"), "{held:?}");
+    }
+
+    /// A fake whose transfer succeeds and whose wait fails.
+    struct NeverReady;
+
+    impl Transfer for NeverReady {
+        fn transfer(&self, _: &str, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn wait_ready(&self, _: &str, _: &str) -> Result<()> {
+            bail!("no respondió")
+        }
+    }
+
+    fn session_dirs(idx: &Index) -> std::collections::BTreeMap<String, String> {
+        let text = crate::sessions::run(idx, crate::sessions::Action::List { json: true })
+            .expect("list");
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&text).expect("json");
+        rows.iter()
+            .filter(|r| r["saved"] == true)
+            .map(|r| {
+                (
+                    r["name"].as_str().expect("name").to_owned(),
+                    r["dir"].as_str().expect("dir").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn add_session(idx: &Index, name: &str, dir: &Path) {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        crate::sessions::run(
+            idx,
+            crate::sessions::Action::Add {
+                name: name.into(),
+                dir: dir.to_path_buf(),
+                harness: "claude".into(),
+                args: vec![],
+            },
+        )
+        .expect("add session");
+    }
+
+    #[test]
+    fn sessions_in_a_subfolder_follow_and_a_sibling_with_a_longer_name_does_not() {
+        let base = scratch("subsess");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        add_session(&idx, "sub", &old.join("docs"));
+        add_session(&idx, "sibling", &base.join("acme").join("tool-extra"));
+        move_repo(&mut idx, "acme/tool", "beta", false, &Fake::new(false)).expect("moved");
+        let dirs = session_dirs(&idx);
+        assert!(
+            folded(&dirs["sub"]).ends_with(r"beta\tool\docs"),
+            "{dirs:?}"
+        );
+        assert!(
+            folded(&dirs["sibling"]).ends_with(r"acme\tool-extra"),
+            "{dirs:?}"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_fails_after_the_transfer_leaves_everything_as_it_was() {
+        let base = scratch("noready");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        add_session(&idx, "one", &old);
+        let err =
+            move_repo(&mut idx, "acme/tool", "beta", false, &NeverReady).expect_err("timeout");
+        assert!(
+            format!("{err:#}").contains("la carpeta local no se tocó"),
+            "{err:#}"
+        );
+        assert!(old.exists() && !base.join("beta").exists());
+        assert_eq!(origin_of(&old), "https://github.com/acme/tool.git");
+        assert!(folded(&roots(&idx)[0]).ends_with(r"acme\tool"));
+        assert!(folded(&session_dirs(&idx)["one"]).ends_with(r"acme\tool"));
+    }
+
+    #[test]
+    fn a_nested_repository_is_indexed_under_the_new_root() {
+        let base = scratch("nested");
+        let old = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        std::fs::write(old.join(".git").join("info").join("exclude"), "sub\n").expect("exclude");
+        indexed(&mut idx, &old.join("sub"), "https://github.com/acme/sub.git");
+        assert_eq!(roots(&idx).len(), 2);
+        move_repo(&mut idx, "acme/tool", "beta", false, &Fake::new(false)).expect("moved");
+        let held: Vec<String> = roots(&idx).iter().map(|r| folded(r)).collect();
+        assert_eq!(held.len(), 2, "{held:?}");
+        assert!(held.iter().all(|r| r.contains(r"beta\tool")), "{held:?}");
+        assert!(held.iter().any(|r| r.ends_with(r"beta\tool\sub")), "{held:?}");
+    }
+
+    #[test]
+    fn only_small_text_files_are_searched_for_the_old_address() {
+        let base = scratch("mentions");
+        let root = base.join("acme").join("tool");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &root, "https://github.com/acme/tool.git");
+        let big = format!("acme/tool\n{}", "x".repeat(1_100_000));
+        std::fs::write(root.join("big.txt"), big).expect("big");
+        std::fs::write(root.join("bin.dat"), b"acme/tool\0\x01").expect("bin");
+        std::fs::write(root.join("small.txt"), "x\nsee ACME/Tool here\n").expect("small");
+        {
+            let repo = Repository::open(&root).expect("open");
+            let mut ix = repo.index().expect("ix");
+            for f in ["big.txt", "bin.dat", "small.txt"] {
+                ix.add_path(Path::new(f)).expect("add");
+            }
+            ix.write().expect("write");
+        }
+        assert_eq!(mentions(&root, "acme/tool", 20), ["small.txt:2"]);
     }
 }

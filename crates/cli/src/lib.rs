@@ -475,6 +475,18 @@ enum RepoCmd {
         #[arg(long)]
         dest: Option<PathBuf>,
     },
+    /// Moves a repository (`org/repo`) to another organization in one command: transfers it on GitHub, renames its
+    /// folder to `<folder>\<new org>\<repo>`, points `origin` at the new address, re-indexes it and re-points the
+    /// saved sessions in its folder. Refuses with uncommitted files, a linked worktree, or a taken target folder.
+    Move {
+        repo: String,
+        /// The organization that receives it.
+        #[arg(long)]
+        to: String,
+        /// Say what would be done and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn open_index(db: &Path) -> Result<Index> {
@@ -1015,6 +1027,15 @@ fn execute(cli: Cli) -> Result<()> {
             RepoCmd::Clone { repo, dest } => {
                 let dest = repocmd::destination(&idx, dest)?;
                 println!("{}", repocmd::clone(&mut idx, &repo, &dest)?);
+            }
+            RepoCmd::Move { repo, to, dry_run } => {
+                let said = if dry_run {
+                    repocmd::move_repo(&mut idx, &repo, &to, true, &repocmd::NoTransfer)?
+                } else {
+                    let gh = repocmd::GithubTransfer::new()?;
+                    repocmd::move_repo(&mut idx, &repo, &to, false, &gh)?
+                };
+                println!("{said}");
             }
         },
         Cmd::Setting { key, value } => {
