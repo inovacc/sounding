@@ -161,6 +161,10 @@ pub enum ProjectError {
     /// reason.
     #[error("{0}")]
     WorktreeKept(String),
+    /// The worktree rule refuses a new worktree: the repository has finished ones to remove first, or too many open.
+    /// Holds the reason.
+    #[error("{0}")]
+    WorktreeRule(String),
 }
 
 /// Whether `name` is a repository name this crate accepts.

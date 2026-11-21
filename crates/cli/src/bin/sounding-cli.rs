@@ -11,12 +11,41 @@ fn window_exe() -> Option<std::path::PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The command line needs more stack than the 1 MiB a Windows main thread gets: building and parsing the command tree
+/// overflowed it in an unoptimized build once `feature --deliver` and `repo move` were added (2026-11-21). The work
+/// runs on a thread with a stack of its own.
+const STACK_BYTES: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    match std::thread::Builder::new()
+        .name("sounding".into())
+        .stack_size(STACK_BYTES)
+        .spawn(real_main)
+        .map(std::thread::JoinHandle::join)
+    {
+        Ok(Ok(code)) => code,
+        Ok(Err(_)) => ExitCode::from(101),
+        Err(e) => {
+            eprintln!("no se pudo iniciar: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn real_main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() == 1 || args.get(1).is_some_and(|a| a == "mcp") {
         let Some(exe) = window_exe() else {
+            if args.len() == 1 {
+                // no window known on this machine: the terminal gets the commands instead of a dead end
+                eprintln!(
+                    "la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:\n"
+                );
+                let code = cli::run(vec![args[0].clone(), "--help".into()]);
+                return ExitCode::from(u8::try_from(code).unwrap_or(1));
+            }
             eprintln!(
-                "no sé dónde está la ventana de Sounding: ábrela una vez y quedará anotada (window.path junto al índice)"
+                "sounding mcp lo sirve la ventana de Sounding y su ruta no está anotada (window.path junto al índice): abre la ventana una vez"
             );
             return ExitCode::from(1);
         };
