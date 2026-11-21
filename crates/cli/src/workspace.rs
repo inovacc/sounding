@@ -87,7 +87,9 @@ pub fn feature(
         println!(
             "{}: carpeta {}, rama {}",
             d.worktree,
-            if d.removed_folder {
+            if d.cleared_leftover {
+                "quitada (era un resto vacío de una baja a medias; registro limpiado)"
+            } else if d.removed_folder {
                 "quitada"
             } else {
                 "se queda"
@@ -112,6 +114,9 @@ pub fn feature(
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
         let v = worktree::consult(&repo, &name, kind, from, &root)?;
+        if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
+            println!("{n}");
+        }
         match &v.refusal {
             None => println!(
                 "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
@@ -126,6 +131,9 @@ pub fn feature(
             }
         }
         return Ok(());
+    }
+    if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
+        println!("{n}");
     }
     let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
     println!(
@@ -182,6 +190,8 @@ pub fn worktrees(
     for f in &list {
         let state = if f.missing {
             "carpeta borrada".to_owned()
+        } else if f.leftover {
+            "carpeta vacía".to_owned()
         } else {
             match f.dirty {
                 Some(0) => "limpio".to_owned(),
@@ -270,6 +280,7 @@ fn worktrees_of_many(
     let mut out = String::new();
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let (mut open, mut finished, mut missing, mut removed, mut refused) = (0, 0, 0, 0, 0);
+    let mut leftover = 0;
     for p in &paths {
         // a linked worktree that sits among the repositories is its repository's, listed there
         if p.join(".git").is_file() {
@@ -293,12 +304,18 @@ fn worktrees_of_many(
         out.push_str(&format!("{}\n", repo_label(home, p)));
         for a in &acts.done {
             let (name, branch) = removed_parts(&a.what);
+            let branch = if a.class == "resto-vacio" {
+                "(resto vacío: carpeta y registro quitados)".to_owned()
+            } else {
+                branch
+            };
             out.push_str(&row("quitado", &name, &branch, ""));
         }
         for f in &list {
             match f.state() {
                 "abierto" => open += 1,
                 "terminado" => finished += 1,
+                "resto vacío" => leftover += 1,
                 _ => missing += 1,
             }
             // a finished one that stayed is named once, with why
@@ -325,19 +342,25 @@ fn worktrees_of_many(
     if json {
         return Ok(serde_json::to_string_pretty(&serde_json::json!({
             "worktrees": rows, "open": open, "finished": finished, "missing": missing,
-            "removed": removed, "refused": refused,
+            "leftover": leftover, "removed": removed, "refused": refused,
         }))?);
     }
     let total = open + finished + missing;
+    // an empty leftover is no worktree: it is named apart and never counted as open
+    let rest = if leftover > 0 {
+        format!(", {leftover} restos vacíos (no cuentan)")
+    } else {
+        String::new()
+    };
     let head = if finish {
         format!(
-            "quitados: {removed}    se quedan con motivo: {refused}\nahora hay {total}: {open} abiertos, {finished} terminados, {missing} sin carpeta\n\n"
+            "quitados: {removed}    se quedan con motivo: {refused}\nahora hay {total}: {open} abiertos, {finished} terminados, {missing} sin carpeta{rest}\n\n"
         )
     } else {
         format!(
-            "{total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta{}\n\n",
-            if finished + missing > 0 {
-                " («sounding worktrees --all --finish» quita los terminados y los registros sin carpeta)"
+            "{total} worktrees: {open} abiertos, {finished} terminados, {missing} sin carpeta{rest}{}\n\n",
+            if finished + missing + leftover > 0 {
+                " («sounding worktrees --all --finish» quita los terminados, los registros sin carpeta y los restos vacíos)"
             } else {
                 ""
             }
@@ -416,6 +439,13 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
             "  worktrees cuya carpeta ya no existe ({}): {}\n",
             j.missing_worktrees.len(),
             j.missing_worktrees.join(", ")
+        ));
+    }
+    if !j.leftover_worktrees.is_empty() {
+        out.push_str(&format!(
+            "  restos vacíos de una baja a medias, no cuentan como worktrees ({}): {}\n",
+            j.leftover_worktrees.len(),
+            j.leftover_worktrees.join(", ")
         ));
     }
     out
@@ -599,6 +629,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 || (what.gone && !j.gone.is_empty())
                 || (what.stale && !j.stale.is_empty())
                 || !j.missing_worktrees.is_empty()
+                || !j.leftover_worktrees.is_empty()
                 || !j.broken_worktrees.is_empty();
             if mine {
                 match janitor::sweep(&j.repo, j, what, now) {
@@ -658,7 +689,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         let recent: usize = found.iter().map(|j| j.recent.len()).sum();
         let missing: usize = found
             .iter()
-            .map(|j| j.missing_worktrees.len() + j.broken_worktrees.len())
+            .map(|j| {
+                j.missing_worktrees.len() + j.leftover_worktrees.len() + j.broken_worktrees.len()
+            })
             .sum();
         let radius: usize = found.iter().map(Janitor::blast_radius).sum();
         out.push_str(&format!(
@@ -726,6 +759,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 || !j.gone.is_empty()
                 || !j.stale.is_empty()
                 || !j.missing_worktrees.is_empty()
+                || !j.leftover_worktrees.is_empty()
                 || !j.broken_worktrees.is_empty()
         })
     {
@@ -735,7 +769,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
 }
 
 /// Said after the reading when something could be swept and `--sweep` was not given: every flag that acts.
-const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta o sin gitdir; con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan); con --worktrees quita antes los worktrees enlazados terminados (limpios, sin bloqueo, en una rama que la base tiene, nombrada, o respaldada con --pushed/--gone); con --branch <rama> (un solo --repo, repetible) borra exactamente esa rama sea cual sea su clase. Sin --sweep: --rename-master renombra master a main; --trunk <rama> (un solo --repo) crea main en esa rama donde no hay main; --sync-main mueve main a origin/main cuando está por detrás; --adopt deja el checkout principal en main. Cada acto escribe antes su línea en .git\\sounding-janitor.log (hora, commit, clase, rama) y lo que no se hace se dice con su motivo.\n";
+const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta, sin gitdir o con la carpeta vacía (restos de una baja a medias); con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan); con --worktrees quita antes los worktrees enlazados terminados (limpios, sin bloqueo, en una rama que la base tiene, nombrada, o respaldada con --pushed/--gone); con --branch <rama> (un solo --repo, repetible) borra exactamente esa rama sea cual sea su clase. Sin --sweep: --rename-master renombra master a main; --trunk <rama> (un solo --repo) crea main en esa rama donde no hay main; --sync-main mueve main a origin/main cuando está por detrás; --adopt deja el checkout principal en main. Cada acto escribe antes su línea en .git\\sounding-janitor.log (hora, commit, clase, rama) y lo que no se hace se dice con su motivo.\n";
 
 #[cfg(test)]
 mod tests {

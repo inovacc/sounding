@@ -50,6 +50,9 @@ pub struct Janitor {
     pub worktrees: usize,
     /// Worktrees git lists whose folder is gone.
     pub missing_worktrees: Vec<String>,
+    /// Worktrees whose folder is empty (a removal that failed half way left it; git's record is prunable): [`sweep`]
+    /// removes the folder and the record. Not counted in `worktrees`.
+    pub leftover_worktrees: Vec<String>,
     /// Folders of `.git/worktrees` with no `gitdir` file: git does not list them, and they still block branches.
     pub broken_worktrees: Vec<String>,
     /// Linked worktree records whose branch could be read neither through git nor from their `HEAD` file: [`sweep`]
@@ -254,6 +257,7 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
         copies: 0,
         worktrees: 0,
         missing_worktrees: Vec::new(),
+        leftover_worktrees: Vec::new(),
         broken_worktrees: broken_worktree_records(repo.commondir()),
         unreadable_worktrees: unreadable_worktree_records(&repo),
     };
@@ -320,6 +324,10 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
         }
     }
     for f in list(&repo)? {
+        if f.leftover {
+            j.leftover_worktrees.push(f.name);
+            continue;
+        }
         j.worktrees += 1;
         if f.missing {
             j.missing_worktrees.push(f.name);
@@ -513,6 +521,22 @@ pub fn sweep(
                 Err(e) => fail(
                     &mut out,
                     format!("quitar el worktree {name}"),
+                    e.to_string(),
+                ),
+            }
+        }
+    }
+    // an empty folder left by a removal that failed half way: it holds no file, so it goes with its record
+    if !found.leftover_worktrees.is_empty() {
+        for f in list(&repo)?.into_iter().filter(|f| f.leftover) {
+            if !found.leftover_worktrees.contains(&f.name) {
+                continue;
+            }
+            match crate::worktree::remove_checkout(&repo, &f) {
+                Ok(()) => out.pruned_worktrees.push(f.name.clone()),
+                Err(e) => fail(
+                    &mut out,
+                    format!("quitar el resto vacío {} ({})", f.name, f.path.display()),
                     e.to_string(),
                 ),
             }
@@ -977,8 +1001,8 @@ pub fn remove_worktrees(
     }
     let cfg = repo.config()?;
     for f in list(&repo)? {
-        if f.missing {
-            continue;
+        if f.missing || f.leftover {
+            continue; // an empty leftover is removed by `sweep` and `finish`
         }
         let label = format!("worktree {} ({})", f.name, f.path.display());
         let unlocked = repo
@@ -1067,6 +1091,16 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
             }
             continue;
         }
+        if f.leftover {
+            match crate::worktree::remove_checkout(&repo, &f) {
+                Ok(()) => out.done.push(Act {
+                    class: "resto-vacio".to_owned(),
+                    what: f.name.clone(),
+                }),
+                Err(e) => out.refuse(&label, e.to_string()),
+            }
+            continue;
+        }
         if !f.finished() {
             continue;
         }
@@ -1126,7 +1160,11 @@ fn log_then_remove(
         .map_err(|e| format!("no se pudo anotar en el registro: {e}"))?;
     match crate::worktree::remove_checkout(repo, f) {
         Ok(()) => Ok(()),
-        Err(e @ (ProjectError::NotThisWorktree(_) | ProjectError::WorktreeKept(_))) => {
+        Err(
+            e @ (ProjectError::NotThisWorktree(_)
+            | ProjectError::WorktreeKept(_)
+            | ProjectError::Held { .. }),
+        ) => {
             match write_log(common, now, &tip, "worktree-refused", field) {
                 Ok(()) => Err(e.to_string()),
                 Err(log) => Err(format!(

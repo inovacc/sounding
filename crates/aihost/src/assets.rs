@@ -67,8 +67,11 @@ harness; tell the person to open the folder in a new session when they want to s
 - A worktree exists only while its feature is worked on. `sounding feature` refuses a new one while the repository
   has a finished worktree (nothing uncommitted and the branch on its remote) or a record with no folder, and beyond
   three open ones. When the feature is delivered (pushed, pull request open) remove its worktree in the same turn.
+  When the repository already has open worktrees, `sounding feature` (and `--check`) says how many and which before
+  it makes anything: the rule is one per repository per session; it does not refuse for that.
 - `sounding worktrees --repo <repo> --json` lists a repository's worktrees: branch, state (`abierto`, `terminado`,
-  `sin carpeta`), uncommitted files, whether the base already holds the branch. `sounding worktrees --all` lists
+  `sin carpeta`, `resto vacío`: an empty folder a half-finished removal left, not an open worktree and never
+  counted as one), uncommitted files, whether the base already holds the branch. `sounding worktrees --all` lists
   those of every repository with the totals.
 - `sounding worktrees --finish --repo <repo>` removes the finished worktrees and the records with no folder; an open
   one is never touched and the branches stay. With `--all` it does so in every repository: show the person the

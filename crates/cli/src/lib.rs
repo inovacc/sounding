@@ -159,7 +159,8 @@ enum Cmd {
         cmd: Option<SessionsCmd>,
     },
     /// The worktrees of a repository: branch, state (`abierto`, `terminado`: nothing uncommitted and the branch on its
-    /// remote, or `sin carpeta`), uncommitted files, whether the base holds it. `--all`: those of every repository
+    /// remote, `sin carpeta`, or `resto vacío`: an empty folder left by a removal that failed half way, never counted
+    /// as open and removed with its record by `--finish`), uncommitted files, whether the base holds it. `--all`: those of every repository
     /// under the home, with the totals. `--finish` removes the finished ones and the records without a folder (of
     /// one repository, or of all with `--all`); an open one is never touched and the branches stay. A worktree
     /// exists only while its feature is worked on: `sounding feature` refuses a new one while a finished one stays.

@@ -115,6 +115,9 @@ pub struct Feature {
     pub pushed: bool,
     /// The branch names a remote branch that no longer exists (deleted there, as after a merged pull request).
     pub gone: bool,
+    /// The folder exists and holds no file at all (no entries, or only empty directories): what a removal that failed
+    /// half way leaves (BUG-78). It is no worktree: git's record of it is prunable.
+    pub leftover: bool,
 }
 
 impl Feature {
@@ -124,16 +127,19 @@ impl Feature {
     #[must_use]
     pub fn finished(&self) -> bool {
         !self.missing
+            && !self.leftover
             && self.dirty == Some(0)
             && self.branch.is_some()
             && (self.pushed || (self.merged && self.gone))
     }
 
-    /// `sin carpeta`, `terminado` or `abierto`.
+    /// `sin carpeta`, `resto vacío`, `terminado` or `abierto`.
     #[must_use]
     pub fn state(&self) -> &'static str {
         if self.missing {
             "sin carpeta"
+        } else if self.leftover {
+            "resto vacío"
         } else if self.finished() {
             "terminado"
         } else {
@@ -176,17 +182,46 @@ fn refusal(repo: &Repository, existing: &[Feature]) -> Option<String> {
                 .join(", ")
         ));
     }
-    (existing.len() >= MAX_OPEN).then(|| {
+    // an empty leftover of a removal is no open worktree (BUG-78)
+    let counted: Vec<&Feature> = existing.iter().filter(|f| !f.leftover).collect();
+    (counted.len() >= MAX_OPEN).then(|| {
         format!(
             "este repositorio ya tiene {} worktrees abiertos ({}) y el máximo es {MAX_OPEN}: entrega uno (commit, push, «sounding feature <nombre> --done») antes de abrir otro",
-            existing.len(),
-            existing
+            counted.len(),
+            counted
                 .iter()
                 .map(|f| f.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         )
     })
+}
+
+/// The names of the worktrees of `repo` that are open now (not finished, not missing, not an empty leftover):
+/// what `feature` says before it opens another (BUG-76). Sounding cannot know which session owns one, so it says and
+/// does not refuse.
+///
+/// # Errors
+/// Fails when git cannot list the worktrees.
+pub fn open_names(repo: &Repository) -> Result<Vec<String>, ProjectError> {
+    Ok(list(repo)?
+        .into_iter()
+        .filter(|f| f.state() == "abierto")
+        .map(|f| f.name)
+        .collect())
+}
+
+/// The line `feature` prints when the repository already has open worktrees, `None` when it has none.
+#[must_use]
+pub fn open_notice(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "aviso: este repositorio ya tiene {} abiertos: {}. La regla es un worktree por repositorio y por sesión; si alguno es de esta sesión, entrégalo antes de abrir otro",
+        names.len(),
+        names.join(", "),
+    ))
 }
 
 /// Makes branch `feat/<name>` from `from` (or the base branch) and checks it out in `<root>\<org>_<repo>_<name>`.
@@ -311,6 +346,7 @@ pub fn start_kind(
         ahead: 0,
         pushed: false,
         gone: false,
+        leftover: false,
     })
 }
 
@@ -348,10 +384,10 @@ pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
     Some(r.statuses(Some(&mut o)).ok()?.len())
 }
 
-/// Ignored folders a build or a package manager makes again: removing them loses nothing.
+/// Ignored folders a build or a package manager makes again whatever is beside them: removing them loses nothing.
+/// `.wrangler` is wrangler's own cache and local state.
 const REGENERABLE: [&str; 9] = [
     "target",
-    "node_modules",
     "__pycache__",
     ".venv",
     "venv",
@@ -359,7 +395,49 @@ const REGENERABLE: [&str; 9] = [
     ".next",
     ".turbo",
     ".pytest_cache",
+    ".wrangler",
 ];
+
+/// The config files a Cloudflare Worker's folder holds; the `build/` beside one is `worker-build`'s output.
+const WRANGLER_CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+
+/// Whether `rel` (a path under the checkout `root`, as git reports an ignored entry) lies inside a folder that a
+/// build, a package manager or a generator makes again. By rule: the folder's name is a known generated shape AND the
+/// marker that makes it that shape stands beside it: `node_modules` beside a `package.json`; `build` beside a
+/// `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`; `src-tauri/gen` with `src-tauri/tauri.conf.json` or
+/// `Tauri.toml` (`tauri-build` writes `gen/schemas` at every compile); and the [`REGENERABLE`] names anywhere.
+/// Anything else is work no build brings back.
+fn rebuildable(root: &Path, rel: &str) -> bool {
+    let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
+    (0..parts.len()).any(|i| {
+        let beside = parts[..i]
+            .iter()
+            .fold(root.to_path_buf(), |p, c| p.join(c));
+        let has = |f: &str| beside.join(f).is_file();
+        match parts[i] {
+            c if REGENERABLE.contains(&c) => true,
+            "node_modules" => has("package.json"),
+            "build" => WRANGLER_CONFIGS.iter().any(|f| has(f)),
+            "gen" => {
+                i > 0 && parts[i - 1] == "src-tauri" && (has("tauri.conf.json") || has("Tauri.toml"))
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether `p` is a real folder that holds no file at all: no entries, or only folders that are themselves empty
+/// (the same test all the way down). A link, a junction or any file anywhere makes it `false`: such a folder holds
+/// something.
+pub(crate) fn is_empty_tree(p: &Path) -> bool {
+    if !is_real_dir(p) {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return false;
+    };
+    rd.into_iter().all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
+}
 
 /// The files and folders in `dir` that git ignores and no build makes again (a `.env`, local data): uncommitted work
 /// that the uncommitted count does not see. Ignored folders are listed whole, not walked.
@@ -375,11 +453,7 @@ fn ignored_work(dir: &Path) -> Option<Vec<String>> {
         st.iter()
             .filter(|e| e.status().contains(git2::Status::IGNORED))
             .filter_map(|e| e.path().map(str::to_owned))
-            .filter(|p| {
-                !p.trim_end_matches('/')
-                    .split('/')
-                    .any(|c| REGENERABLE.contains(&c))
-            })
+            .filter(|p| !rebuildable(dir, p))
             .collect(),
     )
 }
@@ -413,7 +487,8 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
         };
         let path = wt.path().to_path_buf();
         let missing = !path.exists();
-        let branch = if missing {
+        let leftover = !missing && is_empty_tree(&path);
+        let branch = if missing || leftover {
             None
         } else {
             Repository::open(&path)
@@ -430,10 +505,15 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
             pushed,
             gone,
             name: name.to_owned(),
-            dirty: if missing { None } else { dirty_files(&path) },
+            dirty: if missing || leftover {
+                None
+            } else {
+                dirty_files(&path)
+            },
             path,
             branch,
             missing,
+            leftover,
             merged,
             ahead,
         });
@@ -446,6 +526,9 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
 /// `None` means the folder holds nothing a build or a checkout would not bring back; this is [`done`]'s rule, and
 /// the janitor's `--worktrees` uses it as it is.
 pub(crate) fn keep_reason(f: &Feature) -> Option<String> {
+    if f.leftover {
+        return None; // holds no file: nothing to keep
+    }
     match f.dirty {
         Some(0) => {}
         Some(n) => {
@@ -577,6 +660,9 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 /// Fails when the folder is not provably this worktree's, holds something to keep, cannot be removed, or git cannot
 /// prune the record. In the first two cases nothing was removed.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    if f.leftover {
+        return clear_leftover(repo, f);
+    }
     if !f.missing {
         if let Some(why) = foreign_checkout(repo, f) {
             return Err(ProjectError::NotThisWorktree(why));
@@ -588,10 +674,74 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         if let Some(why) = keep_reason(&as_it_is_now) {
             return Err(ProjectError::WorktreeKept(why));
         }
-        std::fs::remove_dir_all(&f.path).map_err(|source| ProjectError::Io {
+        delete_folder(&f.path)?;
+    }
+    let wt = repo.find_worktree(&f.name)?;
+    wt.prune(None)?;
+    Ok(())
+}
+
+/// Deletes the folder `path` after proving it can go (BUG-73): the folder is first renamed to a sibling name in the
+/// same parent (never another drive), which a process that holds the folder (a working directory, an open file)
+/// refuses; that refusal stops here with nothing deleted ([`ProjectError::Held`]). Only then are the contents
+/// deleted, from the renamed folder. When the deletion fails part way the folder is renamed back to its name, so the
+/// worktree record still points at it.
+fn delete_folder(path: &Path) -> Result<(), ProjectError> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return remove_all(path);
+    };
+    let aside = parent.join(format!(
+        ".{}.sounding-removing-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    if aside.exists() {
+        return remove_all(path);
+    }
+    if let Err(e) = std::fs::rename(path, &aside) {
+        return Err(ProjectError::Held {
+            path: path.to_path_buf(),
+            why: e.to_string(),
+        });
+    }
+    if let Err(e) = remove_all(&aside) {
+        // undo the rename: the folder keeps its own name with whatever was not deleted
+        if let Err(back) = std::fs::rename(&aside, path) {
+            return Err(ProjectError::Io {
+                path: aside,
+                source: std::io::Error::new(
+                    back.kind(),
+                    format!("no se pudo devolver la carpeta a {}: {back}", path.display()),
+                ),
+            });
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn remove_all(path: &Path) -> Result<(), ProjectError> {
+    std::fs::remove_dir_all(path).map_err(|source| ProjectError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Removes the empty folder of a half-finished removal and prunes its record. The folder is checked again just
+/// before: a file in it keeps it ([`ProjectError::WorktreeKept`]). When it cannot be removed (a process holds it) the
+/// record stays and the error is [`ProjectError::LeftoverHeld`]: the folder is empty and harmless.
+fn clear_leftover(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    if !is_empty_tree(&f.path) {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} ya no está vacía: se queda",
+            f.path.display()
+        )));
+    }
+    if let Err(e) = std::fs::remove_dir_all(&f.path) {
+        return Err(ProjectError::LeftoverHeld {
             path: f.path.clone(),
-            source,
-        })?;
+            why: e.to_string(),
+        });
     }
     let wt = repo.find_worktree(&f.name)?;
     wt.prune(None)?;
@@ -603,6 +753,9 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
 pub struct Done {
     pub worktree: String,
     pub removed_folder: bool,
+    /// What was removed was the empty leftover of an earlier removal that failed half way (`resto vacío`), and its
+    /// record was pruned.
+    pub cleared_leftover: bool,
     pub deleted_branch: Option<String>,
     /// Why something was kept; empty when everything went.
     pub kept: Vec<String>,
@@ -624,9 +777,23 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
     let mut out = Done {
         worktree: f.name.clone(),
         removed_folder: false,
+        cleared_leftover: false,
         deleted_branch: None,
         kept: Vec::new(),
     };
+    if f.leftover {
+        match remove_checkout(repo, f) {
+            Ok(()) => {
+                out.removed_folder = true;
+                out.cleared_leftover = true;
+            }
+            Err(e @ (ProjectError::LeftoverHeld { .. } | ProjectError::WorktreeKept(_))) => {
+                out.kept.push(e.to_string());
+            }
+            Err(e) => return Err(e),
+        }
+        return Ok(out);
+    }
     if let Some(why) = keep_reason(f) {
         out.kept.push(why);
         return Ok(out);
@@ -642,6 +809,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         // something to keep appeared in the folder after the check above: nothing was removed
         Err(ProjectError::WorktreeKept(why)) => {
             out.kept.push(why);
+            return Ok(out);
+        }
+        // a process holds the folder: nothing was deleted
+        Err(e @ ProjectError::Held { .. }) => {
+            out.kept.push(e.to_string());
             return Ok(out);
         }
         Err(e) => return Err(e),
@@ -997,6 +1169,262 @@ mod tests {
         fs::remove_file(made.path.join(".env")).expect("rm");
         remove_checkout(&repo, f).expect("removed");
         assert!(!made.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    fn touch(root: &Path, rel: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        fs::write(p, "x").expect("write");
+    }
+
+    #[test]
+    fn a_generated_folder_is_rebuildable_only_beside_its_marker() {
+        let root = scratch("rebuildable");
+        // names that are rebuildable wherever they are
+        assert!(rebuildable(&root, ".wrangler/"));
+        assert!(rebuildable(&root, "workers/core/.wrangler/"));
+        assert!(rebuildable(&root, "target/"));
+        // node_modules needs a package.json beside it
+        assert!(!rebuildable(&root, "web/node_modules/"));
+        touch(&root, "web/package.json");
+        assert!(rebuildable(&root, "web/node_modules/"));
+        assert!(!rebuildable(&root, "other/node_modules/"), "its marker is not beside it");
+        // build needs a wrangler config beside it, any of the three
+        for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].iter().enumerate() {
+            let w = format!("w{i}");
+            assert!(!rebuildable(&root, &format!("{w}/build/")), "{cfg} absent");
+            touch(&root, &format!("{w}/{cfg}"));
+            assert!(rebuildable(&root, &format!("{w}/build/")), "{cfg}");
+        }
+        assert!(!rebuildable(&root, "plain/build/"), "a build/ with no wrangler config");
+        // src-tauri/gen needs tauri.conf.json or Tauri.toml in src-tauri
+        assert!(!rebuildable(&root, "src-tauri/gen/"));
+        touch(&root, "src-tauri/tauri.conf.json");
+        assert!(rebuildable(&root, "src-tauri/gen/"));
+        assert!(rebuildable(&root, "src-tauri/gen/schemas/"));
+        touch(&root, "t2/src-tauri/Tauri.toml");
+        assert!(rebuildable(&root, "t2/src-tauri/gen/"));
+        assert!(!rebuildable(&root, "gen/"), "gen is not beside a src-tauri");
+        touch(&root, "t3/tauri.conf.json");
+        assert!(!rebuildable(&root, "t3/gen/"), "the marker is not in a src-tauri");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn done_removes_a_worktree_whose_only_ignored_files_are_generated_by_rule() {
+        let base = scratch("generated");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", ".wrangler/\nbuild/\nnode_modules/\ngen/\nlocal/\n");
+        let root = base.join("wts");
+        let f = start(&repo, "gen", None, &root).expect("start");
+        for rel in [
+            "workers/core/.wrangler/state/x",
+            "workers/core/wrangler.jsonc",
+            "workers/core/build/index.js",
+            "web/package.json",
+            "web/node_modules/m/i.js",
+            "src-tauri/tauri.conf.json",
+            "src-tauri/gen/schemas/s.json",
+        ] {
+            touch(&f.path, rel);
+        }
+        // the three marker files are untracked: commit them in the worktree so only ignored files remain
+        let wt = Repository::open(&f.path).expect("open");
+        let mut idx = wt.index().expect("index");
+        for rel in ["workers/core/wrangler.jsonc", "web/package.json", "src-tauri/tauri.conf.json"] {
+            idx.add_path(Path::new(rel)).expect("add");
+        }
+        idx.write().expect("write");
+        let tree = wt.find_tree(idx.write_tree().expect("tree")).expect("tree");
+        let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+        let head = wt.head().expect("head").peel_to_commit().expect("c");
+        wt.commit(Some("HEAD"), &sig, &sig, "m", &tree, &[&head]).expect("commit");
+        drop(tree);
+        let d = done(&repo, "gen").expect("done");
+        assert!(d.removed_folder, "generated folders alone do not keep it: {d:#?}");
+        assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_build_folder_without_a_wrangler_config_and_a_gen_folder_without_tauri() {
+        let base = scratch("generated-no-marker");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", "build/\ngen/\nnode_modules/\n");
+        let root = base.join("wts");
+        let f = start(&repo, "nomark", None, &root).expect("start");
+        touch(&f.path, "svc/build/out.js");
+        let d = done(&repo, "nomark").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("svc/build/"), "{d:#?}");
+        fs::remove_dir_all(f.path.join("svc")).expect("rm");
+        touch(&f.path, "src-tauri/gen/schemas/s.json");
+        let d = done(&repo, "nomark").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("src-tauri/gen/"), "{d:#?}");
+        fs::remove_dir_all(f.path.join("src-tauri")).expect("rm");
+        touch(&f.path, "node_modules/m/i.js");
+        let d = done(&repo, "nomark").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("node_modules/"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// What a removal that failed half way leaves: the folder emptied (with an empty folder inside), the record kept.
+    fn half_removed(repo: &Repository, name: &str, root: &Path) -> PathBuf {
+        let f = start(repo, name, None, root).expect("start");
+        fs::remove_dir_all(&f.path).expect("rm");
+        fs::create_dir_all(f.path.join("empty").join("deeper")).expect("mkdir");
+        f.path
+    }
+
+    #[test]
+    fn an_empty_folder_with_a_prunable_record_is_a_leftover_not_an_open_worktree() {
+        let base = scratch("leftover");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let gone = half_removed(&repo, "half", &root);
+        let l = &list(&repo).expect("list")[0];
+        let record = l.name.clone();
+        assert!(l.leftover && !l.missing && !l.finished(), "{l:#?}");
+        assert_eq!(l.state(), "resto vacío");
+        assert_eq!(keep_reason(l), None);
+        assert!(open_names(&repo).expect("open").is_empty(), "not counted as open");
+        // not counted against the maximum: MAX_OPEN real ones still fit beside it
+        for i in 0..MAX_OPEN {
+            start(&repo, &format!("real{i}"), None, &root).expect("start beside a leftover");
+        }
+        assert!(matches!(start(&repo, "over", None, &root), Err(ProjectError::WorktreeRule(_))));
+        // `done` clears the folder and the record
+        let d = done(&repo, "half").expect("done");
+        assert!(d.cleared_leftover && d.removed_folder && d.kept.is_empty(), "{d:#?}");
+        assert!(!gone.exists());
+        assert!(repo.find_worktree(&record).is_err(), "the record is pruned");
+        assert!(list(&repo).expect("list").iter().all(|f| !f.name.ends_with("_half")));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn finish_and_the_janitor_sweep_remove_an_empty_leftover_and_its_record() {
+        let base = scratch("leftover-finish");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let a = half_removed(&repo, "one", &root);
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert_eq!(acts.done.len(), 1, "{acts:#?}");
+        assert_eq!(acts.done[0].class, "resto-vacio");
+        assert!(!a.exists() && list(&repo).expect("list").is_empty());
+
+        let b = half_removed(&repo, "two", &root);
+        let found = crate::janitor::inspect(&dir, 90, 0).expect("inspect");
+        assert_eq!(found.leftover_worktrees.len(), 1, "{found:#?}");
+        assert_eq!(found.worktrees, 0, "not counted");
+        let swept = crate::janitor::sweep(&dir, &found, crate::janitor::SweepClasses::default(), 0)
+            .expect("sweep");
+        assert_eq!(swept.pruned_worktrees.len(), 1, "{swept:#?}");
+        assert!(swept.failed.is_empty(), "{swept:#?}");
+        assert!(!b.exists() && list(&repo).expect("list").is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_folder_with_any_file_is_never_treated_as_a_leftover() {
+        let base = scratch("leftover-file");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let path = half_removed(&repo, "full", &root);
+        fs::write(path.join("empty").join("deeper").join("keep.txt"), "mine").expect("write");
+        let l = &list(&repo).expect("list")[0];
+        assert!(!l.leftover, "{l:#?}");
+        let d = done(&repo, "full").expect("done");
+        assert!(!d.removed_folder && !d.kept.is_empty(), "{d:#?}");
+        assert!(path.join("empty").join("deeper").join("keep.txt").is_file());
+        assert!(repo.find_worktree(&l.name).is_ok(), "the record stays");
+        let acts = crate::janitor::finish(&_dir, 0).expect("finish");
+        assert!(acts.done.is_empty(), "{acts:#?}");
+        assert!(path.join("empty").join("deeper").join("keep.txt").is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    fn hold(p: &Path, dir: bool) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let mut o = fs::OpenOptions::new();
+        o.read(true).share_mode(0);
+        if dir {
+            o.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        o.open(p).expect("hold")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_empty_leftover_is_reported_harmless_and_stays_uncounted() {
+        let base = scratch("leftover-held");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let path = half_removed(&repo, "held", &root);
+        let handle = hold(&path, true);
+        let d = done(&repo, "held").expect("done");
+        assert!(!d.removed_folder && !d.cleared_leftover, "{d:#?}");
+        assert!(
+            d.kept[0].contains("vacía") && d.kept[0].contains("inofensiva") && d.kept[0].contains("held"),
+            "{d:#?}"
+        );
+        assert!(path.exists(), "the folder is still there");
+        let l = &list(&repo).expect("list")[0];
+        assert!(l.leftover && open_names(&repo).expect("open").is_empty(), "{l:#?}");
+        drop(handle);
+        let d = done(&repo, "held").expect("done");
+        assert!(d.cleared_leftover, "{d:#?}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_a_process_holds_is_proved_unremovable_before_anything_is_deleted() {
+        let base = scratch("held");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "busy", None, &root).expect("start");
+        // a held file that git ignores and a build remakes: the folder may go by the rules, the process refuses it
+        let gi = f.path.join("target").join("debug");
+        fs::create_dir_all(&gi).expect("mkdir");
+        let held_file = gi.join("held.bin");
+        fs::write(&held_file, "x").expect("write");
+        let handle = hold(&held_file, false);
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", "target/\n");
+        let listed = list(&repo).expect("list");
+        let d = done(&repo, "busy").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(d.kept[0].contains("en uso") && d.kept[0].contains("no se borró nada"), "{d:#?}");
+        assert!(f.path.join("a.txt").is_file(), "the checkout is intact: {listed:#?}");
+        assert!(f.path.join(".git").is_file(), "the link to the record is intact");
+        assert!(held_file.is_file());
+        assert!(repo.find_worktree(&listed[0].name).is_ok(), "the record stays");
+        assert!(list(&repo).expect("list")[0].dirty == Some(0));
+        drop(handle);
+        let d = done(&repo, "busy").expect("done");
+        assert!(d.removed_folder, "once released it goes: {d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_notice_names_how_many_worktrees_are_open_and_which() {
+        assert_eq!(open_notice(&[]), None);
+        let one = open_notice(&["a_b_c".to_owned()]).expect("notice");
+        assert!(one.contains("ya tiene 1 abiertos") && one.contains("a_b_c"), "{one}");
+        let base = scratch("notice");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        assert!(open_names(&repo).expect("open").is_empty());
+        start(&repo, "first", None, &root).expect("start");
+        let names = open_names(&repo).expect("open");
+        assert_eq!(names.len(), 1, "{names:?}");
+        // creating is not refused: a second one is still made
+        start(&repo, "second", None, &root).expect("start");
+        assert_eq!(open_names(&repo).expect("open").len(), 2);
         let _ = fs::remove_dir_all(base);
     }
 
