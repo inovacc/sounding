@@ -75,6 +75,37 @@ fn store(idx: &Index, all: &[Saved]) -> Result<()> {
     Ok(())
 }
 
+/// Points every saved session whose folder is `old` or inside it at the same place under `new` (a repository moved).
+/// Returns how many; with `apply` false nothing is written and the count is what would change.
+///
+/// # Errors
+/// The saved sessions cannot be read or written.
+pub(crate) fn repoint(idx: &Index, old: &Path, new: &Path, apply: bool) -> Result<usize> {
+    let fold = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let old_l = fold(old);
+    let mut all = load(idx)?;
+    let mut n = 0;
+    for s in &mut all {
+        let dir_l = fold(&s.dir);
+        if dir_l == old_l || dir_l.starts_with(&format!("{old_l}\\")) {
+            // ASCII lowercasing keeps byte offsets, so the tail is cut from the original text
+            let dir = s.dir.to_string_lossy().replace('/', "\\");
+            let tail = dir.trim_end_matches('\\').get(old_l.len()..).unwrap_or("");
+            s.dir = PathBuf::from(format!("{}{tail}", new.display()));
+            n += 1;
+        }
+    }
+    if apply && n > 0 {
+        store(idx, &all)?;
+    }
+    Ok(n)
+}
+
 /// A name is what the tab is titled and what other sessions address it by: letters, digits, `-` and `_`.
 fn valid_name(name: &str) -> bool {
     !name.is_empty()

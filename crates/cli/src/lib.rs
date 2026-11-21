@@ -116,6 +116,9 @@ enum Cmd {
     /// repository has a finished worktree that can be removed or a record without a folder (`sounding worktrees
     /// --finish` removes them), three open, or a branch of that name here or on the remote.
     /// With `--done`, its end: the folder goes when nothing in it is uncommitted, the branch when the base holds it.
+    /// With `--deliver`, the end of it in one command: the pull request of the pushed branch (`<kind>/<name>`) is
+    /// opened (or the open one reused), with `--merge` merged, the base checkout brought up to date and indexed
+    /// again, then what `--done` does. Nothing is pushed.
     Feature {
         name: String,
         /// The repository: a folder, `<org>/<repo>` or a repository name; the current folder's by default.
@@ -126,6 +129,12 @@ enum Cmd {
         from: Option<String>,
         #[arg(long)]
         done: bool,
+        /// Deliver the feature: open or reuse its pull request, then `--done` (see above).
+        #[arg(long, conflicts_with_all = ["done", "check"])]
+        deliver: bool,
+        /// With `--deliver`: merge the pull request (a merge commit) and update the base checkout.
+        #[arg(long, requires = "deliver")]
+        merge: bool,
         /// claude, codex or none.
         #[arg(long)]
         harness: Option<String>,
@@ -495,6 +504,18 @@ enum RepoCmd {
         /// The destination for this run; the setting `destination` otherwise.
         #[arg(long)]
         dest: Option<PathBuf>,
+    },
+    /// Moves a repository (`org/repo`) to another organization in one command: transfers it on GitHub, renames its
+    /// folder to `<folder>\<new org>\<repo>`, points `origin` at the new address, re-indexes it and re-points the
+    /// saved sessions in its folder. Refuses with uncommitted files, a linked worktree, or a taken target folder.
+    Move {
+        repo: String,
+        /// The organization that receives it.
+        #[arg(long)]
+        to: String,
+        /// Say what would be done and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -1017,11 +1038,30 @@ fn execute(cli: Cli) -> Result<()> {
             repo,
             from,
             done,
+            deliver,
+            merge,
             harness,
             kind,
             check,
         } => {
             let home = newproject::home(&db, None).ok();
+            if deliver {
+                let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
+                let forge = workspace::GithubForge::new(&workspace::origin_url(&path)?)?;
+                println!(
+                    "{}",
+                    workspace::deliver(
+                        home.as_deref(),
+                        repo.as_deref(),
+                        &name,
+                        &kind,
+                        merge,
+                        &forge,
+                        &mut idx
+                    )?
+                );
+                return Ok(());
+            }
             workspace::feature(
                 home.as_deref(),
                 repo.as_deref(),
@@ -1042,6 +1082,15 @@ fn execute(cli: Cli) -> Result<()> {
             RepoCmd::Clone { repo, dest } => {
                 let dest = repocmd::destination(&idx, dest)?;
                 println!("{}", repocmd::clone(&mut idx, &repo, &dest)?);
+            }
+            RepoCmd::Move { repo, to, dry_run } => {
+                let said = if dry_run {
+                    repocmd::move_repo(&mut idx, &repo, &to, true, &repocmd::NoTransfer)?
+                } else {
+                    let gh = repocmd::GithubTransfer::new()?;
+                    repocmd::move_repo(&mut idx, &repo, &to, false, &gh)?
+                };
+                println!("{said}");
             }
         },
         Cmd::Setting { key, value } => {
