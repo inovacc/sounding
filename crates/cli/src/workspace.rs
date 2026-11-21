@@ -341,23 +341,34 @@ fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<V
     Ok(out)
 }
 
-/// The worktree `--deliver` and `--done` mean by `name`: the folder ends in `_<name>` (or the older `-<name>`); when
-/// several do, the one whose branch is `<kind>/<name>` wins.
+/// The worktree `--deliver` means by `name`: among the folders ending in `_<name>` (or the older `-<name>`), the one
+/// whose branch is `<kind>/<name>`. With none of that kind, the only one whose branch ends in `/<name>`; when two or
+/// more do, none: the kind has to be given.
 fn find_feature<'a>(
     all: &'a [worktree::Feature],
     name: &str,
     kind: &str,
 ) -> Option<&'a worktree::Feature> {
     let (new, old) = (format!("_{name}"), format!("-{name}"));
-    let mut hits = all
+    let hits: Vec<&worktree::Feature> = all
         .iter()
-        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old));
-    let first = hits.next()?;
+        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
+        .collect();
     let wanted = format!("{kind}/{name}");
-    std::iter::once(first)
-        .chain(hits)
+    if let Some(exact) = hits
+        .iter()
         .find(|f| f.branch.as_deref() == Some(wanted.as_str()))
-        .or(Some(first))
+    {
+        return Some(exact);
+    }
+    let tail = format!("/{name}");
+    let mut same_name = hits
+        .into_iter()
+        .filter(|f| f.branch.as_deref().is_some_and(|b| b.ends_with(&tail)));
+    match (same_name.next(), same_name.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
 }
 
 /// `sounding feature <name> --deliver [--merge]`: the end of a feature in one command. The worktree must be clean and
@@ -1445,6 +1456,7 @@ mod tests {
             Some("fix/other")
         );
         assert!(find_feature(&only, "missing", "fix").is_none());
+// two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
     }
 
     #[test]
