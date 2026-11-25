@@ -34,6 +34,8 @@ pub(crate) enum Effect {
 pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("list_repositories", Effect::ReadOnly),
     ("list_organization_repositories", Effect::ReadOnly),
+    // Clones external public repositories into the configured destination; autonomous sessions need the gate.
+    ("github_add_organization", Effect::Gated),
     // Moves the window's selection; the index is untouched.
     ("select_repository", Effect::ReadOnly),
     ("repository_code_search", Effect::ReadOnly),

@@ -77,6 +77,7 @@ fn replay(stored: &[Stored]) -> Vec<Turn> {
             } else {
                 m.text.chars().take(HISTORY_CHARS).collect()
             },
+            content_blocks: Vec::new(),
         })
         .collect();
     kept.reverse();

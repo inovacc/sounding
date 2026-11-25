@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:019 (RFC 3339) 2026-11-19T10:34:12Z -->
+<!-- rev:026 (RFC 3339) 2026-11-24T19:00:48Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -68,6 +68,13 @@ untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved
 ones are open now, and `sounding sessions open` shows a menu and opens the ones you choose, one Windows Terminal tab
 each, continuing its last conversation. `sounding sessions add <name> --dir <folder>` saves one.
 
+A saved session is a particular instance of a coding harness such as Claude Code or Codex, attached to its working
+folder. The harness may be working autonomously or in a conversation with a person. The `sessions` commands list,
+save, and resume those harness instances; they do not ask a harness a repository question or inspect repository content
+on the person's behalf. For repository facts, use Sounding's indexed commands such as `projects`, `repos`, `log`,
+`files`, `refs`, `status`, and `diff`. To ask an AI question about the selected repository, use Lumi in the Sounding
+window.
+
 ## Requirements
 
 Esfuerzo includes the complexity analyzer in Sounding; it does not need a separate CLI installation. Its estimates show hours only when the repository has a `[calibration]` section in `complexity.toml`. Lumi and Conocimiento need the platform key in the Windows Credential Manager. Conocimiento's semantic indexing also needs `SOUNDING_ORGANIZATION_ID`, an enabled and ready platform vector database, and explicit confirmation before uploading symbol paths and signatures. The source files and graph stay local; embeddings and vectors are stored by the platform, not on the device. See [Knowledge and semantic search](docs/KNOWLEDGE.md).
@@ -94,3 +101,23 @@ Releases: [`docs/RELEASING.md`](docs/RELEASING.md).
 See [`docs/ISSUES.md`](docs/ISSUES.md): Lumi keeps no
 conversation history and takes no actions, an agent pairs by an eight-digit code over a plaintext local link, **Buscar** does not look inside files (only an agent's `search_code` does), and very
 large diffs and histories are capped.
+# Lumi app and agent mentions (PROPOSED, Q-26.39)
+
+The shared Lumi panel proposal uses `@app/<id>` and `@agent/<id>` from a host-declared catalogue. Mentions are routing
+hints; they do not run an app or agent or grant authority. Actual use must be represented by Lumi's recorded tool
+activity. The proposal and shared panel surface are in `B:\platform\inovacc-shared\specs\lumi\spec\26-capabilities-proposed.md`
+section 26.4. Sounding's separate Lumi chat has not yet connected this catalogue.
+
+## Slash commands
+
+Enter app commands in the Lumi chat composer; the global search field remains for searching commits and files. The CLI accepts the corresponding command syntax (`sounding /repo status foo`):
+
+- `/repos`
+- `/repo index destination`, `/repo refresh <nombre|all>`, `/repo status <nombre>`, `/repo history <nombre>`, `/repo files <nombre>`, `/repo diff <nombre>`, `/repo search <texto>`
+- `/organize duplicates`, `/organize plan`, `/organize status`
+- `/worktrees <repo>`, `/worktree create <repo> <nombre>`, `/worktree remove <nombre>`
+
+`/repo index destination` reads the configured destination;
+`/repo refresh all` rereads every indexed repository; `/repo diff <nombre>` shows the newest indexed commit's diff.
+`/worktree remove <nombre>` removes only that named worktree when it is finished, clean, unlocked and safe to remove;
+otherwise Sounding prints why it was kept.

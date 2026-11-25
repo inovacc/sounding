@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
+import { setGroupsCollapsed } from "./repoGroupState";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WindowControls } from "./WindowControls";
 import { DiffView } from "./DiffView";
@@ -21,6 +22,7 @@ import { UpdateCenter } from "./UpdateCenter";
 import { refusal } from "./PinSettings";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { LUMI_CORE_VERSION } from "panel";
 
 // Sounding is its own product (under the InovaCC umbrella, never named as it).
 // The accent stays the App collection's provisional one until it has its own mode.
@@ -196,7 +198,7 @@ export function App() {
     return () => window.removeEventListener("sounding:gate", read);
   }, []);
   // "Nueva conversación" and Lumi's /new command (H-081) start the same empty conversation.
-  const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", String(Date.now())); window.dispatchEvent(new Event("sounding:lumi-new")); setAgentSteps([]); setLumiConversation((n) => n + 1); };
+  const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", crypto.randomUUID()); window.dispatchEvent(new Event("sounding:lumi-new")); setAgentSteps([]); setLumiConversation((n) => n + 1); };
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
   // Operator, 2026-11-13: D:\repos is the source of truth, so the list shows it first: one entry per project under
   // D:\repos\<org>\<repo>, with the source folders it was organized from listed under it as copies. A source with no
@@ -297,6 +299,15 @@ export function App() {
     loose.rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es"));
     return { organizations, withoutRemote: loose.rows, copies };
   }, [repos, githubRemoteByRepo, homes]);
+  const allRepoGroupKeys = [
+    ...canonical.groups.map((group) => `canon:${group.org}`),
+    ...(canonical.pending.length > 0 ? ["canon:pending"] : []),
+    ...repoGroups.map((group) => group.key),
+    ...organizationGroups.organizations.map((group) => `github:${group.key}`),
+    ...(organizationGroups.withoutRemote.length > 0 ? ["github:without-remote"] : []),
+  ];
+  const collapseAllRepoGroups = (collapsed: boolean) =>
+    setCollapsedGroups((current) => setGroupsCollapsed(current, allRepoGroupKeys, collapsed));
   // An external agent's session (MCP through Lumi): its steps, and whether the window follows its reads.
   const [agentSteps, setAgentSteps] = useState<AgentStep[]>([]);
   const busyAgent = activeAgent(agentSteps);
@@ -433,7 +444,7 @@ export function App() {
   };
 
   const rescan = useCallback(
-    async (ids: number[]) => {
+    async (ids: number[]): Promise<string> => {
       setScanning(true);
       setScanTask(ids.length ? "Leyendo el repositorio seleccionado" : "Leyendo repositorios indexados");
       setScanNote({ text: ids.length ? "Actualizando el repositorio…" : "Actualizando todos los repositorios…", error: false });
@@ -441,9 +452,13 @@ export function App() {
         const r = await api.rescan(ids);
         await loadRepos();
         setReloadKey((k) => k + 1);
-        setScanNote(describe(r, "Actualizado"));
+        const summary = describe(r, "Actualizado");
+        setScanNote(summary);
+        return summary.text;
       } catch (e) {
-        setScanNote({ text: `No se pudo actualizar: ${errorText(e)}`, error: true });
+        const message = `No se pudo actualizar: ${errorText(e)}`;
+        setScanNote({ text: message, error: true });
+        return message;
       } finally {
         setScanning(false);
         setScanTask(null);
@@ -465,16 +480,15 @@ export function App() {
     [loadRepos],
   );
 
-  const addFolder = useCallback(async () => {
-    const picked = await openDialog({ directory: true, multiple: false, title: "Carpeta con repositorios git" });
-    if (typeof picked !== "string") return;
+  const scanPath = useCallback(async (picked: string, depth?: number): Promise<string> => {
     setScanning(true);
     setScanTask(`Buscando repositorios en ${picked}`);
     setScanNote({ text: `Escaneando ${picked}…`, error: false });
     try {
-      const r = await api.scanFolder(picked);
+      const r = await api.scanFolder(picked, depth);
       await loadRepos();
-      setScanNote(r.found === 0 ? { text: `No hay repositorios git en ${picked} (hasta 3 niveles).`, error: true } : describe(r, "Indexado"));
+      const summary = r.found === 0 ? { text: `No hay repositorios git en ${picked} (hasta 3 niveles).`, error: true } : describe(r, "Indexado");
+      setScanNote(summary);
       setSuggestion(null);
       if (r.found > 0) {
         // Organizar: does the folder hold projects with more than one copy? Read-only; a failure here never blocks the scan.
@@ -488,13 +502,37 @@ export function App() {
           setOrganizeError(errorText(e));
         }
       }
+      return summary.text;
     } catch (e) {
-      setScanNote({ text: `No se pudo escanear: ${errorText(e)}`, error: true });
+      const message = `No se pudo escanear: ${errorText(e)}`;
+      setScanNote({ text: message, error: true });
+      return message;
     } finally {
       setScanning(false);
       setScanTask(null);
     }
   }, [loadRepos]);
+
+  const addFolder = useCallback(async () => {
+    const picked = await openDialog({ directory: true, multiple: false, title: "Carpeta con repositorios git" });
+    if (typeof picked === "string") await scanPath(picked);
+  }, [scanPath]);
+
+  const indexDestination = useCallback(async () => {
+    try {
+      const destination = await api.repositoryDestination();
+      if (!destination) {
+        const message = "No hay un destino común configurado. Define el ajuste destination y vuelve a intentarlo.";
+        setScanNote({ text: message, error: true });
+        return message;
+      }
+      return await scanPath(destination, 2);
+    } catch (e) {
+      const message = `No se pudo leer el destino común: ${errorText(e)}`;
+      setScanNote({ text: message, error: true });
+      return message;
+    }
+  }, [scanPath]);
 
   const openOrganize = useCallback(async () => {
     setOrganizeOpen(true);
@@ -533,6 +571,71 @@ export function App() {
     const groupKey = `github:${owner.toLocaleLowerCase()}`;
     setCollapsedGroups((state) => ({ ...state, [groupKey]: false }));
   }, []);
+
+  const runLumiCommand = useCallback(async (name: string, args: string): Promise<string> => {
+    const tokens = args.trim().split(/\s+/).filter(Boolean);
+    const action = tokens[0]?.toLowerCase();
+    const target = tokens.slice(1).join(" ");
+    if (name === "repos") {
+      setResults(null); setSearchError(null); setRepoId(null); setRepoView("repositories");
+      return `${repos?.length ?? 0} repositorios en el índice.`;
+    }
+    if (name === "repo") {
+      if (action === "index" && target.toLowerCase() === "destination") {
+        return await indexDestination();
+      }
+      if (action === "refresh" && target) {
+        const row = target.toLowerCase() === "all" ? null : repos?.find((r) => repoName(r.root).toLowerCase() === target.toLowerCase());
+        if (target.toLowerCase() !== "all" && !row) return `No encuentro «${target}» en el índice.`;
+        return await rescan(row ? [row.id] : []);
+      }
+      if (["status", "history", "files", "diff"].includes(action ?? "") && target) {
+        const row = repos?.find((r) => repoName(r.root).toLowerCase() === target.toLowerCase());
+        if (!row) return `No encuentro «${target}» en el índice.`;
+        setResults(null); setSearchError(null); setRepoId(row.id);
+        setTab(action === "history" ? "Historial" : action === "files" ? "Archivos" : "Cambios");
+        if (action === "diff") setScanNote({ text: `Cambios de «${target}»; selecciona un commit en Historial para abrir su diff.`, error: false });
+        return `Abrí ${target} en ${action === "history" ? "Historial" : action === "files" ? "Archivos" : "Cambios"}.`;
+      }
+      if (action === "search" && target) {
+        setSearchError(null);
+        try { setResults(await api.search(target)); return `Resultados de «${target}» en el panel principal.`; }
+        catch (e) { return `No se pudo buscar «${target}»: ${errorText(e)}`; }
+      }
+      return "Uso: /repo index destination · /repo refresh <nombre|all> · /repo status|history|files|diff <nombre> · /repo search <texto>.";
+    }
+    if (name === "org") {
+      const organization = args.trim().replace(/^add\s+/i, "").trim();
+      if (!organization) return "Uso: /org add <nombre|https://github.com/<org>>.";
+      try {
+        const result = await invoke<string>("add_github_organization", { organization });
+        await loadRepos();
+        const owner = organization.replace(/^https:\/\/github\.com\//i, "").replace(/^@/, "").replace(/\/$/, "");
+        showOrganizationFromLumi(owner);
+        return result;
+      } catch (e) { return `No se pudo agregar la organización: ${errorText(e)}`; }
+    }
+    if (name === "organize") {
+      if (["duplicates", "status", "plan"].includes(action ?? "")) {
+        await openOrganize();
+        return action === "plan" ? "Abrí Organizar; ahí puedes revisar duplicados, estado y el plan." : `Abrí Organizar: ${action === "duplicates" ? "duplicados" : "estado"}.`;
+      }
+      return "Uso: /organize duplicates, /organize plan o /organize status.";
+    }
+    if (name === "worktrees" && action) {
+      try { return await invoke<string>("list_worktrees", { repo: action }); }
+      catch (e) { return `No se pudieron leer los worktrees: ${errorText(e)}`; }
+    }
+    if (name === "worktree" && action === "create" && tokens.length === 3) {
+      try { const result = await invoke<string>("create_worktree", { repo: tokens[1], name: tokens[2] }); await loadRepos(); return result; }
+      catch (e) { return `No se pudo crear el worktree: ${errorText(e)}`; }
+    }
+    if (name === "worktree" && action === "remove" && tokens.length === 2) {
+      try { return await invoke<string>("remove_worktree", { name: tokens[1] }); }
+      catch (e) { return `No se pudo quitar el worktree: ${errorText(e)}`; }
+    }
+    return "Comando incompleto. Escribe / para ver las acciones disponibles.";
+  }, [repos, indexDestination, rescan, openOrganize, loadRepos, showOrganizationFromLumi]);
 
   const repo = useMemo(() => repos?.find((r) => r.id === repoId) ?? null, [repos, repoId]);
   // What an agent session asks about when it names no repository.
@@ -701,7 +804,7 @@ export function App() {
         >
           <div className="search-input t-body">
             <SearchIcon />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar commits y archivos en el índice…" aria-label="Buscar" />
+            <input id="repository-search" name="repository-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar commits y archivos en el índice…" aria-label="Buscar" />
           </div>
           <button className="search-submit t-button" type="submit">
             Buscar
@@ -744,6 +847,9 @@ export function App() {
                     Actualizar
                   </button>
                 )}
+                <button className="btn btn-sm btn-ghost t-button-sm common-index-button" type="button" onClick={indexDestination} disabled={scanning} title="Lee e indexa los repositorios de la ruta configurada como destino común">
+                  Indexar destino
+                </button>
                 <button className="btn btn-sm t-button-sm" type="button" onClick={addFolder} disabled={scanning}>
                   {scanning ? "Leyendo…" : "Añadir carpeta"}
                 </button>
@@ -769,6 +875,14 @@ export function App() {
               onClick={() => setRepoView("organizations")}
             >
               Organizaciones
+            </button>
+          </div>
+          <div className="repo-group-actions" aria-label="Grupos de repositorios">
+            <button type="button" className="btn btn-sm btn-ghost t-button-sm" onClick={() => collapseAllRepoGroups(false)} disabled={allRepoGroupKeys.length === 0}>
+              Expandir todos
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost t-button-sm" onClick={() => collapseAllRepoGroups(true)} disabled={allRepoGroupKeys.length === 0}>
+              Colapsar todos
             </button>
           </div>
           {scanNote && <div className={`t-body-sm ${scanNote.error ? "err" : "muted"} empty`}>{scanNote.text}</div>}
@@ -1153,6 +1267,10 @@ export function App() {
               </span>
               <span className="lumi-titles">
                 <span className="t-title text">Lumi</span>
+                <span className="lumi-version" title={`Versión de Lumi Core ${LUMI_CORE_VERSION}`}>
+                  <span aria-hidden="true">v{LUMI_CORE_VERSION}</span>
+                  <span className="lumi-version__sr">Versión de Lumi Core {LUMI_CORE_VERSION}</span>
+                </span>
                 <span className="t-body-sm muted">Asistente de IA</span>
               </span>
               <span className="lumi-actions">
@@ -1196,7 +1314,7 @@ export function App() {
                 }
               />
             )}
-            <LumiChat key={lumiConversation} agentSteps={agentSteps} agentHandlers={stepHandlers} onNewConversation={newLumiConversation} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
+            <LumiChat key={lumiConversation} agentSteps={agentSteps} agentHandlers={stepHandlers} onNewConversation={newLumiConversation} onSlashCommand={runLumiCommand} repoId={repoId} currentView={tab} onSelectRepository={setRepoId} onShowOrganization={showOrganizationFromLumi} prefillPrompt={lumiPrompt} onPromptPrefilled={() => setLumiPrompt(null)} />
           </aside>
         )}
 

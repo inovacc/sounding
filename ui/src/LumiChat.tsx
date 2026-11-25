@@ -5,10 +5,12 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
-import { api, errorText, type LumiImage, type UploadRow } from "./api";
+import { api, errorText, type LumiImage, type LumiTurn, type UploadRow } from "./api";
+import { MessageActions } from "panel";
 import { AgentStepView, stepContext, type AgentStep, type StepHandlers } from "./AgentSession";
 import { AgentIcon } from "./icons";
-import { addAgentSteps, addPersonNote, forPlatformAsk, sessionWorking, type Item } from "./agentConversation";
+import { LumiMarkdown } from "./LumiMarkdown";
+import { addAgentSteps, addPersonNote, ensureMessageIds, forPlatformAsk, sessionWorking, type Item } from "./agentConversation";
 import { CameraIcon, MicIcon } from "./icons";
 import { useVoice } from "./useVoice";
 import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, type NoteRow } from "./lumiCommands";
@@ -16,15 +18,20 @@ import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, typ
 const MAX_CHARS = 4000;
 type SetupState = "idle" | "verifying" | "stored" | "rejected" | "unreachable" | "malformed";
 
-// The model writes light Markdown: **bold**, *italic* and `code` are shown as such, as text
-// elements (never as HTML); everything else stays as written.
-function inline(text: string) {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g).map((part, i) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <code key={i} className="t-code">{part.slice(1, -1)}</code>;
-    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) return <em key={i}>{part.slice(1, -1)}</em>;
-    return part;
-  });
+async function copyMessage(turn: LumiTurn): Promise<void> {
+  const sections: string[] = [];
+  if (turn.content) sections.push(turn.content);
+  for (const block of turn.content_blocks ?? []) {
+    if (block.content_ref) {
+      const artifact = await api.lumiArtifactRead(block.content_ref);
+      sections.push(artifact.content);
+    } else if (typeof block.content === "string") {
+      sections.push(block.content);
+    } else if (block.content !== null && block.content !== undefined) {
+      sections.push(JSON.stringify(block.content));
+    }
+  }
+  await navigator.clipboard.writeText(sections.join("\n\n"));
 }
 
 /** Conversations saved before 2026-11-13 carry "contexto actualizado" lines; they are dropped when read back. */
@@ -32,12 +39,12 @@ function withoutContextNotes(items: Item[]): Item[] {
   return items.filter((t) => !(t.role === "activity" && "content" in t && typeof t.content === "string" && t.content.includes("contexto actualizado")));
 }
 
-export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation }: { agentSteps?: AgentStep[]; agentHandlers?: StepHandlers; onNewConversation?: () => void; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
+export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSelectRepository, onShowOrganization, prefillPrompt, onPromptPrefilled, onNewConversation, onSlashCommand }: { agentSteps?: AgentStep[]; agentHandlers?: StepHandlers; onNewConversation?: () => void; onSlashCommand?: (name: string, args: string) => Promise<string>; repoId: number | null; currentView: string; onSelectRepository?: (repoId: number) => void; onShowOrganization?: (owner: string) => void; prefillPrompt?: string | null; onPromptPrefilled?: () => void }) {
   type ChatItem = Item;
   const [conversationId, setConversationId] = useState(() => sessionStorage.getItem("sounding.lumi.conversation-id") ?? "0");
   const conversationKey = `sounding.lumi.conversation.${conversationId}`;
   const [turns, setTurns] = useState<ChatItem[]>(() => {
-    try { return withoutContextNotes(JSON.parse(localStorage.getItem(conversationKey) ?? "[]") as ChatItem[]); } catch { return []; }
+    try { return ensureMessageIds(withoutContextNotes(JSON.parse(localStorage.getItem(conversationKey) ?? "[]") as ChatItem[]), conversationId); } catch { return []; }
   });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -148,7 +155,8 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   }, [turns, busy]);
 
   const question = draft.trim();
-  const canSend = (configured === true || working !== null) && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
+  const commandDraft = question.length > 0 && parseCommand(question).kind !== "send";
+  const canSend = (configured === true || working !== null || commandDraft) && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
   const commands: Command[] = listClosed ? [] : listFor(draft);
   const highlighted = Math.min(cmdIndex, Math.max(commands.length - 1, 0));
 
@@ -157,13 +165,17 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   }
 
   /** The action commands of the registry (lumiCommands.ts): they act here and send nothing to the platform. */
-  function runCommand(name: string, args: string) {
+  async function runCommand(name: string, args: string) {
     if (name === "help") {
       const word = args.split(/\s+/)[0] ?? "";
       return note(helpRows(word || undefined) ?? [{ command: "", line: unknownCommandWords(word.replace(/^\//, "")) }]);
     }
     if (name === "new") return onNewConversation ? onNewConversation() : setTurns([]);
-    if (name === "setup") setShowSetup(true);
+    if (name === "setup") { setShowSetup(true); return; }
+    if (onSlashCommand) {
+      const output = await onSlashCommand(name, args);
+      if (output) note(output.split("\n").map((line, index) => ({ command: index === 0 ? `/${name}` : "", line })));
+    }
   }
 
   function complete(c: Command | undefined) {
@@ -202,7 +214,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     const parsed = parseCommand(question);
     if (parsed.kind !== "send") {
       setDraft("");
-      return parsed.kind === "unknown" ? note([{ command: "", line: unknownCommandWords(parsed.name) }]) : runCommand(parsed.name, parsed.args);
+      return parsed.kind === "unknown" ? note([{ command: "", line: unknownCommandWords(parsed.name) }]) : await runCommand(parsed.name, parsed.args);
     }
     if (working && image === null) {
       // The session is working: the person's note enters its conversation, and Lumi's next turn for that session
@@ -219,7 +231,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
       return;
     }
     const sent = image;
-    const next: ChatItem[] = [...turns, { role: "user", content: parsed.text, attached: sent !== null }];
+    const next: ChatItem[] = [...turns, { id: crypto.randomUUID(), role: "user", content: parsed.text, attached: sent !== null }];
     const history = forPlatformAsk(next);
     setTurns(next);
     setDraft("");
@@ -236,7 +248,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
       }
       if (a.organization_view) activity.push({ role: "activity", content: `Lumi · abrió la organización @${a.organization_view}`, at: Date.now() });
       if (a.selected_repo_id !== undefined) activity.push({ role: "activity", content: `Lumi · seleccionó el repositorio #${a.selected_repo_id}`, at: Date.now() });
-      setTurns((items) => [...items, ...activity, { role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text }]);
+      setTurns((items) => [...items, ...activity, { id: crypto.randomUUID(), role: "assistant", content: a.cut_short ? `${a.text}\n\n(Respuesta recortada por longitud.)` : a.text, ...(a.content_blocks ? { content_blocks: a.content_blocks } : {}) }]);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -253,7 +265,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
             <button key={item.id} className="btn btn-sm t-body-sm lumi-history-item" type="button" onClick={() => {
               sessionStorage.setItem("sounding.lumi.conversation-id", item.id);
               setConversationId(item.id);
-              try { setTurns(withoutContextNotes(JSON.parse(localStorage.getItem(`sounding.lumi.conversation.${item.id}`) ?? "[]") as ChatItem[])); } catch { setTurns([]); }
+              try { setTurns(ensureMessageIds(withoutContextNotes(JSON.parse(localStorage.getItem(`sounding.lumi.conversation.${item.id}`) ?? "[]") as ChatItem[]), item.id)); } catch { setTurns([]); }
               setHistoryItems(null);
             }}>
               <span>{item.preview}</span><span className="muted">{item.count} mensajes</span>
@@ -317,14 +329,28 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
           t.role === "agent_step" ? (
             agentHandlers ? <AgentStepView key={i} s={t.step} ctx={context} handlers={agentHandlers} /> : null
           ) : (
-            <div key={i} className={`lumi-msg ${t.role} t-body`} data-party={t.role === "user" ? "person" : t.role === "assistant" ? "lumi" : "activity"}>
+            <div key={t.role === "user" || t.role === "assistant" ? t.id ?? `legacy-${conversationId}-${i}` : i} className={`lumi-msg ${t.role} t-body`} data-party={t.role === "user" ? "person" : t.role === "assistant" ? "lumi" : "activity"}>
               {t.role === "user" && t.via && (
                 <span className="agent-bubble-label t-label">
                   <strong>Tú</strong>
                   <span className="muted"> a la sesión: {t.via}</span>
                 </span>
               )}
-              {t.role === "assistant" ? inline(t.content) : t.content}
+              {t.role === "assistant" || t.role === "user" ? <LumiMarkdown
+                text={t.content}
+                blocks={t.content_blocks}
+                conversationId={conversationId}
+                messageId={t.id ?? `legacy-${conversationId}-${i}`}
+                author={t.role}
+                onArtifactSaved={(block) => setTurns((items) => items.map((item) => {
+                  if ((item.role !== "assistant" && item.role !== "user") || item.id !== t.id) return item;
+                  const blocks = item.content_blocks ?? [];
+                  return blocks.some((existing) => existing.id === block.id)
+                    ? item
+                    : { ...item, content_blocks: [...blocks, block] };
+                }))}
+              /> : t.content}
+              {(t.role === "assistant" || t.role === "user") && <MessageActions locale="es" onCopy={() => copyMessage(t)} />}
               {"attached" in t && t.attached && <span className="t-body-sm muted lumi-attached">Con una imagen (no se guarda)</span>}
             </div>
           ),
@@ -391,6 +417,8 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
           </div>
         )}
         <textarea
+          id="lumi-message"
+          name="message"
           className="t-body lumi-input"
           placeholder={working ? `Escribe a la sesión «${working.name}»…` : "Pregunta o pide un análisis… (/help, los comandos)"}
           aria-label="Mensaje para Lumi"
@@ -401,7 +429,6 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
           aria-activedescendant={commands.length > 0 ? `lumi-cmd-${commands[highlighted].name}` : undefined}
           value={draft}
           maxLength={MAX_CHARS}
-          disabled={configured !== true && working === null}
           onChange={(e) => { setDraft(e.target.value); setCmdIndex(0); setListClosed(false); }}
           onBlur={() => setListClosed(true)}
           onPaste={paste}
