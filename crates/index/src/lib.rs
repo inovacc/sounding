@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use domain::origin::normalize_origin;
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
 use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -21,6 +22,77 @@ pub enum IndexError {
     UnknownRepository(String),
     #[error("embedding vector is empty or contains a non-finite value")]
     InvalidEmbedding,
+    #[error("artifact {0} does not exist")]
+    ArtifactNotFound(String),
+    #[error("artifact content exceeds the 32 MiB limit")]
+    ArtifactTooLarge,
+    #[error("artifact {0} has invalid or corrupted content")]
+    ArtifactCorrupt(String),
+    #[error("artifact {id} changed: expected revision {expected}, current revision is {current}")]
+    ArtifactConflict {
+        id: String,
+        expected: i64,
+        current: i64,
+    },
+    #[error("artifact metadata is invalid")]
+    InvalidArtifactMetadata,
+}
+
+const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Metadata and first revision for a locally persisted Lumi artifact.
+pub struct ArtifactInput<'a> {
+    pub id: &'a str,
+    pub workspace_id: &'a str,
+    pub conversation_id: &'a str,
+    pub message_id: &'a str,
+    pub author: &'a str,
+    pub mime_type: &'a str,
+    pub filename: Option<&'a str>,
+    pub content: &'a str,
+    pub draft: bool,
+    pub metadata_json: &'a str,
+    pub audit_json: &'a str,
+}
+
+/// Current immutable revision and the artifact's stable association fields.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Artifact {
+    pub id: String,
+    pub workspace_id: String,
+    pub conversation_id: String,
+    pub message_id: String,
+    pub author: String,
+    pub mime_type: String,
+    pub filename: Option<String>,
+    pub checksum: String,
+    pub current_revision: i64,
+    pub draft: bool,
+    pub metadata_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub content: String,
+}
+
+/// One immutable content revision, including the bounded audit metadata for its change.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ArtifactRevision {
+    pub artifact_id: String,
+    pub revision: i64,
+    pub content: String,
+    pub checksum: String,
+    pub author: String,
+    pub created_at: i64,
+    pub audit_json: String,
+}
+
+/// Integrity and format checks for a stored artifact.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ArtifactValidation {
+    pub artifact_id: String,
+    pub revision: i64,
+    pub valid: bool,
+    pub reason: Option<String>,
 }
 
 /// Ordered migrations; entry `n` moves the schema from version `n` to `n + 1`.
@@ -212,6 +284,34 @@ CREATE TABLE organize_homes (
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+",
+    // Lumi rich-chat artifacts: stable identity plus immutable, checksummed revisions (spec/28 R-28.11).
+    r"
+CREATE TABLE lumi_artifacts (
+    id                TEXT PRIMARY KEY,
+    workspace_id      TEXT NOT NULL,
+    conversation_id   TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    author            TEXT NOT NULL,
+    mime_type         TEXT NOT NULL,
+    filename          TEXT,
+    current_revision  INTEGER NOT NULL CHECK (current_revision >= 1),
+    draft             INTEGER NOT NULL CHECK (draft IN (0, 1)),
+    metadata_json     TEXT NOT NULL,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+);
+CREATE INDEX lumi_artifacts_by_conversation ON lumi_artifacts(conversation_id, created_at);
+CREATE TABLE lumi_artifact_revisions (
+    artifact_id  TEXT NOT NULL REFERENCES lumi_artifacts(id) ON DELETE CASCADE,
+    revision    INTEGER NOT NULL CHECK (revision >= 1),
+    content     TEXT NOT NULL,
+    checksum    TEXT NOT NULL,
+    author      TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    audit_json  TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, revision)
 );
 ",
 ];
@@ -457,6 +557,94 @@ fn relink_nested(tx: &rusqlite::Transaction<'_>, id: i64, root: &str) -> Result<
     Ok(())
 }
 
+fn unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
+fn artifact_checksum(content: &str) -> String {
+    format!("{:x}", Sha256::digest(content.as_bytes()))
+}
+
+fn validate_artifact_text(content: &str, audit_json: &str) -> Result<(), IndexError> {
+    if content.len() > MAX_ARTIFACT_BYTES {
+        return Err(IndexError::ArtifactTooLarge);
+    }
+    if audit_json.len() > 16 * 1024
+        || serde_json::from_str::<serde_json::Value>(audit_json).is_err()
+    {
+        return Err(IndexError::InvalidArtifactMetadata);
+    }
+    Ok(())
+}
+
+fn validate_artifact_input(input: &ArtifactInput<'_>) -> Result<(), IndexError> {
+    validate_artifact_text(input.content, input.audit_json)?;
+    if input.id.is_empty()
+        || input.id.len() > 128
+        || input.workspace_id.is_empty()
+        || input.workspace_id.len() > 256
+        || input.conversation_id.is_empty()
+        || input.conversation_id.len() > 256
+        || input.message_id.is_empty()
+        || input.message_id.len() > 256
+        || input.author.is_empty()
+        || input.author.len() > 128
+        || input.mime_type.is_empty()
+        || input.mime_type.len() > 128
+        || input.filename.is_some_and(|name| name.len() > 1024)
+        || input.metadata_json.len() > 64 * 1024
+        || serde_json::from_str::<serde_json::Value>(input.metadata_json).is_err()
+    {
+        return Err(IndexError::InvalidArtifactMetadata);
+    }
+    Ok(())
+}
+
+fn load_artifact(conn: &Connection, id: &str) -> Result<Option<Artifact>, IndexError> {
+    let row = conn
+        .query_row(
+            "SELECT a.id, a.workspace_id, a.conversation_id, a.message_id, a.author, a.mime_type,
+                    a.filename, a.current_revision, a.draft, a.metadata_json, a.created_at,
+                    a.updated_at, r.content, r.checksum
+             FROM lumi_artifacts a
+             JOIN lumi_artifact_revisions r
+               ON r.artifact_id = a.id AND r.revision = a.current_revision
+             WHERE a.id = ?1",
+            [id],
+            |row| {
+                Ok(Artifact {
+                    id: row.get(0)?,
+                    workspace_id: row.get(1)?,
+                    conversation_id: row.get(2)?,
+                    message_id: row.get(3)?,
+                    author: row.get(4)?,
+                    mime_type: row.get(5)?,
+                    filename: row.get(6)?,
+                    current_revision: row.get(7)?,
+                    draft: row.get(8)?,
+                    metadata_json: row.get(9)?,
+                    created_at: row.get(10)?,
+                    updated_at: row.get(11)?,
+                    content: row.get(12)?,
+                    checksum: row.get(13)?,
+                })
+            },
+        )
+        .optional()?;
+    if let Some(artifact) = row {
+        if artifact.content.len() > MAX_ARTIFACT_BYTES
+            || artifact_checksum(&artifact.content) != artifact.checksum
+        {
+            return Err(IndexError::ArtifactCorrupt(id.to_owned()));
+        }
+        Ok(Some(artifact))
+    } else {
+        Ok(None)
+    }
+}
+
 pub struct Index {
     conn: Connection,
 }
@@ -504,6 +692,226 @@ impl Index {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Creates an artifact and its first immutable, checksummed revision in one transaction.
+    pub fn create_artifact(&mut self, input: &ArtifactInput<'_>) -> Result<Artifact, IndexError> {
+        validate_artifact_input(input)?;
+        let now = unix_millis();
+        let checksum = artifact_checksum(input.content);
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO lumi_artifacts
+             (id, workspace_id, conversation_id, message_id, author, mime_type, filename,
+              current_revision, draft, metadata_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?10)",
+            params![
+                input.id,
+                input.workspace_id,
+                input.conversation_id,
+                input.message_id,
+                input.author,
+                input.mime_type,
+                input.filename,
+                input.draft,
+                input.metadata_json,
+                now,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO lumi_artifact_revisions
+             (artifact_id, revision, content, checksum, author, created_at, audit_json)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                input.id,
+                input.content,
+                checksum,
+                input.author,
+                now,
+                input.audit_json
+            ],
+        )?;
+        let artifact = load_artifact(&tx, input.id)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(input.id.to_owned()))?;
+        tx.commit()?;
+        Ok(artifact)
+    }
+
+    /// Reads the current revision after checking its stored checksum.
+    pub fn artifact(&self, id: &str) -> Result<Option<Artifact>, IndexError> {
+        load_artifact(&self.conn, id)
+    }
+
+    /// Appends a new revision only when the caller's expected revision is current.
+    pub fn update_artifact(
+        &mut self,
+        id: &str,
+        expected_revision: i64,
+        author: &str,
+        content: &str,
+        audit_json: &str,
+    ) -> Result<Artifact, IndexError> {
+        validate_artifact_text(content, audit_json)?;
+        let now = unix_millis();
+        let checksum = artifact_checksum(content);
+        let tx = self.conn.transaction()?;
+        let current: Option<i64> = tx
+            .query_row(
+                "SELECT current_revision FROM lumi_artifacts WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Err(IndexError::ArtifactNotFound(id.to_owned()));
+        };
+        if current != expected_revision {
+            return Err(IndexError::ArtifactConflict {
+                id: id.to_owned(),
+                expected: expected_revision,
+                current,
+            });
+        }
+        let revision = current + 1;
+        tx.execute(
+            "INSERT INTO lumi_artifact_revisions
+             (artifact_id, revision, content, checksum, author, created_at, audit_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, revision, content, checksum, author, now, audit_json],
+        )?;
+        tx.execute(
+            "UPDATE lumi_artifacts SET current_revision = ?2, author = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, revision, author, now],
+        )?;
+        let artifact =
+            load_artifact(&tx, id)?.ok_or_else(|| IndexError::ArtifactNotFound(id.to_owned()))?;
+        tx.commit()?;
+        Ok(artifact)
+    }
+
+    /// Applies a UTF-8 byte-range patch as a new immutable revision.
+    pub fn patch_artifact(
+        &mut self,
+        id: &str,
+        expected_revision: i64,
+        author: &str,
+        start_byte: usize,
+        delete_bytes: usize,
+        insert: &str,
+    ) -> Result<Artifact, IndexError> {
+        let current = self
+            .artifact(id)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(id.to_owned()))?;
+        if current.current_revision != expected_revision {
+            return Err(IndexError::ArtifactConflict {
+                id: id.to_owned(),
+                expected: expected_revision,
+                current: current.current_revision,
+            });
+        }
+        let end_byte = start_byte.saturating_add(delete_bytes);
+        if start_byte > current.content.len()
+            || end_byte > current.content.len()
+            || !current.content.is_char_boundary(start_byte)
+            || !current.content.is_char_boundary(end_byte)
+        {
+            return Err(IndexError::InvalidArtifactMetadata);
+        }
+        let mut content = current.content;
+        content.replace_range(start_byte..end_byte, insert);
+        let audit = serde_json::json!({
+            "action": "patch",
+            "start_byte": start_byte,
+            "delete_bytes": delete_bytes,
+        })
+        .to_string();
+        self.update_artifact(id, expected_revision, author, &content, &audit)
+    }
+
+    /// Loads a historical revision and verifies its checksum.
+    pub fn artifact_revision(
+        &self,
+        id: &str,
+        revision: i64,
+    ) -> Result<Option<ArtifactRevision>, IndexError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT artifact_id, revision, content, checksum, author, created_at, audit_json
+                 FROM lumi_artifact_revisions WHERE artifact_id = ?1 AND revision = ?2",
+                params![id, revision],
+                |row| {
+                    Ok(ArtifactRevision {
+                        artifact_id: row.get(0)?,
+                        revision: row.get(1)?,
+                        content: row.get(2)?,
+                        checksum: row.get(3)?,
+                        author: row.get(4)?,
+                        created_at: row.get(5)?,
+                        audit_json: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        match row {
+            Some(revision) if artifact_checksum(&revision.content) == revision.checksum => {
+                Ok(Some(revision))
+            }
+            Some(_) => Err(IndexError::ArtifactCorrupt(id.to_owned())),
+            None => Ok(None),
+        }
+    }
+
+    /// Creates a new current revision from a prior one; existing history is never overwritten.
+    pub fn restore_artifact(
+        &mut self,
+        id: &str,
+        expected_revision: i64,
+        restore_revision: i64,
+        author: &str,
+    ) -> Result<Artifact, IndexError> {
+        let historical = self
+            .artifact_revision(id, restore_revision)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(format!("{id}@{restore_revision}")))?;
+        let audit = serde_json::json!({
+            "action": "restore",
+            "revision": restore_revision,
+        })
+        .to_string();
+        self.update_artifact(id, expected_revision, author, &historical.content, &audit)
+    }
+
+    /// Validates JSON artifacts and checks the current revision's integrity checksum.
+    pub fn validate_artifact(&self, id: &str) -> Result<ArtifactValidation, IndexError> {
+        let artifact = self
+            .artifact(id)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(id.to_owned()))?;
+        let json_type =
+            artifact.mime_type == "application/json" || artifact.mime_type.ends_with("+json");
+        let json_valid =
+            !json_type || serde_json::from_str::<serde_json::Value>(&artifact.content).is_ok();
+        Ok(ArtifactValidation {
+            artifact_id: artifact.id,
+            revision: artifact.current_revision,
+            valid: json_valid,
+            reason: (!json_valid).then(|| "El contenido no es JSON válido.".to_owned()),
+        })
+    }
+
+    /// Returns two integrity-checked revisions for a deterministic UI comparison.
+    pub fn compare_artifact(
+        &self,
+        id: &str,
+        left_revision: i64,
+        right_revision: i64,
+    ) -> Result<(ArtifactRevision, ArtifactRevision), IndexError> {
+        let left = self
+            .artifact_revision(id, left_revision)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(format!("{id}@{left_revision}")))?;
+        let right = self
+            .artifact_revision(id, right_revision)?
+            .ok_or_else(|| IndexError::ArtifactNotFound(format!("{id}@{right_revision}")))?;
+        Ok((left, right))
     }
 
     /// Commits the upload row of a request before it is sent; its id.
@@ -1522,6 +1930,95 @@ mod tests {
         assert_eq!(idx.setting(SETTING_CLIENT_NAMES)?, None);
         idx.set_setting(SETTING_OWNER_WITHOUT_ORIGIN, "")?;
         assert_eq!(idx.setting(SETTING_OWNER_WITHOUT_ORIGIN)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn artifacts_keep_identity_revision_history_and_restore_as_a_new_revision()
+    -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let first = idx.create_artifact(&ArtifactInput {
+            id: "artifact-1",
+            workspace_id: "sounding-local",
+            conversation_id: "conversation-1",
+            message_id: "message-1",
+            author: "assistant",
+            mime_type: "text/markdown",
+            filename: Some("report.md"),
+            content: "# First revision",
+            draft: true,
+            metadata_json: "{}",
+            audit_json: "{\"action\":\"create\"}",
+        })?;
+        assert_eq!(first.current_revision, 1);
+        assert_eq!(first.author, "assistant");
+        assert_eq!(first.filename.as_deref(), Some("report.md"));
+        assert_eq!(first.content, "# First revision");
+
+        let second = idx.update_artifact(
+            "artifact-1",
+            1,
+            "person",
+            "# Edited revision",
+            "{\"action\":\"edit\"}",
+        )?;
+        assert_eq!(second.current_revision, 2);
+        assert_eq!(
+            idx.artifact_revision("artifact-1", 1)?.unwrap().content,
+            "# First revision"
+        );
+
+        let stale = idx.update_artifact("artifact-1", 1, "person", "stale edit", "{}");
+        assert!(matches!(stale, Err(IndexError::ArtifactConflict { .. })));
+
+        let restored = idx.restore_artifact("artifact-1", 2, 1, "person")?;
+        assert_eq!(restored.current_revision, 3);
+        assert_eq!(restored.content, "# First revision");
+        assert_eq!(restored.conversation_id, "conversation-1");
+        assert_eq!(restored.message_id, "message-1");
+        let (old, current) = idx.compare_artifact("artifact-1", 1, 3)?;
+        assert_eq!(old.content, "# First revision");
+        assert_eq!(current.checksum, restored.checksum);
+        let patched = idx.patch_artifact("artifact-1", 3, "person", 2, 5, "Second")?;
+        assert_eq!(patched.current_revision, 4);
+        assert_eq!(patched.content, "# Second revision");
+        assert!(idx.validate_artifact("artifact-1")?.valid);
+        Ok(())
+    }
+
+    #[test]
+    fn artifacts_survive_index_reopen_and_invalid_json_is_reported()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir =
+            std::env::temp_dir().join(format!("sounding-artifact-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("index.sqlite");
+        {
+            let mut idx = Index::open(&path)?;
+            idx.create_artifact(&ArtifactInput {
+                id: "persistent-json",
+                workspace_id: "sounding-local",
+                conversation_id: "conversation-2",
+                message_id: "message-7",
+                author: "assistant",
+                mime_type: "application/json",
+                filename: Some("report.json"),
+                content: "{not json}",
+                draft: false,
+                metadata_json: "{}",
+                audit_json: "{\"action\":\"create\"}",
+            })?;
+        }
+        let idx = Index::open(&path)?;
+        let artifact = idx.artifact("persistent-json")?.unwrap();
+        assert_eq!(artifact.content, "{not json}");
+        assert_eq!(artifact.current_revision, 1);
+        let validation = idx.validate_artifact("persistent-json")?;
+        assert!(!validation.valid);
+        assert!(validation.reason.as_deref().unwrap().contains("JSON"));
+        drop(idx);
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

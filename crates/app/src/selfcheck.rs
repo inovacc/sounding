@@ -41,10 +41,14 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:gate_unlock", "Configuración: desbloquear"),
     ("ventana:gate_events", "Configuración: eventos de seguridad"),
     ("ventana:list_repositories", "Lista de repositorios"),
+    ("ventana:repository_destination", "Repositorios: destino"),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
     ("ventana:range_diff", "Conocimiento: diff entre dos commits"),
     ("ventana:worktree_diff", "Cambios"),
+    ("ventana:list_worktrees", "Worktrees: lista"),
+    ("ventana:create_worktree", "Worktrees: crear"),
+    ("ventana:remove_worktree", "Worktrees: retirar"),
     ("ventana:list_files", "Archivos"),
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
@@ -210,6 +214,14 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:synergy", "Línea de órdenes"),
     ("cli:plugin", "Línea de órdenes"),
     ("cli:setting", "Línea de órdenes"),
+    ("cli:sessions", "Línea de órdenes"),
+    ("cli:rescan", "Línea de órdenes"),
+    ("cli:search", "Línea de órdenes"),
+    ("cli:remove-worktree", "Línea de órdenes"),
+    ("cli:sessions", "Línea de órdenes"),
+    ("cli:rescan", "Línea de órdenes"),
+    ("cli:search", "Línea de órdenes"),
+    ("cli:remove-worktree", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -223,7 +235,11 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:scan_folder"
         | "ventana:rescan_repositories"
         | "ventana:remove_repository"
+        | "ventana:create_worktree"
+        | "ventana:remove_worktree"
         | "cli:scan"
+        | "cli:rescan"
+        | "cli:remove-worktree"
         | "lumi:add_folder"
         | "lumi:add_from_almanac"
         | "lumi:organize_set_home"
@@ -917,6 +933,34 @@ pub(crate) async fn run(
                     let p = crate::index_location(state());
                     if Path::new(&p).is_file() { pass("el archivo del índice existe") } else { fail(format!("no existe {p}")) }
                 }
+                "ventana:repository_destination" => {
+                    let p = crate::index_location(state());
+                    match (crate::repository_destination(state()), index::Index::open(Path::new(&p)).and_then(|i| i.setting(index::SETTING_DESTINATION))) {
+                        (Ok(shown), Ok(saved)) if shown == saved => pass("el destino coincide con el valor del índice"),
+                        (Ok(shown), Ok(saved)) => fail(format!("la ventana muestra {shown:?}; el índice guarda {saved:?}")),
+                        (Err(e), _) => fail(e),
+                        (_, Err(e)) => fail(e.to_string()),
+                    }
+                }
+                "ventana:list_worktrees" => {
+                    let name = name_of(&root).to_owned();
+                    let ambiguous = rows.iter().filter(|row| Path::new(&row.root).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))).count() > 1;
+                    if ambiguous {
+                        (Outcome::Skip, "hay repositorios con el mismo nombre; el comando requiere uno único".to_owned())
+                    } else {
+                        let shown = crate::list_worktrees(state(), name);
+                        let expected = project::worktree::main_repository(Path::new(&root)).and_then(|repo| project::worktree::list(&repo).map_err(Into::into));
+                        match (shown, expected) {
+                            (Ok(text), Ok(worktrees)) => match serde_json::from_str::<Value>(&text) {
+                                Ok(v) if v.as_array().is_some_and(|a| a.len() == worktrees.len()) => pass(format!("{} worktrees, mismos que Git", worktrees.len())),
+                                Ok(v) => fail(format!("JSON con {} worktrees; Git tiene {}", v.as_array().map_or(0, Vec::len), worktrees.len())),
+                                Err(e) => fail(format!("JSON inválido: {e}")),
+                            },
+                            (Err(e), _) => fail(e),
+                            (_, Err(e)) => fail(e.to_string()),
+                        }
+                    }
+                }
                 "ventana:gate_status" => match crate::pin::gate_status() {
                     Ok(s) => pass(format!("{s:?}")),
                     Err(e) => fail(e),
@@ -1294,7 +1338,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:worktrees" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();
@@ -1302,6 +1346,42 @@ pub(crate) async fn run(
                         Ok(Ok(out)) if out.contains("Usage") => pass("la ayuda responde"),
                         Ok(Ok(_)) => fail("la ayuda no tiene uso".to_owned()),
                         Ok(Err(e)) | Err(e) => fail(e),
+                    }
+                }
+                "cli:worktrees" => {
+                    let repo = root.clone();
+                    match blocking(move || own(&["worktrees", "--repo", &repo, "--json"], None)).await {
+                        Ok(Ok(out)) => match serde_json::from_str::<Value>(&out) {
+                            Ok(v) if v.is_array() || v["worktrees"].is_array() => pass("el inventario de worktrees es JSON"),
+                            Ok(_) => fail("la salida no contiene la lista de worktrees".to_owned()),
+                            Err(e) => fail(format!("JSON inválido: {e}")),
+                        },
+                        Ok(Err(e)) | Err(e) => fail(e),
+                    }
+                }
+                "cli:sessions" => match blocking(|| own(&["sessions", "list", "--json"], None)).await {
+                    Ok(Ok(out)) => match serde_json::from_str::<Value>(&out) {
+                        Ok(v) if v.is_array() => pass(format!("{} sesiones guardadas", v.as_array().map_or(0, Vec::len))),
+                        Ok(_) => fail("la salida no es una lista JSON".to_owned()),
+                        Err(e) => fail(format!("JSON inválido: {e}")),
+                    },
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
+                "cli:search" => {
+                    let p = crate::index_location(state());
+                    match index::Index::open(Path::new(&p)) {
+                        Ok(idx) => match (idx.search_commits("README", 50), idx.search_files("README", 50)) {
+                            (Ok(commits), Ok(files)) => {
+                                let expected = commits.len() + files.len();
+                                match blocking(|| own(&["search", "README"], None)).await {
+                                    Ok(Ok(out)) if out.lines().count() == expected => pass(format!("{expected} coincidencias, las del índice")),
+                                    Ok(Ok(out)) => fail(format!("{} coincidencias de la CLI; el índice da {expected}", out.lines().count())),
+                                    Ok(Err(e)) | Err(e) => fail(e),
+                                }
+                            }
+                            (Err(e), _) | (_, Err(e)) => fail(e.to_string()),
+                        },
+                        Err(e) => fail(e.to_string()),
                     }
                 }
                 "ventana:organize_homes" => {
@@ -1783,6 +1863,31 @@ mod tests {
             .collect()
     }
 
+    fn cli_subcommands(source: &str) -> BTreeSet<String> {
+        let (_, body) = source.split_once("enum Cmd {").expect("Cmd");
+        body.lines()
+            .take_while(|line| line.trim() != "}")
+            .filter_map(|line| {
+                let line = line.strip_prefix("    ")?;
+                let first = line.chars().next()?;
+                first.is_ascii_uppercase().then(|| {
+                    let name = line
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .next()
+                        .unwrap_or("");
+                    let mut kebab = String::new();
+                    for (i, c) in name.chars().enumerate() {
+                        if c.is_ascii_uppercase() && i > 0 {
+                            kebab.push('-');
+                        }
+                        kebab.push(c.to_ascii_lowercase());
+                    }
+                    kebab
+                })
+            })
+            .collect()
+    }
+
     #[test]
     fn every_window_command_is_mapped() {
         let main = include_str!("main.rs");
@@ -1881,22 +1986,13 @@ mod tests {
     #[test]
     fn every_command_line_subcommand_is_mapped() {
         let cli = include_str!("../../cli/src/lib.rs");
-        let start = cli.find("enum Cmd {").expect("Cmd");
-        let body = &cli[start..start + cli[start..].find("\n}\n").expect("end")];
-        let subcommands: BTreeSet<String> = body
-            .lines()
-            .filter_map(|l| {
-                let l = l.strip_prefix("    ")?;
-                let first = l.chars().next()?;
-                (first.is_ascii_uppercase()).then(|| {
-                    l.split(|c: char| !c.is_ascii_alphanumeric())
-                        .next()
-                        .unwrap_or("")
-                        .to_lowercase()
-                })
-            })
-            .collect();
-        assert_eq!(subcommands, ids("cli:"));
+        assert_eq!(cli_subcommands(cli), ids("cli:"));
+    }
+
+    #[test]
+    fn command_parser_accepts_windows_line_endings() {
+        let source = "enum Cmd {\r\n    Scan,\r\n    RemoveWorktree { name: String },\r\n}\r\n";
+        assert_eq!(cli_subcommands(source), BTreeSet::from(["scan".to_owned(), "remove-worktree".to_owned()]));
     }
 
     #[test]

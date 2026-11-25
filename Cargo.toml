@@ -28,6 +28,7 @@ tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2.5.5"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }

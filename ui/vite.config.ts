@@ -10,13 +10,22 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 5173, strictPort: true },
   resolve: {
+    preserveSymlinks: true,
+    dedupe: ["react", "react-dom"],
     alias: [
+      {
+        find: /^panel$/,
+        replacement: fileURLToPath(new URL("./node_modules/panel/src/index.ts", import.meta.url)),
+      },
       {
         find: /^@understand-anything\/core/,
         replacement: fileURLToPath(new URL("./vendor/understand-anything/understand-anything-plugin/packages/core/src", import.meta.url)),
       },
     ],
   },
+  // Lumi Core is linked into node_modules from the shared spec tree. Keep it as a source module so
+  // Vite does not serve a stale optimized export surface after the shared package changes.
+  optimizeDeps: { exclude: ["panel"], include: ["panel > prismjs"] },
   build: {
     target: "es2022",
     rollupOptions: {

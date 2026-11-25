@@ -337,6 +337,7 @@ pub(crate) async fn run_as(
             turns.push(crate::lumi::Turn {
                 role: "user".to_owned(),
                 content: question.clone(),
+                content_blocks: Vec::new(),
             });
             let caller = match agent.and_then(|o| o.strip_prefix("session:")) {
                 Some(id) => crate::effect::Caller::Session(id.to_owned()),

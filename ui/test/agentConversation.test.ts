@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AgentStep } from "../src/AgentSession.tsx";
-import { addAgentSteps, addPersonNote, forPlatformAsk, partyOf, sessionWorking, type Item } from "../src/agentConversation.ts";
+import { addAgentSteps, addPersonNote, ensureMessageIds, forPlatformAsk, partyOf, sessionWorking, type Item } from "../src/agentConversation.ts";
 
 const step = (s: Partial<AgentStep> & Pick<AgentStep, "kind">): AgentStep => ({ session: "s1", agent: "sounding", ...s });
 
@@ -56,6 +56,24 @@ test("a person message typed during the session is in the same list, after the a
   const person = list[1] as Extract<Item, { role: "user" }>;
   assert.equal(person.content, "ojo con el módulo Y");
   assert.equal(person.session, "s1");
+});
+
+test("legacy message ids are assigned deterministically and existing ids survive reload migration", () => {
+  const legacy: Item[] = [
+    { role: "user", content: "hola" },
+    { role: "assistant", content: "respuesta" },
+  ];
+  const migrated = ensureMessageIds(legacy, "conversation-1");
+  assert.deepEqual(migrated.map((item) => "id" in item ? item.id : null), [
+    "legacy-conversation-1-0",
+    "legacy-conversation-1-1",
+  ]);
+
+  const reloaded = ensureMessageIds(migrated, "conversation-1");
+  assert.deepEqual(reloaded.map((item) => "id" in item ? item.id : null), [
+    "legacy-conversation-1-0",
+    "legacy-conversation-1-1",
+  ]);
 });
 
 test("while the session is working the person writes into it; before and after, the ordinary chat answers", () => {

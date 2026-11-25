@@ -12,10 +12,13 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "allowImportingTsExtensions": true,
+    "preserveSymlinks": true,
     "types": ["vite/client"],
     "paths": {
       "@understand-anything/core": ["./vendor/understand-anything/understand-anything-plugin/packages/core/src/index.ts"],
-      "@understand-anything/core/*": ["./vendor/understand-anything/understand-anything-plugin/packages/core/src/*"]
+      "@understand-anything/core/*": ["./vendor/understand-anything/understand-anything-plugin/packages/core/src/*"],
+      "panel": ["./node_modules/panel/src/index.ts"],
+      "panel/*": ["./node_modules/panel/src/*"]
     }
   },
   "include": ["src"]

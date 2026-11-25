@@ -187,21 +187,32 @@ pub fn clone(idx: &mut Index, arg: &str, dest: &Path) -> Result<String> {
     if repo.host() != "github.com" {
         bail!("solo github.com por ahora: {}", repo.host());
     }
-    let full = format!("{}/{}", repo.owner(), repo.name());
-    if let Some(said) = already_here(idx, &full, dest)? {
-        return Ok(said);
-    }
     let c = match session {
         Some(c) => c,
         None => client()?,
     };
-    let plan = c
+    clone_target(idx, &repo, &c, dest)
+}
+
+fn clone_target(
+    idx: &mut Index,
+    repo: &github::Repository,
+    client: &github::Client,
+    dest: &Path,
+) -> Result<String> {
+    let full = format!("{}/{}", repo.owner(), repo.name());
+    if let Some(said) = already_here(idx, &full, dest)? {
+        return Ok(said);
+    }
+    let plan = client
         .repo_clone_plan(&repo, github::repo::GitProtocol::Https)
         .with_context(|| format!("leyendo {full} en GitHub"))?;
     let key = domain::origin::normalize_origin(&plan.clone_url)
         .with_context(|| format!("la dirección de {full} no da organización y nombre"))?;
     let target = dest.join(&key.org).join(&key.repo);
-    if target.exists() && std::fs::read_dir(&target).is_ok_and(|mut d| d.next().is_some()) {
+    if target.exists()
+        && (!target.is_dir() || std::fs::read_dir(&target).is_ok_and(|mut d| d.next().is_some()))
+    {
         bail!(
             "{} existe y no está vacía: no se clona encima",
             target.display()
@@ -225,6 +236,96 @@ pub fn clone(idx: &mut Index, arg: &str, dest: &Path) -> Result<String> {
         "; no se pudo indexar"
     });
     Ok(s)
+}
+
+/// Resolve a GitHub organization login from a login or its organization URL.
+pub fn organization_owner(input: &str) -> Result<String> {
+    let value = input.trim().trim_start_matches('@');
+    let owner = if let Some(path) = value.strip_prefix("https://github.com/") {
+        let path = path.trim_end_matches('/');
+        if path.contains('/') || path.contains('?') || path.contains('#') {
+            bail!("usa el perfil de la organización, por ejemplo https://github.com/usestrix");
+        }
+        path
+    } else if value.contains("://") || value.contains('/') || value.contains('?') || value.contains('#') {
+        bail!("solo se aceptan nombres de organización o perfiles https://github.com/<org>");
+    } else {
+        value
+    };
+    let bytes = owner.as_bytes();
+    let valid = (1..=39).contains(&bytes.len())
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && !owner.contains("--");
+    if !valid {
+        bail!("«{input}» no es un nombre válido de organización de GitHub");
+    }
+    Ok(owner.to_owned())
+}
+
+/// Add every public repository of a GitHub organization under the configured destination and index it.
+/// Existing indexed copies are left in place; occupied targets and per-repository failures are reported without
+/// overwriting anything. A truncated GitHub listing is refused before the first clone.
+pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<String> {
+    let owner = organization_owner(input)?;
+    let client = client()?;
+    let listing = client
+        .repo_list(&github::repo::RepoListOptions {
+            owner: Some(owner.clone()),
+            limit: None,
+            ..Default::default()
+        })
+        .with_context(|| format!("listando los repositorios públicos y privados de @{owner}"))?;
+    if listing.truncated {
+        bail!("GitHub devolvió una lista incompleta de @{owner}; no se clonó ningún repositorio");
+    }
+
+    let repositories: Vec<_> = listing
+        .repos
+        .into_iter()
+        .filter(|repo| {
+            repo.name_with_owner
+                .split_once('/')
+                .is_some_and(|(repo_owner, _)| repo_owner.eq_ignore_ascii_case(&owner))
+        })
+        .collect();
+    let private = repositories.iter().filter(|repo| repo.is_private).count();
+    let public: Vec<_> = repositories.into_iter().filter(|repo| !repo.is_private).collect();
+    if public.is_empty() {
+        return Ok(format!(
+            "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
+        ));
+    }
+
+    let mut added = Vec::new();
+    let mut already = Vec::new();
+    let mut failures = Vec::new();
+    for remote in public {
+        let Ok(repo) = github::repo::parse_clone_target(&remote.name_with_owner, "") else {
+            failures.push(format!("{}: no se pudo interpretar el nombre", remote.name_with_owner));
+            continue;
+        };
+        match clone_target(idx, &repo, &client, dest) {
+            Ok(result) if result.contains("ya está en") => already.push(result),
+            Ok(result) => added.push(result),
+            Err(error) => failures.push(format!("{}: {error:#}", remote.name_with_owner)),
+        }
+    }
+
+    let mut output = format!(
+        "@{owner}: {} repositorios públicos revisados; {} agregados en {}; {} ya estaban; {private} privados omitidos; {} con errores.",
+        added.len() + already.len() + failures.len(),
+        added.len(),
+        dest.join(&owner).display(),
+        already.len(),
+        failures.len(),
+    );
+    for detail in already.into_iter().chain(failures) {
+        use std::fmt::Write as _;
+        let _ = write!(output, "\n- {detail}");
+    }
+    Ok(output)
 }
 
 /// What a move asks of GitHub; the real one is [`GithubTransfer`], the tests' is a fake.

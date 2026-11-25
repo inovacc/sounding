@@ -39,8 +39,9 @@ use std::sync::Mutex;
 
 use domain::{CommitDiff, CommitInfo, FileEntry, WorktreeDiff};
 use index::{CommitHit, FileHit, Index, RepositoryRow};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 struct AppState {
     pub(crate) index: Mutex<Index>,
@@ -146,6 +147,24 @@ async fn local_bug_answer(
 #[tauri::command]
 fn index_location(state: State<'_, AppState>) -> String {
     state.index_path.clone()
+}
+
+#[tauri::command]
+fn repository_destination(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    with_index(&state, |idx| idx.setting(index::SETTING_DESTINATION))
+}
+
+#[tauri::command]
+fn add_github_organization(
+    state: State<'_, AppState>,
+    organization: String,
+) -> Result<String, String> {
+    let mut idx = state
+        .index
+        .lock()
+        .map_err(|_| "No se pudo acceder al índice local.".to_owned())?;
+    let dest = cli::repocmd::destination(&idx, None).map_err(|e| format!("{e:#}"))?;
+    cli::repocmd::add_organization(&mut idx, &organization, &dest).map_err(|e| format!("{e:#}"))
 }
 
 /// The latest `limit` upload rows (at most 500), newest first: what left for the platform, as evidence only.
@@ -268,6 +287,93 @@ async fn worktree_diff(state: State<'_, AppState>, repo_id: i64) -> Result<Workt
     .map_err(|e| report(&e))
 }
 
+fn repository_by_name(state: &AppState, name: &str) -> Result<String, String> {
+    let needle = name.to_lowercase();
+    let rows = with_index(state, |idx| idx.repositories())?;
+    let mut found = rows.into_iter().filter(|r| {
+        Path::new(&r.root)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_lowercase() == needle)
+    });
+    let root = found
+        .next()
+        .ok_or_else(|| format!("No encuentro el repositorio «{name}» en el índice."))?
+        .root;
+    if found.next().is_some() {
+        return Err(format!(
+            "Hay más de un repositorio llamado «{name}»; usa un nombre único."
+        ));
+    }
+    Ok(root)
+}
+
+#[tauri::command]
+fn list_worktrees(state: State<'_, AppState>, repo: String) -> Result<String, String> {
+    let root = repository_by_name(&state, &repo)?;
+    let git_repo =
+        project::worktree::main_repository(Path::new(&root)).map_err(|e| e.to_string())?;
+    let rows = project::worktree::list(&git_repo).map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_worktree(
+    state: State<'_, AppState>,
+    repo: String,
+    name: String,
+) -> Result<String, String> {
+    let root = repository_by_name(&state, &repo)?;
+    let home =
+        cli::newproject::home(Path::new(&state.index_path), None).map_err(|e| e.to_string())?;
+    let git_repo =
+        project::worktree::main_repository(Path::new(&root)).map_err(|e| e.to_string())?;
+    let created = project::worktree::start(
+        &git_repo,
+        &name,
+        None,
+        &project::worktree::worktrees_root(&home),
+    )
+    .map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&created).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_worktree(state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let rows = with_index(&state, |idx| idx.repositories())?;
+    let mut roots = Vec::<PathBuf>::new();
+    for row in rows {
+        let Ok(repo) = project::worktree::main_repository(Path::new(&row.root)) else {
+            continue;
+        };
+        let Some(root) = repo.workdir().map(Path::to_path_buf) else {
+            continue;
+        };
+        if roots.iter().any(|p| p == &root) {
+            continue;
+        }
+        if project::worktree::list(&repo)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|f| project::worktree::matches_name(f, &name))
+        {
+            roots.push(root);
+        }
+    }
+    if roots.len() != 1 {
+        return Err(format!(
+            "Se encontraron {} worktrees llamados «{name}»; usa un nombre de carpeta único.",
+            roots.len()
+        ));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let result =
+        project::janitor::finish_named(&roots[0], &name, now).map_err(|e| e.to_string())?;
+    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn list_files(state: State<'_, AppState>, repo_id: i64) -> Result<Vec<FileEntry>, String> {
     with_index(&state, |idx| idx.files(repo_id))
@@ -364,12 +470,18 @@ async fn snapshot_and_save(state: &AppState, roots: Vec<PathBuf>) -> Result<Scan
 
 /// Finds every repository at or up to three levels under `path` and indexes it.
 #[tauri::command]
-async fn scan_folder(state: State<'_, AppState>, path: String) -> Result<ScanReport, String> {
+async fn scan_folder(
+    state: State<'_, AppState>,
+    path: String,
+    depth: Option<usize>,
+) -> Result<ScanReport, String> {
     let folder = PathBuf::from(path);
-    let roots = tauri::async_runtime::spawn_blocking(move || git::discover(&folder, usize::MAX))
-        .await
-        .map_err(|e| report(&e))?
-        .map_err(|e| report(&e))?;
+    let roots = tauri::async_runtime::spawn_blocking(move || {
+        git::discover(&folder, depth.unwrap_or(usize::MAX))
+    })
+    .await
+    .map_err(|e| report(&e))?
+    .map_err(|e| report(&e))?;
     snapshot_and_save(&state, roots).await
 }
 
@@ -1197,6 +1309,158 @@ async fn lumi_ask(
     .await
 }
 
+#[derive(Debug, Deserialize)]
+struct LumiArtifactCreateRequest {
+    id: String,
+    workspace_id: String,
+    conversation_id: String,
+    message_id: String,
+    author: String,
+    mime_type: String,
+    filename: Option<String>,
+    content: String,
+    draft: bool,
+    metadata_json: String,
+    audit_json: String,
+}
+
+#[tauri::command]
+fn lumi_artifact_create(
+    state: State<'_, AppState>,
+    artifact: LumiArtifactCreateRequest,
+) -> Result<index::Artifact, String> {
+    let mut idx = state
+        .index
+        .lock()
+        .map_err(|_| "El índice está ocupado.".to_owned())?;
+    idx.create_artifact(&index::ArtifactInput {
+        id: &artifact.id,
+        workspace_id: &artifact.workspace_id,
+        conversation_id: &artifact.conversation_id,
+        message_id: &artifact.message_id,
+        author: &artifact.author,
+        mime_type: &artifact.mime_type,
+        filename: artifact.filename.as_deref(),
+        content: &artifact.content,
+        draft: artifact.draft,
+        metadata_json: &artifact.metadata_json,
+        audit_json: &artifact.audit_json,
+    })
+    .map_err(|error| report(&error))
+}
+
+#[tauri::command]
+fn lumi_artifact_read(state: State<'_, AppState>, id: String) -> Result<index::Artifact, String> {
+    with_index(&state, |idx| {
+        idx.artifact(&id)?
+            .ok_or_else(|| index::IndexError::ArtifactNotFound(id))
+    })
+}
+
+#[tauri::command]
+fn lumi_artifact_update(
+    state: State<'_, AppState>,
+    id: String,
+    expected_revision: i64,
+    author: String,
+    content: String,
+    audit_json: String,
+) -> Result<index::Artifact, String> {
+    let mut idx = state
+        .index
+        .lock()
+        .map_err(|_| "El índice está ocupado.".to_owned())?;
+    idx.update_artifact(&id, expected_revision, &author, &content, &audit_json)
+        .map_err(|error| report(&error))
+}
+
+#[tauri::command]
+fn lumi_artifact_patch(
+    state: State<'_, AppState>,
+    id: String,
+    expected_revision: i64,
+    author: String,
+    start_byte: usize,
+    delete_bytes: usize,
+    insert: String,
+) -> Result<index::Artifact, String> {
+    let mut idx = state
+        .index
+        .lock()
+        .map_err(|_| "El índice está ocupado.".to_owned())?;
+    idx.patch_artifact(
+        &id,
+        expected_revision,
+        &author,
+        start_byte,
+        delete_bytes,
+        &insert,
+    )
+    .map_err(|error| report(&error))
+}
+
+#[tauri::command]
+fn lumi_artifact_compare(
+    state: State<'_, AppState>,
+    id: String,
+    left_revision: i64,
+    right_revision: i64,
+) -> Result<(index::ArtifactRevision, index::ArtifactRevision), String> {
+    with_index(&state, |idx| {
+        idx.compare_artifact(&id, left_revision, right_revision)
+    })
+}
+
+#[tauri::command]
+fn lumi_artifact_restore(
+    state: State<'_, AppState>,
+    id: String,
+    expected_revision: i64,
+    restore_revision: i64,
+    author: String,
+) -> Result<index::Artifact, String> {
+    let mut idx = state
+        .index
+        .lock()
+        .map_err(|_| "El índice está ocupado.".to_owned())?;
+    idx.restore_artifact(&id, expected_revision, restore_revision, &author)
+        .map_err(|error| report(&error))
+}
+
+#[tauri::command]
+fn lumi_artifact_validate(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<index::ArtifactValidation, String> {
+    with_index(&state, |idx| idx.validate_artifact(&id))
+}
+
+#[tauri::command]
+fn lumi_artifact_export(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<String>, String> {
+    let artifact = with_index(&state, |idx| {
+        idx.artifact(&id)?
+            .ok_or_else(|| index::IndexError::ArtifactNotFound(id.clone()))
+    })?;
+    let filename = artifact
+        .filename
+        .as_deref()
+        .and_then(|name| Path::new(name).file_name())
+        .map_or_else(|| "artifact.txt".to_owned(), |name| name.to_string_lossy().into_owned());
+    let Some(selected) = app.dialog().file().set_file_name(filename).blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| "La ubicación elegida no está disponible para exportar.".to_owned())?;
+    std::fs::write(&path, artifact.content.as_bytes())
+        .map_err(|_| "No se pudo escribir el archivo en la ubicación elegida.".to_owned())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// [`lumi_ask`] for a given caller: a local session's tool calls are gated by what each tool does.
 #[allow(clippy::too_many_arguments)] // The command's own arguments plus who asks.
 async fn lumi_ask_as(
@@ -1276,20 +1540,40 @@ async fn lumi_ask_as(
     .map_err(|e| report(&e))?
 }
 
+/// The command tree and generated platform schemas exceed Windows' 1 MiB main-thread stack.
+const COMMAND_STACK_BYTES: usize = 32 * 1024 * 1024;
+
+fn run_with_command_stack(task: impl FnOnce() -> i32 + Send + 'static) -> i32 {
+    match std::thread::Builder::new()
+        .name("sounding-command".into())
+        .stack_size(COMMAND_STACK_BYTES)
+        .spawn(task)
+    {
+        Ok(handle) => handle.join().unwrap_or_else(|_| {
+            eprintln!("Sounding: el comando terminó de forma inesperada");
+            101
+        }),
+        Err(error) => {
+            eprintln!("Sounding: no se pudo iniciar el hilo del comando: {error}");
+            1
+        }
+    }
+}
+
 fn main() {
     // One binary (operator, 2026-10-26): no argument opens the window; `sounding mcp` is the MCP
     // bridge an agent starts, with no window and no index; any other argument is the command line.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() > 1 {
         if args[1] == "mcp" {
-            std::process::exit(bridge::run());
+            std::process::exit(run_with_command_stack(bridge::run));
         }
         console::attach();
         // Lumi's review of a move needs the platform client, which lives here and not in the command-line crate
         if args[1] == "move-review" {
-            std::process::exit(move_review::run(&args));
+            std::process::exit(run_with_command_stack(move || move_review::run(&args)));
         }
-        std::process::exit(cli::run(args));
+        std::process::exit(run_with_command_stack(move || cli::run(args)));
     }
     let path = index::default_path();
     if let Some(dir) = path.parent()
@@ -1318,6 +1602,17 @@ fn main() {
         index_path: path.display().to_string(),
     };
     let result = tauri::Builder::default()
+        // Keep one graphical Sounding instance. CLI commands have already returned above.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if !splash::seen(app).is_some_and(|(_, _, revealed)| revealed) {
+                return;
+            }
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.unminimize();
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -1325,6 +1620,8 @@ fn main() {
         .manage(splash::SplashGate::default())
         .invoke_handler(tauri::generate_handler![
             index_location,
+            repository_destination,
+            add_github_organization,
             upload_rows,
             pin::gate_status,
             pin::gate_open_enrollment,
@@ -1339,6 +1636,9 @@ fn main() {
             list_commits,
             commit_diff,
             worktree_diff,
+            list_worktrees,
+            create_worktree,
+            remove_worktree,
             list_files,
             search,
             scan_folder,
@@ -1373,6 +1673,14 @@ fn main() {
             ua_layers_generate,
             ua_tour_generate,
             lumi_ask,
+            lumi_artifact_create,
+            lumi_artifact_read,
+            lumi_artifact_update,
+            lumi_artifact_patch,
+            lumi_artifact_compare,
+            lumi_artifact_restore,
+            lumi_artifact_validate,
+            lumi_artifact_export,
             agent_refuse,
             agent_peers,
             agent_forget,
@@ -1425,4 +1733,13 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod command_stack_tests {
+    #[test]
+    fn command_help_runs_on_the_expanded_stack() {
+        let code = super::run_with_command_stack(|| cli::run(["sounding", "--help"]));
+        assert_eq!(code, 0);
+    }
 }
