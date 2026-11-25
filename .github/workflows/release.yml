@@ -23,7 +23,6 @@ jobs:
     permissions:
       contents: write
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}\sounding-target
       RUSTFLAGS: --remap-path-prefix=${{ github.workspace }}=.
     steps:
       - name: Require release secrets
@@ -55,6 +54,13 @@ jobs:
           ref: 5664af93d84e3dca14c1e58426cc9ad82d79c3ca
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           path: inovacc-shared/github
+
+      - name: Set Cargo target directory outside the checkout
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'sounding-target'
+          New-Item -ItemType Directory -Force -Path $target | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
 
       - name: Validate release version and notes
         id: release
