@@ -120,6 +120,15 @@ pub struct Feature {
     pub leftover: bool,
 }
 
+/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature.
+#[must_use]
+pub fn matches_name(feature: &Feature, name: &str) -> bool {
+    feature.name == name
+        || feature.path.file_name().is_some_and(|n| n.to_string_lossy() == name)
+        || feature.name.ends_with(&format!("_{name}"))
+        || feature.name.ends_with(&format!("-{name}"))
+}
+
 impl Feature {
     /// The feature is delivered and its folder has no reason to stay: nothing uncommitted, and the remote holds the
     /// branch, or the base holds it and its remote branch is gone. A worktree just started (on the base, never
@@ -439,12 +448,27 @@ pub(crate) fn is_empty_tree(p: &Path) -> bool {
     rd.into_iter().all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
 }
 
-/// The files and folders in `dir` that git ignores and no build makes again (a `.env`, local data): uncommitted work
-/// that the uncommitted count does not see. Ignored folders are listed whole, not walked.
-fn ignored_work(dir: &Path) -> Option<Vec<String>> {
+/// Build outputs specific to Sounding that are ignored but recreated from tracked sources.
+const SOUNDING_BUILD_OUTPUTS: [&str; 3] = [
+    "crates/app/gen",
+    "ui/dist",
+    "ui/tsconfig.tsbuildinfo",
+];
+
+fn known_ignored_output(path: &str) -> bool {
+    let path = path.trim_end_matches('/').replace('\\', "/");
+    path == ".scripts"
+        || SOUNDING_BUILD_OUTPUTS.contains(&path.as_str())
+        || path.split('/').any(|component| REGENERABLE.contains(&component))
+}
+
+fn ignored_paths(dir: &Path) -> Option<Vec<String>> {
     let r = Repository::open(dir).ok()?;
     let mut o = StatusOptions::new();
-    o.include_untracked(false)
+    // untracked entries are asked for too (and then filtered out): without them libgit2 does not descend into an
+    // untracked folder, and an ignored file inside it (a `.env`) would go unseen and be deleted with the folder
+    o.include_untracked(true)
+        .recurse_untracked_dirs(true)
         .include_ignored(true)
         .recurse_ignored_dirs(false)
         .exclude_submodules(true);
@@ -453,9 +477,126 @@ fn ignored_work(dir: &Path) -> Option<Vec<String>> {
         st.iter()
             .filter(|e| e.status().contains(git2::Status::IGNORED))
             .filter_map(|e| e.path().map(str::to_owned))
-            .filter(|p| !rebuildable(dir, p))
             .collect(),
     )
+}
+
+/// The files and folders in `dir` that git ignores and no build makes again (a `.env`, local data): uncommitted work
+/// that the uncommitted count does not see. Ignored folders are listed whole, not walked.
+fn ignored_work(dir: &Path) -> Option<Vec<String>> {
+    ignored_paths(dir).map(|paths| {
+        paths
+            .into_iter()
+            .filter(|path| !known_ignored_output(path) && !rebuildable(dir, path))
+            .collect()
+    })
+}
+
+/// Moves this worktree's ignored analytics into the main repository, then removes only known, ignored build outputs.
+/// The destination is unique per git worktree; a collision or a link is kept for a person to resolve.
+fn preserve_analytics_and_clean_build_outputs(
+    repo: &Repository,
+    f: &Feature,
+) -> Result<(), ProjectError> {
+    let checkout = Repository::open(&f.path).map_err(|_| {
+        ProjectError::WorktreeKept(format!(
+            "no se pudo leer {}: el worktree se queda",
+            f.path.display()
+        ))
+    })?;
+
+    let scripts = f.path.join(".scripts");
+    if std::fs::symlink_metadata(&scripts).is_ok() {
+        if !checkout
+            .status_should_ignore(Path::new(".scripts"))
+            .unwrap_or(false)
+            || !is_real_dir(&scripts)
+        {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} no es una carpeta de analítica ignorada segura; el worktree se queda",
+                scripts.display()
+            )));
+        }
+        let root = repo.workdir().ok_or_else(|| {
+            ProjectError::WorktreeKept("el repositorio principal no tiene carpeta; el worktree se queda".to_owned())
+        })?;
+        let scripts_root = root.join(".scripts");
+        if std::fs::symlink_metadata(&scripts_root).is_ok() && !is_real_dir(&scripts_root) {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
+                scripts_root.display()
+            )));
+        }
+        std::fs::create_dir_all(&scripts_root).map_err(|source| ProjectError::Io {
+            path: scripts_root.clone(),
+            source,
+        })?;
+        let analytics_root = scripts_root.join("analytics");
+        if std::fs::symlink_metadata(&analytics_root).is_ok() && !is_real_dir(&analytics_root) {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
+                analytics_root.display()
+            )));
+        }
+        std::fs::create_dir_all(&analytics_root).map_err(|source| ProjectError::Io {
+            path: analytics_root.clone(),
+            source,
+        })?;
+        let destination = analytics_root.join(&f.name);
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} ya existe; la analítica no se sobrescribió y el worktree se queda",
+                destination.display()
+            )));
+        }
+        std::fs::rename(&scripts, &destination).map_err(|source| ProjectError::Io {
+            path: scripts,
+            source,
+        })?;
+    }
+
+    for relative in SOUNDING_BUILD_OUTPUTS {
+        let output = f.path.join(relative);
+        if std::fs::symlink_metadata(&output).is_err() {
+            continue;
+        }
+        if !checkout
+            .status_should_ignore(Path::new(relative))
+            .unwrap_or(false)
+        {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} no está ignorado por git; el worktree se queda",
+                output.display()
+            )));
+        }
+        let metadata = std::fs::symlink_metadata(&output).map_err(|source| ProjectError::Io {
+            path: output.clone(),
+            source,
+        })?;
+        if metadata.is_dir() {
+            if !is_real_dir(&output) {
+                return Err(ProjectError::WorktreeKept(format!(
+                    "{} es un enlace o punto de reanálisis; el worktree se queda",
+                    output.display()
+                )));
+            }
+            std::fs::remove_dir_all(&output).map_err(|source| ProjectError::Io {
+                path: output,
+                source,
+            })?;
+        } else if metadata.is_file() && !metadata.file_type().is_symlink() && !is_reparse_point(&metadata) {
+            std::fs::remove_file(&output).map_err(|source| ProjectError::Io {
+                path: output,
+                source,
+            })?;
+        } else {
+            return Err(ProjectError::WorktreeKept(format!(
+                "{} no es un archivo o carpeta segura de compilación; el worktree se queda",
+                output.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// How the branch `name` stands against `base`: whether the base holds its tip, and how many commits it has beyond.
@@ -674,6 +815,7 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         if let Some(why) = keep_reason(&as_it_is_now) {
             return Err(ProjectError::WorktreeKept(why));
         }
+        preserve_analytics_and_clean_build_outputs(repo, f)?;
         delete_folder(&f.path)?;
     }
     let wt = repo.find_worktree(&f.name)?;
@@ -868,6 +1010,26 @@ mod tests {
         let r = Repository::init_opts(&dir, &o).expect("init");
         commit(&r, &dir, "a.txt", "a\n");
         (dir, r)
+    }
+
+    #[test]
+    fn a_worktree_name_accepts_the_feature_suffix_and_folder_name() {
+        let feature = Feature {
+            name: "team-a_repo-one_motus-fixture".to_owned(),
+            path: PathBuf::from(r"C:\worktrees\team-a_repo-one_motus-fixture"),
+            branch: Some("feat/motus-fixture".to_owned()),
+            missing: false,
+            dirty: Some(0),
+            merged: true,
+            ahead: 0,
+            pushed: false,
+            gone: false,
+            leftover: false,
+        };
+        assert!(matches_name(&feature, "motus-fixture"));
+        assert!(matches_name(&feature, "team-a_repo-one_motus-fixture"));
+        assert!(matches_name(&feature, &feature.name));
+        assert!(!matches_name(&feature, "another-feature"));
     }
 
     #[test]
@@ -1129,6 +1291,37 @@ mod tests {
     }
 
     #[test]
+    fn finishing_archives_analytics_and_removes_known_build_outputs() {
+        let base = scratch("analytics");
+        let (dir, repo) = main_repo(&base);
+        commit(
+            &repo,
+            &dir,
+            ".gitignore",
+            ".scripts/\n/crates/app/gen/\n/ui/dist/\n*.tsbuildinfo\n",
+        );
+        let root = base.join("wts");
+        let f = start(&repo, "analytics", None, &root).expect("start");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/run.log"), "analytics\n").expect("analytics");
+        fs::create_dir_all(f.path.join("crates/app/gen")).expect("generated source dir");
+        fs::write(f.path.join("crates/app/gen/out.rs"), "generated\n").expect("generated source");
+        fs::create_dir_all(f.path.join("ui/dist")).expect("dist dir");
+        fs::write(f.path.join("ui/dist/app.js"), "generated\n").expect("dist file");
+        fs::write(f.path.join("ui/tsconfig.tsbuildinfo"), "generated\n").expect("tsbuildinfo");
+
+        let d = done(&repo, "analytics").expect("done");
+
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(dir.join(".scripts/analytics").join(&f.name).join("run.log").is_file());
+        let archived = dir.join(".scripts/analytics").join(&f.name).join("run.log");
+        assert!(ignored_work(&dir).expect("ignored work").is_empty());
+        assert!(archived.is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn a_file_written_after_the_callers_check_keeps_the_folder_at_the_removal() {
         let base = scratch("recheck");
         let (dir, repo) = main_repo(&base);
@@ -1248,6 +1441,30 @@ mod tests {
     }
 
     #[test]
+    fn done_keeps_and_names_an_ignored_file_that_no_build_remakes_beside_generated_folders() {
+        let base = scratch("generated-plus-env");
+        let (dir, repo) = main_repo(&base);
+        commit(&repo, &dir, ".gitignore", ".wrangler/\n.env\nlocal/\n");
+        let root = base.join("wts");
+        let f = start(&repo, "plus", None, &root).expect("start");
+        touch(&f.path, "workers/core/.wrangler/state/x");
+        // an ignored file inside a folder git does not track at all must not go unseen
+        touch(&f.path, "scratch/.env");
+        let d = done(&repo, "plus").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("scratch/.env"), "{d:#?}");
+        assert!(f.path.join("scratch/.env").is_file() && f.path.join("workers/core/.wrangler/state/x").is_file());
+        fs::remove_dir_all(f.path.join("scratch")).expect("rm");
+        touch(&f.path, "workers/core/local/data.db");
+        let d = done(&repo, "plus").expect("done");
+        assert!(!d.removed_folder && d.kept[0].contains("local/"), "{d:#?}");
+        assert!(f.path.join("workers/core/local/data.db").is_file());
+        fs::remove_dir_all(f.path.join("workers/core/local")).expect("rm");
+        let d = done(&repo, "plus").expect("done");
+        assert!(d.removed_folder, "only the generated folder is left: {d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn done_keeps_a_build_folder_without_a_wrangler_config_and_a_gen_folder_without_tauri() {
         let base = scratch("generated-no-marker");
         let (dir, repo) = main_repo(&base);
@@ -1349,7 +1566,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt as _;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         let mut o = fs::OpenOptions::new();
-        o.read(true).share_mode(0);
+        // read and write shared, delete not: what a working directory or an open file does to a folder
+        o.read(true).share_mode(3);
         if dir {
             o.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }

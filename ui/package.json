@@ -1,7 +1,7 @@
 {
   "name": "ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -31,7 +31,9 @@
     "hast-util-to-jsx-runtime": "^2.3.6",
     "ignore": "^7.0.14",
     "mermaid": "^11.17.2",
+    "panel": "file:../../../inovacc-shared/specs/lumi/core/web/panel",
     "prism-react-renderer": "^2.4.1",
+    "prismjs": "1.30.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

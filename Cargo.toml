@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/synergy", "crates/aihost", "crates/cli", "crates/app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "BSD-3-Clause"
 publish = false
@@ -28,6 +28,7 @@ tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2.5.5"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }

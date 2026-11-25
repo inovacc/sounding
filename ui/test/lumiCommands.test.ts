@@ -10,6 +10,8 @@ test("R-13.29: a registered command never becomes a question, an unknown one is 
   assert.deepEqual(parseCommand("  /AYUDA setup "), { kind: "action", name: "help", args: "setup" });
   assert.deepEqual(parseCommand("/nueva"), { kind: "action", name: "new", args: "" });
   assert.deepEqual(parseCommand("/configurar"), { kind: "action", name: "setup", args: "" });
+  assert.deepEqual(parseCommand("/repo status sounding"), { kind: "action", name: "repo", args: "status sounding" });
+  assert.deepEqual(parseCommand("/worktree create sounding task"), { kind: "action", name: "worktree", args: "create sounding task" });
   assert.deepEqual(parseCommand("/autor del libro"), { kind: "unknown", name: "autor" });
   assert.deepEqual(parseCommand("//src/main.rs falla"), { kind: "send", text: "/src/main.rs falla" });
   assert.deepEqual(parseCommand("explica /help"), { kind: "send", text: "explica /help" });
@@ -34,7 +36,7 @@ test("no name or alias twice; no usage asks for a secret (R-13.32)", () => {
 });
 
 test("R-13.33: the list follows a lone /word and closes on anything else", () => {
-  assert.deepEqual(listFor("/").map((c) => c.name), ["help", "new", "setup"]);
+  assert.deepEqual(listFor("/").map((c) => c.name), ["help", "new", "setup", "repos", "repo", "organize", "worktrees", "worktree"]);
   assert.deepEqual(listFor("/con").map((c) => c.name), ["setup"]);
   assert.deepEqual(listFor("/help ").map((c) => c.name), []);
   assert.deepEqual(listFor("hola").map((c) => c.name), []);

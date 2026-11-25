@@ -9,6 +9,18 @@ import type { LumiTurn } from "./api.ts";
 export type Item = LumiTurn | { role: "activity"; content: string; at: number } | { role: "agent_step"; step: AgentStep; at: number };
 export type Party = "agent" | "lumi" | "person" | "activity" | "host";
 
+/** Adds durable identities to legacy human/Lumi messages when a saved conversation is loaded. */
+export function ensureMessageIds(items: Item[], conversationId: string): Item[] {
+  let changed = false;
+  const migrated = items.map((item, index) => {
+    if (item.role !== "user" && item.role !== "assistant") return item;
+    if (typeof item.id === "string" && item.id.trim()) return item;
+    changed = true;
+    return { ...item, id: `legacy-${conversationId}-${index}` };
+  });
+  return changed ? migrated : items;
+}
+
 /** Who an item of the list belongs to. */
 export function partyOf(item: Item): Party {
   if (!("step" in item)) return item.role === "user" ? "person" : item.role === "assistant" ? "lumi" : "activity";
@@ -44,7 +56,7 @@ export function addAgentSteps(items: Item[], steps: AgentStep[], seen: Set<Agent
 
 /** The person's message typed into a running agent session: their bubble in the same list. */
 export function addPersonNote(items: Item[], session: string, name: string, text: string, _at = Date.now()): Item[] {
-  return [...items, { role: "user", content: text, session, via: name }];
+  return [...items, { id: crypto.randomUUID(), role: "user", content: text, session, via: name }];
 }
 
 /** The session Lumi is working for right now (a work step with no reply or error after it), if any. */

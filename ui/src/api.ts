@@ -1,6 +1,7 @@
 // Typed wrappers over the Tauri commands in crates/app/src/main.rs. The shapes
 // mirror the serde output of the Rust types field for field.
 import { invoke } from "@tauri-apps/api/core";
+import type { LumiContentBlock } from "panel";
 import type { AlmanacAnswer, ApplyOutcome, DuplicatesReport, OrganizePlan } from "./organize";
 
 /** One Organizar apply run (or part `I/N` of a parallel one), from whichever process started it. */
@@ -275,8 +276,12 @@ export interface ChangeEstimate {
 }
 
 export interface LumiTurn {
+  /** Stable identity within the persisted conversation; absent only on pre-migration records. */
+  id?: string;
   role: "user" | "assistant";
   content: string;
+  /** Versioned, independently renderable Lumi blocks. Omitted by older hosts and stored responses. */
+  content_blocks?: LumiContentBlock[];
   /** The panel's note that an image rode with this question; the image itself is not kept. */
   attached?: boolean;
   /** Set on a person's note typed into a running agent session (never sent to the platform model): the session's id and name. */
@@ -292,12 +297,55 @@ export interface LumiImage {
 
 export interface LumiAnswer {
   text: string;
+  /** Structured content blocks when a host/provider supplies them; legacy text remains supported. */
+  content_blocks?: LumiContentBlock[];
   prompt_tokens: number;
   completion_tokens: number;
   cut_short: boolean;
   selected_repo_id?: number;
   organization_view?: string;
   activities: string[];
+}
+
+export interface LumiArtifact {
+  id: string;
+  workspace_id: string;
+  conversation_id: string;
+  message_id: string;
+  author: string;
+  mime_type: string;
+  filename: string | null;
+  checksum: string;
+  current_revision: number;
+  draft: boolean;
+  metadata_json: string;
+  created_at: number;
+  updated_at: number;
+  content: string;
+}
+
+export interface LumiArtifactRevision {
+  artifact_id: string;
+  revision: number;
+  content: string;
+  checksum: string;
+  author: string;
+  created_at: number;
+  audit_json: string;
+}
+
+export interface LumiArtifactCreate {
+  id: string;
+  workspace_id: string;
+  conversation_id: string;
+  message_id: string;
+  author: string;
+  mime_type: string;
+  filename: string | null;
+  content: string;
+  draft: boolean;
+  metadata_json: string;
+  audit_json: string;
 }
 
 export type LumiSetupResult = "stored" | "rejected" | "unreachable" | "malformed";
@@ -343,6 +391,7 @@ export interface ScanReport {
 
 export const api = {
   indexLocation: () => invoke<string>("index_location"),
+  repositoryDestination: () => invoke<string | null>("repository_destination"),
   uploadRows: (limit: number) => invoke<UploadRow[]>("upload_rows", { limit }),
   gateStatus: () => invoke<GateStatus>("gate_status"),
   gateOpenEnrollment: () => invoke<GateStatus>("gate_open_enrollment"),
@@ -388,8 +437,20 @@ export const api = {
   lumiCaptureScreen: () => invoke<LumiImage>("lumi_capture_screen"),
   lumiReadImage: (path: string) => invoke<LumiImage>("lumi_read_image", { path }),
   lumiTranscribe: (mimeType: string, data: string) => invoke<string>("lumi_transcribe", { audio: { mime_type: mimeType, data } }),
+  lumiArtifactCreate: (artifact: LumiArtifactCreate) => invoke<LumiArtifact>("lumi_artifact_create", { artifact }),
+  lumiArtifactRead: (id: string) => invoke<LumiArtifact>("lumi_artifact_read", { id }),
+  lumiArtifactUpdate: (id: string, expectedRevision: number, author: string, content: string, auditJson: string) =>
+    invoke<LumiArtifact>("lumi_artifact_update", { id, expectedRevision, author, content, auditJson }),
+  lumiArtifactPatch: (id: string, expectedRevision: number, author: string, startByte: number, deleteBytes: number, insert: string) =>
+    invoke<LumiArtifact>("lumi_artifact_patch", { id, expectedRevision, author, startByte, deleteBytes, insert }),
+  lumiArtifactCompare: (id: string, leftRevision: number, rightRevision: number) =>
+    invoke<[LumiArtifactRevision, LumiArtifactRevision]>("lumi_artifact_compare", { id, leftRevision, rightRevision }),
+  lumiArtifactRestore: (id: string, expectedRevision: number, restoreRevision: number, author: string) =>
+    invoke<LumiArtifact>("lumi_artifact_restore", { id, expectedRevision, restoreRevision, author }),
+  lumiArtifactValidate: (id: string) => invoke<{ artifact_id: string; revision: number; valid: boolean; reason: string | null }>("lumi_artifact_validate", { id }),
+  lumiArtifactExport: (id: string) => invoke<string | null>("lumi_artifact_export", { id }),
   search: (query: string) => invoke<SearchResult>("search", { query }),
-  scanFolder: (path: string) => invoke<ScanReport>("scan_folder", { path }),
+  scanFolder: (path: string, depth?: number) => invoke<ScanReport>("scan_folder", { path, depth }),
   duplicatesReport: () => invoke<DuplicatesReport>("duplicates_report"),
   organizePlan: (dest: string) => invoke<OrganizePlan>("organize_plan", { dest }),
   organizeApply: (dest: string) => invoke<ApplyOutcome>("organize_apply", { dest }),

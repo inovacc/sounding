@@ -1,8 +1,9 @@
-// H-081 (Lumi spec/13 section 4.1, R-13.29–R-13.34; operator 2026-10-31): the commands of Lumi's composer. This is
+// H-081 (Lumi spec/13 section 4.1, R-13.29–R-13.34; operator 2026-10-31): commands entered in Lumi's composer. This is
 // Sounding's one registry: "/help", the list typed "/" opens and the unknown-command answer read it and nothing else
 // (R-13.30). Canonical names from the spec, Spanish aliases Sounding's own (R-13.31). No usage takes a secret (R-13.32):
 // "/setup" opens the key form, it never reads a key from the composer.
-// Not registered, because Sounding has nothing behind them yet (a command the list shows must run): "/stop" (a
+// The App host handles repository, organization and worktree commands; this module keeps their composer discovery
+// and parsing in Lumi. Not registered, because Sounding has nothing behind them yet (a command the list shows must run): "/stop" (a
 // question to the platform cannot be cancelled) and "/debug" (no diagnostic mode); the modes "/assisted" and "/auto"
 // do not apply (Sounding's turns have no modes).
 
@@ -12,6 +13,12 @@ export const COMMANDS: Command[] = [
   { name: "help", aliases: ["ayuda"], line: "Lista los comandos; /help <comando> muestra uno.", usage: "/help [comando]" },
   { name: "new", aliases: ["nueva"], line: "Empieza una conversación nueva, como «Nueva conversación».", usage: "/new" },
   { name: "setup", aliases: ["configurar"], line: "Muestra el formulario de la clave de plataforma.", usage: "/setup" },
+  { name: "repos", aliases: [], line: "Muestra los repositorios indexados.", usage: "/repos" },
+  { name: "repo", aliases: [], line: "Consulta, actualiza o busca en un repositorio indexado.", usage: "/repo <index destination|refresh|status|history|files|diff|search> …" },
+  { name: "org", aliases: ["organizacion", "organización"], line: "Agrega e indexa los repositorios públicos de una organización GitHub.", usage: "/org add <nombre|https://github.com/<org>>" },
+  { name: "organize", aliases: [], line: "Abre duplicados, plan o estado de organización.", usage: "/organize <duplicates|plan|status>" },
+  { name: "worktrees", aliases: [], line: "Lista los worktrees de un repositorio.", usage: "/worktrees <repo>" },
+  { name: "worktree", aliases: [], line: "Crea o quita un worktree respetando las reglas de seguridad.", usage: "/worktree <create|remove> …" },
 ];
 
 export function findCommand(word: string): Command | null {
