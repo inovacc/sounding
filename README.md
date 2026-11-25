@@ -1,15 +1,15 @@
 # Sounding
-<!-- rev:026 (RFC 3339) 2026-11-24T19:00:48Z -->
+<!-- rev:027 (RFC 3339) 2026-11-25T12:53:39Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
 modified; what a scan reads is kept in a local SQLite index. Everything works offline except Lumi, optional semantic
 indexing/search in Conocimiento (both use the operator's AI platform, `api.inovacc.dev`), and update checks/downloads
-from Sounding's public GitHub releases.
+from Sounding's GitHub releases.
 
 ## Install
 
-Run `Sounding_0.1.0_windows_x64-setup.exe` from the public releases page (`github.com/inovacc/sounding`), after checking
+Run `Sounding_0.1.1_windows_x64-setup.exe` from the Sounding release page (`github.com/inovacc/sounding`), after checking
 it against its `.sha256` file; the build is not code-signed. It installs per user and needs WebView2,
 which Windows 11 ships.
 

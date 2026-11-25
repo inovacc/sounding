@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:016 (RFC 3339) 2026-11-15T15:19:22Z -->
+<!-- rev:017 (RFC 3339) 2026-11-25T12:53:39Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -77,8 +77,11 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 ## Where it lives and how it ships
 
-Sounding is a product of the private monorepo (`apps/sounding`), its own cargo workspace. Only installers go public, to
-`inovacc/sounding`, through `.github/workflows/sounding-release.yml` on a `sounding/vX.Y.Z` tag: [`docs/RELEASING.md`](docs/RELEASING.md).
+Sounding is a private source repository (`inovacc/sounding`) with its own Cargo workspace. The release coordinator and
+signing secrets live in the private monorepo (`inovacc/monorepo`); its `.github/workflows/sounding-release.yml` checks
+out the tagged Sounding source and the pinned shared GitHub crate, then builds and publishes `sounding/vX.Y.Z`:
+[`docs/RELEASING.md`](docs/RELEASING.md). The published repository's current visibility must be checked before describing
+its artifacts as public.
 
 ## Records
 

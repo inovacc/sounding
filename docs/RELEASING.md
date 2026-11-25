@@ -1,12 +1,14 @@
 # Releasing Sounding
-<!-- rev:002 (RFC 3339) 2026-10-27T15:13:07Z -->
+<!-- rev:003 (RFC 3339) 2026-11-25T12:53:39Z -->
 
-Sounding lives in the private monorepo (`apps/sounding`) and ships the way Prumo and Lensr do: **private source,
-public installers**. Release assets inherit their repository's visibility, so there are two repositories:
+Sounding's source is the private standalone repository `inovacc/sounding`. The release coordinator, reusable Windows
+build, and signing secrets live in the private monorepo `inovacc/monorepo`. Its workflow checks out the Sounding tag
+and the pinned `inovacc-shared/github` path dependency before building. The artifact repository is also
+`inovacc/sounding`; as of 2026-11-25 GitHub reports it as private, so its release assets are private unless that
+repository's visibility changes.
 
-- the private monorepo: source, tests, CI and this document;
-- **`inovacc/sounding`**, public: no source, only what a release uploads (the installer, the portable ZIP, their
-  `.sha256` files, the installer's `.sig`, `latest.json`) and a README.
+The Sounding source tag and the coordinator tag use the same name, `sounding/vX.Y.Z`. The release workflow checks out
+that exact source tag; `workflow_dispatch` accepts an explicit source ref for a non-tag build.
 
 ## Cutting a release
 
@@ -14,8 +16,11 @@ public installers**. Release assets inherit their repository's visibility, so th
    `cargo run -p bump -- show sounding`, then `cargo run -p bump -- next sounding patch` (or `set sounding X.Y.Z`).
 2. Write the public notes in `release-notes/vX.Y.Z.md`, in Spanish, for the person who installs it: what they can now do,
    never a file, crate, command or commit. Its first paragraph is the one-sentence summary.
-3. Commit, tag `sounding/vX.Y.Z` (the tag must equal the version, or the workflow refuses it) and push the tag.
-4. `.github/workflows/sounding-release.yml` builds the NSIS installer on a Windows runner, starts the built program for
+3. Commit the source and create/push `sounding/vX.Y.Z` in `inovacc/sounding`.
+4. Commit the matching coordinator version/workflow and create/push the same tag in `inovacc/monorepo` (the tag must
+   equal the version, or the workflow refuses it).
+5. `.github/workflows/sounding-release.yml` checks out both private source dependencies, builds the NSIS installer on a
+   Windows runner, starts the built program for
    eight seconds, scans it for client terms (the shared `LEAK_TERMS` secret), creates `latest.json` from the signed
    installer and release notes, packages everything and publishes to `inovacc/sounding` as `vX.Y.Z`. Installed copies
    check `https://github.com/inovacc/sounding/releases/latest/download/latest.json`. A run started by hand
@@ -25,7 +30,7 @@ public installers**. Release assets inherit their repository's visibility, so th
 
 | Secret | Use |
 |---|---|
-| `RELEASES_REPO_TOKEN` | publishes to the public repository (shared with the other products) |
+| `RELEASES_REPO_TOKEN` | checks out the private Sounding source and shared GitHub crate, and publishes the release assets |
 | `TAURI_SIGNING_PRIVATE_KEY_SOUNDING`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING` | Sounding's own updater signing key; its public half is embedded in `crates/app/tauri.conf.json`. A copy of the key is kept under the operator's profile (`.sounding\release-signing`), because a secret cannot be read back |
 | `LEAK_TERMS` | client terms the build must not contain (shared) |
 
