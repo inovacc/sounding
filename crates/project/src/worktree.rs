@@ -259,6 +259,24 @@ pub struct Verdict {
     pub base: String,
     /// Why the branch may not be made now; `None` when it may.
     pub refusal: Option<String>,
+    /// The branch already exists (here or on the remote) with no checkout: its worktree is made again from it,
+    /// nothing new is branched. A delivered branch whose review asks for a change comes back this way (BUG-88).
+    pub reopen: bool,
+}
+
+/// Where `branch` is checked out now: the main checkout or one of the worktrees in `existing`. `None` when nowhere.
+fn checked_out_at(repo: &Repository, existing: &[Feature], branch: &str) -> Option<String> {
+    if repo
+        .head()
+        .ok()
+        .is_some_and(|h| h.is_branch() && h.shorthand() == Some(branch))
+    {
+        return Some("el checkout principal".to_owned());
+    }
+    existing
+        .iter()
+        .find(|f| f.branch.as_deref() == Some(branch))
+        .map(|f| f.path.display().to_string())
 }
 
 /// Whether branch `<kind>/<name>` may be made in `repo` now, and what would be made. Nothing is changed.
@@ -285,19 +303,29 @@ pub fn consult(
     let branch = format!("{kind}/{name}");
     let worktree = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
     let folder = root.join(&worktree);
-    let refusal = if let Some(why) = refusal(repo, &list(repo)?) {
+    let existing = list(repo)?;
+    let exists = repo.find_branch(&branch, BranchType::Local).is_ok()
+        || repo
+            .find_branch(&format!("origin/{branch}"), BranchType::Remote)
+            .is_ok();
+    let mut reopen = false;
+    let refusal = if let Some(why) = refusal(repo, &existing) {
         Some(why)
-    } else if repo.find_branch(&branch, BranchType::Local).is_ok() {
-        Some(format!(
-            "la rama {branch} ya existe en este repositorio: sigue en ella o elige otro nombre"
-        ))
-    } else if repo
-        .find_branch(&format!("origin/{branch}"), BranchType::Remote)
-        .is_ok()
-    {
-        Some(format!(
-            "la rama {branch} ya existe en el remoto: sigue en ella o elige otro nombre"
-        ))
+    } else if exists {
+        if let Some(at) = checked_out_at(repo, &existing, &branch) {
+            Some(format!(
+                "la rama {branch} ya existe y está abierta en {at}: sigue en ella o elige otro nombre"
+            ))
+        } else if from.is_some() {
+            Some(format!(
+                "la rama {branch} ya existe: para reabrirla quita --from, o elige otro nombre"
+            ))
+        } else if folder.exists() {
+            Some(format!("la carpeta {} ya existe", folder.display()))
+        } else {
+            reopen = true;
+            None
+        }
     } else if folder.exists() {
         Some(format!("la carpeta {} ya existe", folder.display()))
     } else if repo.revparse_single(&base).is_err() {
@@ -311,7 +339,62 @@ pub fn consult(
         folder,
         base,
         refusal,
+        reopen,
     })
+}
+
+/// Makes the worktree of a branch that already exists and is checked out nowhere. A local branch behind its remote
+/// branch is moved up to it first; one that exists only on the remote is made here from it. Nothing is fetched: the
+/// caller does that.
+fn reopen(
+    repo: &Repository,
+    branch_name: &str,
+    wt_name: &str,
+    dir: &Path,
+) -> Result<Feature, ProjectError> {
+    let remote_tip = repo
+        .find_branch(&format!("origin/{branch_name}"), BranchType::Remote)
+        .ok()
+        .and_then(|b| b.get().peel_to_commit().ok());
+    let mut made_here = false;
+    if let Ok(local) = repo.find_branch(branch_name, BranchType::Local) {
+        let local_tip = local.get().peel_to_commit()?.id();
+        if let Some(r) = &remote_tip
+            && r.id() != local_tip
+            && repo.graph_descendant_of(r.id(), local_tip).unwrap_or(false)
+        {
+            repo.reference(
+                &format!("refs/heads/{branch_name}"),
+                r.id(),
+                true,
+                "sounding: reopened, moved up to origin",
+            )?;
+        }
+    } else {
+        let tip = remote_tip.ok_or_else(|| {
+            ProjectError::WorktreeRule(format!("la rama {branch_name} ya no existe"))
+        })?;
+        let mut b = repo.branch(branch_name, &tip, false)?;
+        let _ = b.set_upstream(Some(&format!("origin/{branch_name}")));
+        made_here = true;
+    }
+    let branch = repo.find_branch(branch_name, BranchType::Local)?;
+    let mut opts = WorktreeAddOptions::new();
+    opts.reference(Some(branch.get()));
+    if let Err(e) = repo.worktree(wt_name, dir, Some(&opts)) {
+        if made_here && let Ok(mut b) = repo.find_branch(branch_name, BranchType::Local) {
+            let _ = b.delete();
+        }
+        return Err(e.into());
+    }
+    list(repo)?
+        .into_iter()
+        .find(|f| f.name == wt_name)
+        .ok_or_else(|| {
+            ProjectError::WorktreeRule(format!(
+                "el worktree {wt_name} se hizo y no aparece en la lista"
+            ))
+        })
 }
 
 /// [`start`] for a branch of `kind` (one of [`KINDS`]): branch `<kind>/<name>`.
@@ -329,11 +412,15 @@ pub fn start_kind(
     if let Some(why) = v.refusal {
         return Err(ProjectError::WorktreeRule(why));
     }
+    let reopening = v.reopen;
     let (base, branch_name, wt_name, dir) = (v.base, v.branch, v.worktree, v.folder);
     std::fs::create_dir_all(root).map_err(|source| ProjectError::Io {
         path: root.to_path_buf(),
         source,
     })?;
+    if reopening {
+        return reopen(repo, &branch_name, &wt_name, &dir);
+    }
     let tip = repo.revparse_single(&base)?.peel_to_commit()?;
     let branch = repo.branch(&branch_name, &tip, false)?;
     let mut opts = WorktreeAddOptions::new();
@@ -1153,6 +1240,79 @@ mod tests {
         assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
         let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
         assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_delivered_branch_with_no_worktree_is_reopened_in_its_folder_not_refused() {
+        // BUG-88: a pull request waiting for review keeps no worktree; the review's change needs it back
+        let base = scratch("reopen");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start_kind(&repo, "pay", "fix", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open wt");
+        commit(&wt, &f.path, "b.txt", "b\n");
+        drop(wt);
+        let open = consult(&repo, "pay", "fix", None, &root).expect("consult");
+        assert!(
+            !open.reopen && open.refusal.is_some_and(|w| w.contains("abierta en")),
+            "a branch checked out in a worktree is not reopened"
+        );
+        let d = done(&repo, "pay").expect("done");
+        assert!(d.removed_folder && d.deleted_branch.is_none(), "{d:#?}");
+
+        let v = consult(&repo, "pay", "fix", None, &root).expect("consult");
+        assert_eq!((v.reopen, v.refusal.as_deref()), (true, None));
+        assert!(!v.folder.exists(), "asking makes nothing");
+        let other = consult(&repo, "pay", "fix", Some("main"), &root).expect("consult");
+        assert!(other.refusal.is_some_and(|w| w.contains("--from")));
+
+        let tip = repo
+            .find_branch("fix/pay", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id();
+        let again = start_kind(&repo, "pay", "fix", None, &root).expect("reopen");
+        assert_eq!(again.branch.as_deref(), Some("fix/pay"));
+        assert_eq!(again.path, f.path);
+        assert!(again.path.join("b.txt").is_file(), "the branch's commit is checked out");
+        let now = repo
+            .find_branch("fix/pay", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id();
+        assert_eq!(now, tip, "the branch is where it was");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn reopening_takes_the_remote_branch_when_it_is_ahead_or_the_only_one() {
+        let base = scratch("reopen-remote");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let first = repo.head().expect("head").peel_to_commit().expect("c");
+        repo.branch("fix/behind", &first, false).expect("branch");
+        commit(&repo, &dir, "later.txt", "l\n");
+        let later = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/fix/behind", later, true, "t")
+            .expect("ref");
+        repo.reference("refs/remotes/origin/fix/remote-only", later, true, "t")
+            .expect("ref");
+
+        let f = start_kind(&repo, "behind", "fix", None, &root).expect("reopen");
+        assert!(f.path.join("later.txt").is_file(), "moved up to the remote's tip");
+        let v = consult(&repo, "remote-only", "fix", None, &root).expect("consult");
+        assert_eq!((v.reopen, v.refusal.as_deref()), (true, None));
+        let g = start_kind(&repo, "remote-only", "fix", None, &root).expect("reopen");
+        assert_eq!(g.branch.as_deref(), Some("fix/remote-only"));
+        assert!(g.path.join("later.txt").is_file());
+
+        let on_main = consult(&repo, "x", "fix", None, &root).expect("consult");
+        assert!(!on_main.reopen && on_main.refusal.is_none(), "a new name is still a new branch");
         let _ = fs::remove_dir_all(base);
     }
 

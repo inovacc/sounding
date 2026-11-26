@@ -101,6 +101,12 @@ pub fn feature(
             println!("{n}");
         }
         match &v.refusal {
+            None if v.reopen => println!(
+                "sí  {} ya existe sin worktree: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind}",
+                v.branch,
+                v.folder.display(),
+                path.display()
+            ),
             None => println!(
                 "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
                 v.branch,
@@ -118,13 +124,36 @@ pub fn feature(
     if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
         println!("{n}");
     }
+    let reopening = worktree::consult(&repo, &name, kind, from, &root)?;
+    if reopening.reopen && reopening.refusal.is_none() {
+        // the branch is reopened where its remote has it: bring that first, and say so when it cannot be brought
+        let st = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&path)
+            .args(["fetch", "origin", &reopening.branch])
+            .status();
+        if !matches!(st, Ok(s) if s.success()) {
+            println!(
+                "aviso: no se pudo traer {} de origin; se reabre como está aquí",
+                reopening.branch
+            );
+        }
+    }
     let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
-    println!(
-        "feature  {}  en {}  desde {}",
-        f.branch.as_deref().unwrap_or(""),
-        f.path.display(),
-        from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
-    );
+    if reopening.reopen {
+        println!(
+            "feature  {}  reabierta en {}",
+            f.branch.as_deref().unwrap_or(""),
+            f.path.display()
+        );
+    } else {
+        println!(
+            "feature  {}  en {}  desde {}",
+            f.branch.as_deref().unwrap_or(""),
+            f.path.display(),
+            from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
+        );
+    }
     if f.path.join(".gitmodules").is_file() {
         // a worktree starts with its submodules empty: the build needs them
         let st = std::process::Command::new("git")
