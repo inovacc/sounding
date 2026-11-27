@@ -258,6 +258,37 @@ pub fn tab_arguments(s: &Saved, resume: bool, shell: &str) -> Vec<String> {
     v
 }
 
+/// The variables a running claude session puts in its own environment, which a tab opened from inside one must not
+/// inherit (BUG-93). Seen 2026-11-27 in a session that ran `sounding sessions open motus`: the new tab said
+/// «Transcript saving is off - inherited CLAUDE_CODE_CHILD_SESSION marker», and it was also handed the parent's
+/// messaging socket, messaging token and session id. The person's own settings (`CLAUDE_CODE_GIT_BASH_PATH`, a
+/// model or provider variable) are not in this list and still pass.
+const SESSION_MARKERS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+];
+
+/// The names among `names` that [`SESSION_MARKERS`] lists, to be removed from the environment `wt` is started with.
+#[must_use]
+pub fn inherited_session_markers<I, S>(names: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    names
+        .into_iter()
+        .filter_map(|n| n.as_ref().to_str().map(str::to_owned))
+        .filter(|n| SESSION_MARKERS.iter().any(|m| m.eq_ignore_ascii_case(n)))
+        .collect()
+}
+
 /// What the person typed at the menu, as positions in a list of `n`: numbers and ranges (`1 3`, `2-4`, `1,5`),
 /// `a` or `*` for all. `None` when any part is not one of those or is out of range; an empty line chooses nothing.
 #[must_use]
@@ -506,7 +537,11 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
     if crate::newproject::on_path(&s.harness).is_none() {
         bail!("«{}» no está en el PATH", s.harness);
     }
-    let st = Command::new("wt")
+    let mut wt = Command::new("wt");
+    for name in inherited_session_markers(std::env::vars_os().map(|(k, _)| k)) {
+        wt.env_remove(name);
+    }
+    let st = wt
         .args(tab_arguments(s, resumes(s), shell))
         .status()
         .context("abriendo Windows Terminal (wt)")?;
@@ -740,6 +775,30 @@ mod tests {
             dir: PathBuf::from(r"B:\somewhere\a folder"),
             harness: harness.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_tab_opened_from_a_claude_session_drops_its_markers_and_keeps_the_persons_settings() {
+        let env = [
+            "CLAUDECODE",
+            "CLAUDE_PID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_CHILD_NOTES_DIR",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDE_CODE_SESSION_ATTENDED",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            "PATH",
+            "USERPROFILE",
+        ];
+        let removed = inherited_session_markers(env);
+        assert_eq!(removed, env[..9]);
+        for kept in ["CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "PATH", "USERPROFILE"] {
+            assert!(!removed.iter().any(|r| r == kept), "{kept} must pass to the new tab");
         }
     }
 
