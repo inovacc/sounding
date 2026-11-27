@@ -809,14 +809,23 @@ mod tests {
         let (_dir, repo) = main_repo(&base);
         let root = base.join("wts");
         let v = consult(&repo, "login", "fix", None, &root).expect("consult");
-        assert_eq!((v.branch.as_str(), v.refusal.as_deref()), ("fix/login", None));
-        assert!(repo.find_branch("fix/login", BranchType::Local).is_err(), "asking makes nothing");
+        assert_eq!(
+            (v.branch.as_str(), v.refusal.as_deref()),
+            ("fix/login", None)
+        );
+        assert!(
+            repo.find_branch("fix/login", BranchType::Local).is_err(),
+            "asking makes nothing"
+        );
         assert!(!v.folder.exists());
         let f = start_kind(&repo, "login", "fix", None, &root).expect("start");
         assert_eq!(f.branch.as_deref(), Some("fix/login"));
         let again = consult(&repo, "login", "fix", None, &root).expect("consult");
         assert!(again.refusal.is_some_and(|w| w.contains("ya existe")));
-        assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
+        assert!(
+            consult(&repo, "x", "wip", None, &root).is_err(),
+            "an unknown kind"
+        );
         let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
         assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
         let _ = fs::remove_dir_all(base);

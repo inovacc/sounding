@@ -20,7 +20,7 @@ pub const NAME: &str = "sounding";
 /// The version follows the content (`02` R-2.9): the crate version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What the plugin is for, in the harness's plugin list.
-pub const DESCRIPTION: &str = "Sounding: create a project in the right organization after a questionnaire, start and finish feature worktrees, clean piled-up branches, and find projects that hold the same code.";
+pub const DESCRIPTION: &str = "Sounding: index repositories, track workspace plans, create projects, manage feature worktrees, clean branches, and find projects with the same code.";
 
 /// What can go wrong; every variant names the operation and the path (`07` R-7.7).
 #[derive(Debug, thiserror::Error)]

@@ -1,0 +1,57 @@
+version: '3'
+
+tasks:
+  default:
+    desc: Show Sounding's reusable development tasks
+    cmds:
+      - task --list
+
+  build:
+    desc: Build all Rust workspace members without network access
+    cmds:
+      - cargo build --workspace --offline
+
+  format:
+    desc: Check Rust formatting across the workspace
+    cmds:
+      - cargo fmt --all -- --check
+
+  lint:
+    desc: Run Clippy across workspace targets
+    cmds:
+      - cargo clippy --workspace --all-targets --offline -- -D warnings
+
+  test:
+    desc: Run all Rust workspace tests offline
+    cmds:
+      - cargo test --workspace --offline
+
+  ui:typecheck:
+    desc: Type-check the React UI
+    cmds:
+      - npm --prefix ui run typecheck
+
+  ui:selfcheck:
+    desc: Run the visual WebView UI self-check script
+    cmds:
+      - npm --prefix ui run selfcheck
+
+  check:
+    desc: Run formatting, lint, Rust tests and UI type-check in sequence
+    cmds:
+      - task: format
+      - task: lint
+      - task: test
+      - task: ui:typecheck
+
+  app:dev:
+    desc: Run Sounding's Tauri desktop application in development mode
+    dir: crates/app
+    cmds:
+      - cargo tauri dev
+
+  build:nsis:
+    desc: Build the Windows NSIS installer
+    dir: crates/app
+    cmds:
+      - cargo tauri build --bundles nsis

@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:019 (RFC 3339) 2026-11-19T10:34:12Z -->
+<!-- rev:022 (RFC 3339) 2026-11-23T19:37:47Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -68,6 +68,19 @@ untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved
 ones are open now, and `sounding sessions open` shows a menu and opens the ones you choose, one Windows Terminal tab
 each, continuing its last conversation. `sounding sessions add <name> --dir <folder>` saves one.
 
+`sounding create project` initializes a workspace plan (or resumes one with the same identity) without creating a
+repository. It writes migration records under `docs/taskfile-migration/`; use `--artifacts-dir` to keep those records
+in a branch worktree while `--workspace` continues to name the full workspace scope. `sounding project show` reads its
+stored state, `sounding project wave` advances a Wave only through the declared state order, and
+`sounding project evidence` appends a checkpoint without changing the Wave state. Evidence paths must resolve to
+existing files inside the workspace. For example:
+
+```powershell
+sounding create project --name platform-taskfile-standardization --purpose "Migrate reusable development automation to Taskfile." --workspace B:\platform --artifacts-dir B:\platform\worktrees\inovacc-shared_platform_taskfile-migration\docs\taskfile-migration --json
+sounding project show --workspace B:\platform --artifacts-dir B:\platform\worktrees\inovacc-shared_platform_taskfile-migration\docs\taskfile-migration --json
+sounding project evidence --number 1 --file worktrees/inovacc-shared_platform_taskfile-migration/docs/taskfile-migration/evidence/taskfile-candidates.csv --workspace B:\platform --artifacts-dir B:\platform\worktrees\inovacc-shared_platform_taskfile-migration\docs\taskfile-migration --json
+```
+
 ## Requirements
 
 Esfuerzo includes the complexity analyzer in Sounding; it does not need a separate CLI installation. Its estimates show hours only when the repository has a `[calibration]` section in `complexity.toml`. Lumi and Conocimiento need the platform key in the Windows Credential Manager. Conocimiento's semantic indexing also needs `SOUNDING_ORGANIZATION_ID`, an enabled and ready platform vector database, and explicit confirmation before uploading symbol paths and signatures. The source files and graph stay local; embeddings and vectors are stored by the platform, not on the device. See [Knowledge and semantic search](docs/KNOWLEDGE.md).
@@ -78,15 +91,16 @@ To walk the seven main tabs and Lumi in a real WebView2 window, capture screensh
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-cargo tauri dev --manifest-path crates/app/Cargo.toml
+task app:dev
 ```
 
-In another terminal, run `npm run selfcheck --prefix ui`. Images and `report.json` go to `ui/out/selfcheck/`.
+In another terminal, run `task ui:selfcheck`. Images and `report.json` go to `ui/out/selfcheck/`.
 The check navigates the UI and reads rendered text/layout only; it does not invoke repository-writing commands.
 
 ## Build
 
-`cargo tauri build` in `crates/app` (needs Rust stable and Node). Development: `cargo tauri dev` in `crates/app`.
+Use `task build` for the Rust workspace, `task check` for the sequential format/lint/test/UI type-check sequence,
+`task app:dev` for the desktop app, or `task build:nsis` for the Windows installer (needs Rust stable, Node and Task).
 Releases: [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Known limitations

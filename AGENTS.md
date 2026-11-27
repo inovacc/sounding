@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:016 (RFC 3339) 2026-11-15T15:19:22Z -->
+<!-- rev:019 (RFC 3339) 2026-11-23T19:36:44Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -16,13 +16,14 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   under the destination tree and never a source;
 - `crates/project`: the projects under the home folder (`<home>\<org>\<repo>`): organizations, where a new project belongs,
   the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`), feature worktrees (`sounding feature`, `sounding worktrees`) and the branch janitor (`sounding janitor`);
+- Workspace planning (`crates/project/src/plan.rs`, `crates/cli/src/workspace_project.rs`): durable manifest and Wave/evidence state for cross-repository work (`sounding create project`, `sounding project show|wave|evidence`). The workspace is explicit; artifacts default to `docs/taskfile-migration/`, or an explicit `--artifacts-dir` whose canonical path is inside the workspace. This workflow creates no repository and contacts no remote.
 - `crates/synergy`: projects that hold the same code under other names (`sounding synergy`): a MinHash fingerprint of
   each indexed repository's file contents, the pairs alike grouped; reads the index only;
 - `crates/aihost`: Sounding's plugin for Claude Code and Codex by the aihost standard
   (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `create project`, `project show|wave`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -30,10 +31,10 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 | Purpose | Command |
 |---|---|
-| Format, lint, test | `cargo fmt --all --check` · `cargo clippy --workspace --all-targets --offline -- -D warnings` · `cargo test --workspace --offline` |
-| Type-check the UI | `npx --prefix ui tsc -b ui` |
-| Run in development | `cargo tauri dev` in `crates/app` |
-| Build the installer | `cargo tauri build --bundles nsis` (output `target\release\bundle\nsis\`) |
+| Format, lint, test, UI type-check | `task format` · `task lint` · `task test` · `task ui:typecheck` · sequential `task check` |
+| Workspace plans | `sounding create project --name <slug> --purpose <sentence> --workspace <dir>` · `sounding project show --workspace <dir>` · `sounding project wave --workspace <dir> --number <n> --state <state> --evidence <file>` · `sounding project evidence --workspace <dir> --number <n> --file <file>` |
+| Run in development | `task app:dev` |
+| Build the installer | `task build:nsis` (output `target\release\bundle\nsis\`) |
 
 ## Boundaries
 
@@ -46,6 +47,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   **`sounding new`** (operator, 2026-11-14) is the second: it creates one new repository at `<home>\<org>\<name>`,
   refusing a folder that exists and is not empty, makes its GitHub repository (private unless `--public`) and pushes
   `main` to it; it writes into no existing repository.
+  **Workspace planning** (2026-11-23) is another explicit write path: it creates or resumes state and Markdown
+  artifacts only under the selected workspace, at `docs\taskfile-migration` by default or an `--artifacts-dir` whose
+  canonical path is inside that workspace. It never creates refs or contacts a remote.
   **`sounding repo clone`** (operator, 2026-11-15) clones one GitHub repository into `<destination>\<org>\<repo>`
   (the setting `destination` or `--dest`), refusing a folder that exists and is not empty, and clones nothing the
   index already holds on disk; it writes into no existing repository. `sounding repo list` only reads.

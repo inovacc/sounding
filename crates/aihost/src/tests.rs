@@ -184,6 +184,7 @@ fn c8_c9_render_touches_nothing_declares_no_server_and_matches_each_layout() {
         ".claude-plugin/marketplace.json",
         "skills/sounding/SKILL.md",
         "commands/new.md",
+        "commands/project.md",
     ] {
         assert!(claude.contains(&p.to_owned()), "{p}");
     }

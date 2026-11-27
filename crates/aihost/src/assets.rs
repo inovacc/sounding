@@ -6,7 +6,7 @@
 use crate::Asset;
 
 const SKILL: &str = r#"name: sounding
-description: Use when the person wants to create a new project or repository (where it goes, its bootstrap, opening Claude or Codex in it), list their projects and organizations, start or finish a feature branch with its own worktree, clean the branches and worktrees a repository has piled up, or find projects that hold the same code under other names. Everything goes through the `sounding` command line."#;
+description: Use when the person wants to create a new repository, initialize a persistent workspace project, list repositories, track project Waves, start or finish feature worktrees, clean branches, or find projects with the same code. Everything goes through the `sounding` command line."#;
 
 const SKILL_BODY: &str = r#"# Sounding
 
@@ -19,6 +19,28 @@ terminal; it is on `PATH`. Every command below that reads accepts `--json`; read
 - `sounding projects --json` lists the organizations under the home and the repositories in each, with what each one
   says it is (first sentence of its README) and its stacks. `--org <org>` lists one.
 - When the person asks where something lives, answer from this list; do not search the disk.
+
+## A workspace project
+
+Use this for a persistent plan that coordinates work across repositories without creating a new repository:
+
+```
+sounding create project --name <slug> --purpose "<one sentence>" [--workspace <dir>] [--artifacts-dir <dir>] --json
+sounding project show [--workspace <dir>] [--artifacts-dir <dir>] --json
+sounding project wave --number <1..8> --state <state> --evidence <workspace-relative-file> [--workspace <dir>] [--artifacts-dir <dir>]
+sounding project evidence --number <1..8> --file <workspace-relative-file> [--workspace <dir>] [--artifacts-dir <dir>] [--json]
+```
+
+The default workspace is the saved home, usually `B:\platform`. Initialization creates `docs/taskfile-migration/`; a
+second call with the same identity resumes it and preserves edited artifacts. A different identity or an unrecognized
+existing directory is refused. Use `--artifacts-dir` to keep project records in a feature worktree while leaving the
+workspace scope set to its parent folder. Wave states follow `pending → discovery → analysis → specification →
+implementation → validation → completed`; validation may move to `correction`, then back to `implementation`. Every
+transition after discovery requires an existing evidence file inside the workspace. Do not mark a Wave completed
+because an agent says it is; inspect its evidence and let the operator decide whether the work is acceptable. Sounding
+records state and evidence paths; it does not run or certify the migration.
+Use `project evidence` to append a real command/result checkpoint while leaving the Wave open; the file must already
+exist inside the workspace.
 
 ## A new project
 
@@ -149,6 +171,10 @@ argument-hint: "[org or project]""#;
 const PROJECTS_BODY: &str =
     "Use the `sounding` skill, section \"Projects and organizations\", for $ARGUMENTS.\n";
 
+const WORKSPACE_PROJECT: &str = r#"description: Initialize or resume a persistent workspace plan, inspect its state, or advance a Wave with evidence
+argument-hint: "[create | show | wave]""#;
+const WORKSPACE_PROJECT_BODY: &str = "Use the `sounding` skill, section \"A workspace project\", for $ARGUMENTS. Keep the full workspace scope separate from the artifact directory when working in a branch worktree. Never mark work complete without inspecting its evidence.\n";
+
 const FEATURE: &str = r#"description: Start a feature on its own branch and worktree, list worktrees, or finish one
 argument-hint: "<name> [repo] [done]""#;
 const FEATURE_BODY: &str = "Use the `sounding` skill, section \"A feature\", for $ARGUMENTS. Without a repository, use the \
@@ -172,6 +198,7 @@ pub fn all() -> Vec<Asset> {
         Asset::new("skills/sounding/SKILL.md", SKILL, SKILL_BODY),
         Asset::new("commands/new.md", NEW, NEW_BODY),
         Asset::new("commands/projects.md", PROJECTS, PROJECTS_BODY),
+        Asset::new("commands/project.md", WORKSPACE_PROJECT, WORKSPACE_PROJECT_BODY),
         Asset::new("commands/feature.md", FEATURE, FEATURE_BODY),
         Asset::new("commands/janitor.md", JANITOR, JANITOR_BODY),
         Asset::new("commands/synergy.md", SYNERGY, SYNERGY_BODY),

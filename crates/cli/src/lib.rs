@@ -9,9 +9,11 @@ pub mod plugin;
 pub mod repocmd;
 pub mod sessions;
 pub mod workspace;
+pub mod workspace_project;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 pub use almanac::almanac_repos;
@@ -23,7 +25,7 @@ use organize::{Project, Report, Verdict};
 #[derive(Parser)]
 #[command(
     name = "sounding",
-    about = "Sounding: a local, read-only repository index"
+    about = "Sounding: a local repository index and workspace project tracker"
 )]
 struct Cli {
     /// Index file; defaults to `SOUNDING_DB`, else %LOCALAPPDATA%\Sounding\index.sqlite.
@@ -35,6 +37,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Create persistent Sounding planning projects in a workspace.
+    Create {
+        #[command(subcommand)]
+        command: CreateCmd,
+    },
+    /// Inspect and advance a workspace planning project.
+    Project {
+        #[command(subcommand)]
+        command: WorkspaceProjectCmd,
+    },
     /// Scan one repository, or every repository found under a folder.
     Scan {
         /// The folder to search; not used with `--from-almanac`.
@@ -443,6 +455,64 @@ enum Cmd {
         /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
         #[arg(long)]
         numstat: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CreateCmd {
+    /// Initialize or resume a workspace project without creating a repository.
+    Project {
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        #[arg(long)]
+        purpose: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceProjectCmd {
+    /// Show project state and Wave evidence.
+    Show {
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Advance one Wave through the documented state machine.
+    Wave {
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        #[arg(long)]
+        number: u8,
+        #[arg(long)]
+        state: String,
+        #[arg(long)]
+        evidence: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record an evidence file without changing the Wave state.
+    Evidence {
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+        #[arg(long, value_name = "DIR")]
+        artifacts_dir: Option<PathBuf>,
+        #[arg(long)]
+        number: u8,
+        #[arg(long, value_name = "WORKSPACE_RELATIVE_FILE")]
+        file: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -979,11 +1049,105 @@ fn scan_from_almanac(
     Ok(())
 }
 
+fn required_project_answer(value: Option<String>, question: &str) -> Result<String> {
+    if let Some(value) = value.filter(|answer| !answer.trim().is_empty()) {
+        return Ok(value.trim().to_owned());
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("falta {question}; pásalo con su opción --name o --purpose");
+    }
+    print!("{question}: ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    let answer = answer.trim();
+    if answer.is_empty() {
+        anyhow::bail!("{question} no puede estar vacío");
+    }
+    Ok(answer.to_owned())
+}
+
 fn execute(cli: Cli) -> Result<()> {
     let db = cli.db.unwrap_or_else(index::default_path);
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
+        Cmd::Create { command } => match command {
+            CreateCmd::Project {
+                name,
+                workspace,
+                artifacts_dir,
+                purpose,
+                json,
+            } => {
+                let workspace = newproject::home(&db, workspace)?;
+                let name = required_project_answer(name, "Nombre del proyecto")?;
+                let purpose = required_project_answer(purpose, "Propósito (una frase)")?;
+                println!(
+                    "{}",
+                    workspace_project::create(
+                        &workspace,
+                        artifacts_dir.as_deref(),
+                        &name,
+                        &purpose,
+                        json
+                    )?
+                );
+            }
+        },
+        Cmd::Project { command } => match command {
+            WorkspaceProjectCmd::Show {
+                workspace,
+                artifacts_dir,
+                json,
+            } => {
+                let workspace = newproject::home(&db, workspace)?;
+                println!(
+                    "{}",
+                    workspace_project::show(&workspace, artifacts_dir.as_deref(), json)?
+                );
+            }
+            WorkspaceProjectCmd::Wave {
+                workspace,
+                artifacts_dir,
+                number,
+                state,
+                evidence,
+                json,
+            } => {
+                let workspace = newproject::home(&db, workspace)?;
+                println!(
+                    "{}",
+                    workspace_project::wave(
+                        &workspace,
+                        artifacts_dir.as_deref(),
+                        number,
+                        &state,
+                        evidence.as_deref(),
+                        json
+                    )?
+                );
+            }
+            WorkspaceProjectCmd::Evidence {
+                workspace,
+                artifacts_dir,
+                number,
+                file,
+                json,
+            } => {
+                let workspace = newproject::home(&db, workspace)?;
+                println!(
+                    "{}",
+                    workspace_project::evidence(
+                        &workspace,
+                        artifacts_dir.as_deref(),
+                        number,
+                        &file,
+                        json
+                    )?
+                );
+            }
+        },
         Cmd::Projects {
             org,
             set_home,
