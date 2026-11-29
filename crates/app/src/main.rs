@@ -24,6 +24,7 @@ mod organize_view;
 mod original_views;
 mod pairing;
 mod pin;
+mod prompt_new;
 mod scopes;
 mod selfcheck;
 mod sessions;
@@ -1449,8 +1450,16 @@ fn lumi_artifact_export(
         .filename
         .as_deref()
         .and_then(|name| Path::new(name).file_name())
-        .map_or_else(|| "artifact.txt".to_owned(), |name| name.to_string_lossy().into_owned());
-    let Some(selected) = app.dialog().file().set_file_name(filename).blocking_save_file() else {
+        .map_or_else(
+            || "artifact.txt".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_file_name(filename)
+        .blocking_save_file()
+    else {
         return Ok(None);
     };
     let path = selected
@@ -1572,6 +1581,10 @@ fn main() {
         // Lumi's review of a move needs the platform client, which lives here and not in the command-line crate
         if args[1] == "move-review" {
             std::process::exit(run_with_command_stack(move || move_review::run(&args)));
+        }
+        // So does describing a product with Lumi's suggestions.
+        if args[1] == "prompt" && args.get(2).is_some_and(|a| a == "new") {
+            std::process::exit(run_with_command_stack(move || prompt_new::run(&args)));
         }
         std::process::exit(run_with_command_stack(move || cli::run(args)));
     }
