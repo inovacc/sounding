@@ -12,7 +12,7 @@ const MAX_SETUP_BYTES: u64 = 1024 * 1024 * 1024;
 
 // Must match `plugins.updater.pubkey` in crates/app/tauri.conf.json. It verifies the same
 // signature Sounding's Tauri updater checks before installing an update.
-const UPDATER_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1NzkyMUY4RkUwNUVCOEIKUldTTDZ3WCsrQ0Y1OWFPRFJzdVk1YnRlR0tCdkhPMU1LT3NCZzBmMXhVYVZNM1VWUkQ4YWszMFMK";
+const UPDATER_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYxMzU4N0YzMkE2RTI0RkIKUldUN0pHNHE4NGMxOFl4ZjY0dVFlRW0rbENIOHd4QmpjMmxkeWQ1QjNaZ1VTeHFKYldoQzBIU3AK";
 
 /// Verifies a local NSIS package, snapshots the current index, then opens the ordinary setup.
 /// The app's existing `Index::open` migration chain runs on its next start.
