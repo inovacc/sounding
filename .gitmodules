@@ -7,3 +7,6 @@
 [submodule "shared/gate"]
 	path = shared/gate
 	url = https://github.com/inovacc-shared/gate.git
+[submodule "shared/update"]
+	path = shared/update
+	url = https://github.com/inovacc-shared/update.git

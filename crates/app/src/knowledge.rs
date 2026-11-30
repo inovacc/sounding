@@ -564,7 +564,7 @@ fn normalize_scope(scope_path: &str) -> Result<String, String> {
     Ok(normalized.to_owned())
 }
 
-fn api_credentials() -> Result<(String, String), String> {
+pub(crate) fn api_credentials() -> Result<(String, String), String> {
     let api_key = crate::lumi::credential()?;
     let org_id = std::env::var("SOUNDING_ORGANIZATION_ID").map_err(|_| {
         "Falta configurar SOUNDING_ORGANIZATION_ID para usar embeddings de la plataforma."

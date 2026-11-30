@@ -4,6 +4,7 @@
 //! not from the repository, so its output is what the index actually holds.
 
 pub mod almanac;
+mod app_install;
 pub mod newproject;
 pub mod plugin;
 pub mod repocmd;
@@ -35,6 +36,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Install or upgrade Sounding from a signed Windows setup package.
+    App {
+        #[command(subcommand)]
+        cmd: AppCmd,
+    },
     /// Scan one repository, or every repository found under a folder.
     Scan {
         /// The folder to search; not used with `--from-almanac`.
@@ -455,6 +461,16 @@ enum Cmd {
         /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
         #[arg(long)]
         numstat: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppCmd {
+    /// Verify and run a local NSIS setup executable. Existing app data is backed up first.
+    Install {
+        /// The signed setup executable and its adjacent `.sig` file.
+        #[arg(long, value_name = "SETUP_EXE")]
+        from: PathBuf,
     },
 }
 
@@ -1088,10 +1104,21 @@ fn scan_from_almanac(
 }
 
 fn execute(cli: Cli) -> Result<()> {
+    if let Cmd::App {
+        cmd: AppCmd::Install { from },
+    } = &cli.cmd
+    {
+        if cli.db.is_some() {
+            anyhow::bail!("sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply");
+        }
+        return app_install::install(from);
+    }
+
     let db = cli.db.unwrap_or_else(index::default_path);
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
+        Cmd::App { .. } => anyhow::bail!("sounding app commands are handled before opening the index"),
         Cmd::Projects {
             org,
             set_home,

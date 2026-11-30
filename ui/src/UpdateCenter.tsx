@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -67,6 +67,13 @@ export function UpdateCenter() {
     setPhase("checking");
     setMessage("");
     try {
+      try {
+        const launched = await invoke<boolean>("attempt_r2_update", { trigger: automatic ? "scheduled" : "manual" });
+        if (launched) return;
+      } catch (error) {
+        // Keep the existing Tauri updater available whenever the R2 route is unavailable.
+        console.warn("[update] R2 check unavailable; using Tauri updater:", error);
+      }
       const found = await check({ timeout: 15_000 });
       if (!found) {
         setPreviewNotes(false);

@@ -33,9 +33,14 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING }}
           LEAK_TERMS: ${{ secrets.LEAK_TERMS }}
         run: |
-          if (-not $env:RELEASES_REPO_TOKEN) { throw 'Missing RELEASES_REPO_TOKEN; private source submodules cannot be checked out.' }
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing TAURI_SIGNING_PRIVATE_KEY_SOUNDING; refusing an unsigned updater build.' }
-          if (-not $env:LEAK_TERMS -or -not $env:LEAK_TERMS.Trim()) { throw 'Missing LEAK_TERMS; refusing to build without the required client-term scan.' }
+          $missing = @()
+          if (-not $env:RELEASES_REPO_TOKEN) { $missing += 'RELEASES_REPO_TOKEN' }
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { $missing += 'TAURI_SIGNING_PRIVATE_KEY_SOUNDING' }
+          if (-not $env:LEAK_TERMS -or -not $env:LEAK_TERMS.Trim()) { $missing += 'LEAK_TERMS' }
+          if ($missing.Count -gt 0) {
+            $names = $missing -join ', '
+            throw "Missing required GitHub Actions secrets: $names. Populate them from Warden with scripts/publish-release-secrets.ps1."
+          }
 
       - name: Checkout Sounding source and private submodules
         uses: actions/checkout@v5
@@ -200,7 +205,7 @@ jobs:
           if-no-files-found: error
           path: ${{ steps.package.outputs.dist }}\*
 
-      - name: Publish private GitHub release
+      - name: Publish public GitHub release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
         uses: softprops/action-gh-release@v3
         with:

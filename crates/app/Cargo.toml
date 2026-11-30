@@ -40,6 +40,8 @@ getrandom.workspace = true
 sha2.workspace = true
 codegraph.workspace = true
 gate.workspace = true
+update.workspace = true
+thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

@@ -58,7 +58,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY1NzkyMUY4RkUwNUVCOEIKUldTTDZ3WCsrQ0Y1OWFPRFJzdVk1YnRlR0tCdkhPMU1LT3NCZzBmMXhVYVZNM1VWUkQ4YWszMFMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYxMzU4N0YzMkE2RTI0RkIKUldUN0pHNHE4NGMxOFl4ZjY0dVFlRW0rbENIOHd4QmpjMmxkeWQ1QjNaZ1VTeHFKYldoQzBIU3AK",
       "endpoints": ["https://github.com/inovacc/sounding/releases/latest/download/latest.json"],
       "windows": { "installMode": "quiet" }
     }

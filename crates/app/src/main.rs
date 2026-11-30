@@ -25,6 +25,7 @@ mod original_views;
 mod pairing;
 mod pin;
 mod scopes;
+mod self_update;
 mod selfcheck;
 mod sessions;
 mod splash;
@@ -1688,6 +1689,7 @@ fn main() {
             splash_ready,
             main_ready,
             splash_installing,
+            self_update::attempt_r2_update,
             agent_focus,
             session_list,
             session_grants,

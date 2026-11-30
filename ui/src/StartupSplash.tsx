@@ -34,6 +34,14 @@ export function StartupSplash() {
     void (async () => {
       try {
         setProgress({ label: "Buscando actualizaciones…", notes: "", error: false });
+        try {
+          const launched = await invoke<boolean>("attempt_r2_update", { trigger: "startup" });
+          if (launched) return;
+        } catch (error) {
+          // R2 is the preferred path; an unavailable control plane falls through to Tauri's
+          // signed updater manifest, just as an unconfigured R2 build does.
+          console.warn("[update] R2 check unavailable; using Tauri updater:", error);
+        }
         const update = await check({ timeout: 8_000 });
         if (!active) return;
         if (!update) {
@@ -69,8 +77,8 @@ export function StartupSplash() {
         <p className="t-body-sm muted">{progress.label}</p>
         {progress.notes && <p className={`startup-notes t-body-sm${progress.error ? " err" : " muted"}`}>{progress.notes}</p>}
       </div>
+      <span className="startup-spinner" aria-hidden="true" />
       <span className="startup-version t-label muted">{version}</span>
-      <span className="startup-progress" aria-hidden="true" />
     </main>
   );
 }
