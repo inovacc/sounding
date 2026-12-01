@@ -28,46 +28,20 @@ key can be initialized before the first delivery; after a signed release is deli
 users to install manually.
 ## GitHub Actions secrets
 
-Keep the source values in Warden's `prod` profile. The script validates the source entries without displaying their
-values, then calls `warden github secret set` for each Actions secret. It uses Warden for both publication and the
-read-back of secret names; it does not invoke `gh` or print secret values.
-
-```powershell
-.\scripts\publish-release-secrets.ps1 `
-  -ReleaseTokenEntry '<Warden entry path>' `
-  -UpdaterKeyEntry '<Warden entry path>' `
-  -LeakTermsEntry '<Warden entry path>'
-```
-
-Pass `-UpdaterKeyPasswordEntry '<Warden entry path>'` only when the Tauri signing key has a password. Use `-WhatIf`
-to inspect the proposed target and source paths without changing GitHub. The release token must have read access to
-Sounding's private submodules and path dependency; keep it narrowly scoped. `LEAK_TERMS` is a newline-separated list.
-The updater key's matching public key must be embedded in `crates/app/tauri.conf.json`.
-
-For the first delivery, run `scripts/initialize-updater-signing.ps1`. It generates a passwordless Tauri key, stores
-the private key in Warden's `prod` profile at `Sounding/Release/tauri-updater`, updates the public key in
-`crates/app/tauri.conf.json`, and publishes `TAURI_SIGNING_PRIVATE_KEY_SOUNDING` through Warden. It removes the temporary
-private-key file when it exits. Once a signed release has been delivered, preserve this key for future updates.
-Treat the key as a stable release identity: do not rotate it for ordinary maintenance. Rotate only if exposure or
-compromise is suspected. Rotation changes the public key embedded in new builds; every previously delivered build still
-trusts the old key and needs a manual install of a build with the new key before automatic updates can resume.
-
-Sounding's R2 updater uses separate Ed25519 public keys for the control-plane response and release artifact. The private
-artifact-signing seed belongs to the updater publishing infrastructure and must never enter the app or repository.
-`crates/app/src/self_update.rs` contains the client path, but the current Sounding release workflow does not yet configure
-its R2 build variables or publish to the updater control plane. This route is not active until that pipeline is added and
-exercised end to end; the configured Tauri updater remains the current update path. The platform integration guidance is
-in `inovacc/casement/shared/specs/updater/docs/playbooks/TAURI-V2.md`.
+The release starts from `.github/workflows/sounding-release.yml` in `inovacc/monorepo`. Its reusable call passes the
+monorepo repository's Actions secrets to Sounding without printing their values. `LEAK_TERMS` is required by the build's
+client-term scan. Warden and GitHub list this secret in `inovacc/monorepo`; the value is not recorded in Warden, so the
+current release must keep using the monorepo secret. It was found there, so it must not be deleted.
 
 | Secret | Use |
 |---|---|
-| `RELEASES_REPO_TOKEN` | Read access to Sounding and its private submodule/path-dependency repositories during checkout |
+| `RELEASES_REPO_TOKEN` | Checks out Sounding's private submodules and pinned path dependency, and publishes assets to `inovacc/sounding` |
 | `TAURI_SIGNING_PRIVATE_KEY_SOUNDING` | Signs Tauri updater artifacts; the matching public key is embedded in `crates/app/tauri.conf.json` |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING` | Password for the Tauri updater private key, when it has one. If the existing key is passwordless, leave this secret unset; the workflow passes an explicit empty password to Tauri. |
-| `LEAK_TERMS` | Newline-separated client terms that must not appear in the executable or UI bundle |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING` | Password for the Tauri updater private key, when it has one. If the existing key is passwordless, leave this secret unset. |
+| `LEAK_TERMS` | Newline-separated client terms that must not appear in the executable or UI bundle; required before packaging |
 
-The workflow's repository-scoped `GITHUB_TOKEN` publishes releases to `inovacc/sounding`; it is not stored as a secret.
-
+The Warden publication script can copy Warden-recorded values to Sounding's repository secrets when that standalone target
+is used. The current public release route instead inherits the caller's monorepo secrets, including `LEAK_TERMS`.
 ## Update behavior and limits
 
 The NSIS setup executable is not Authenticode-signed. Tauri signs the updater artifact and emits the matching `.exe.sig`

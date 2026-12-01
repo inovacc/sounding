@@ -220,7 +220,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
         uses: softprops/action-gh-release@v3
         with:
-          token: ${{ github.token }}
+          token: ${{ secrets.RELEASES_REPO_TOKEN }}
           tag_name: v${{ steps.release.outputs.version }}
           target_commitish: ${{ inputs.source_ref }}
           name: Sounding ${{ steps.release.outputs.version }}
