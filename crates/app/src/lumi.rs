@@ -25,6 +25,7 @@ const SERVICE: &str = "sounding";
 /// The service the key was saved under before the rename. Deprecated: read until 2026-11-26.
 const LEGACY_SERVICE: &str = "d-coder";
 const USER: &str = "ai.inovacc.dev";
+const PLATFORM_HEALTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 /// The most earlier messages sent with a question, and the most code points of each (Lumi spec R-02.25).
 const MAX_HISTORY: usize = crate::agent_chat::HISTORY_MESSAGES;
 const MAX_HISTORY_CHARS: usize = crate::agent_chat::HISTORY_CHARS;
@@ -110,6 +111,44 @@ pub(crate) struct RepoContext<'a> {
 /// Whether Sounding has a platform credential saved.
 pub(crate) fn configured() -> bool {
     credential().is_ok()
+}
+
+/// Checks the public AI API liveness endpoint without sending a key, prompt, or repository data.
+/// This confirms HTTPS reachability and that the API worker answers; it does not validate a key,
+/// provider credentials, model availability, or downstream services.
+pub(crate) async fn check_platform_connectivity() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(PLATFORM_HEALTH_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "No se pudo preparar la conexión HTTPS a la plataforma.".to_owned())?;
+    let response = client
+        .get(format!("{BASE_URL}/v1/health"))
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_timeout() {
+                "La plataforma no respondió en 8 segundos.".to_owned()
+            } else {
+                "No se pudo establecer conexión HTTPS con la plataforma.".to_owned()
+            }
+        })?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "El endpoint de salud respondió HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+
+    let body = response
+        .json::<Value>()
+        .await
+        .map_err(|_| "El endpoint de salud devolvió una respuesta ilegible.".to_owned())?;
+    if body.get("status").and_then(Value::as_str) != Some("ok") {
+        return Err("El endpoint de salud no informó estado «ok».".to_owned());
+    }
+    Ok(())
 }
 
 /// Saves Lumi's API key to the current Windows Credential Manager entry.
@@ -430,16 +469,24 @@ fn has_model_content(turn: &Turn) -> bool {
 fn model_text(turn: &Turn, limit: usize) -> String {
     let mut text = turn.content.clone();
     for block in &turn.content_blocks {
-        let Some(value) = block.get("content") else { continue };
+        let Some(value) = block.get("content") else {
+            continue;
+        };
         let rendered = match value {
             Value::String(s) => s.clone(),
             Value::Null => String::new(),
             _ => serde_json::to_string(value).unwrap_or_default(),
         };
-        if rendered.is_empty() { continue; }
-        if !text.is_empty() { text.push('\n'); }
+        if rendered.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
         text.push_str(&rendered);
-        if text.chars().count() >= limit { break; }
+        if text.chars().count() >= limit {
+            break;
+        }
     }
     text.chars().take(limit).collect()
 }
@@ -563,7 +610,9 @@ pub(crate) fn ask(
                 "list_organization_repositories" => {
                     Some("Lumi buscó repositorios de la organización en el índice local")
                 }
-                "github_add_organization" => Some("Lumi ejecutó la solicitud para agregar la organización de GitHub"),
+                "github_add_organization" => {
+                    Some("Lumi ejecutó la solicitud para agregar la organización de GitHub")
+                }
                 "select_repository" => Some("Lumi cambió al repositorio solicitado"),
                 "repository_code_search" => Some("Lumi buscó términos en el HEAD indexado"),
                 "github_pull_requests" => Some("Lumi consultó pull requests"),
@@ -857,13 +906,24 @@ pub(crate) fn run_tool(
         "github_add_organization" => {
             let state = app.state::<crate::AppState>();
             let result = (|| -> Result<String, String> {
-                let mut idx = state.index.lock().map_err(|_| "No se pudo acceder al índice local.".to_owned())?;
+                let mut idx = state
+                    .index
+                    .lock()
+                    .map_err(|_| "No se pudo acceder al índice local.".to_owned())?;
                 let dest = cli::repocmd::destination(&idx, None).map_err(|e| e.to_string())?;
-                cli::repocmd::add_organization(&mut idx, args["organization"].as_str().unwrap_or_default(), &dest).map_err(|e| e.to_string())
+                cli::repocmd::add_organization(
+                    &mut idx,
+                    args["organization"].as_str().unwrap_or_default(),
+                    &dest,
+                )
+                .map_err(|e| e.to_string())
             })();
             match result {
                 Ok(summary) => {
-                    let owner = cli::repocmd::organization_owner(args["organization"].as_str().unwrap_or_default()).ok();
+                    let owner = cli::repocmd::organization_owner(
+                        args["organization"].as_str().unwrap_or_default(),
+                    )
+                    .ok();
                     *organization_view = owner;
                     serde_json::json!({ "result": summary })
                 }

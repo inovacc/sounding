@@ -1,9 +1,11 @@
 //! The self-check: every component of Sounding a person or an agent reaches — the window's
 //! commands, the agent tools, the command line, the MCP bridge and the agent-session inbox — run
 //! once against one indexed repository and compared with what `git` itself says, an oracle
-//! independent of Sounding's reader and index. It only reads: a component that writes the index, a
-//! credential or a pairing, sends to the AI platform, or takes a screen capture is listed as
-//! skipped with its reason and never run. Lumi runs it on the order of a granted agent session
+//! independent of Sounding's reader and index. It only reads: the one platform probe is an
+//! unauthenticated GET to the public health endpoint with no key, prompt, or repository data. A
+//! component that writes the index, changes a credential or pairing, sends user data to the AI
+//! platform, or takes a screen capture is listed as skipped with its reason and never run. Lumi
+//! runs it on the order of a granted agent session
 //! ([`crate::sessions`]) and answers with the report (operator, 2026-10-28).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,6 +84,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Conocimiento: escribir un documento",
     ),
     ("ventana:lumi_status", "Lumi: clave detectada"),
+    (
+        "plataforma:connectivity",
+        "Lumi: conectividad con la plataforma",
+    ),
     ("ventana:lumi_configure_key", "Lumi: configurar la clave"),
     ("ventana:lumi_capture_screen", "Lumi: capturar la pantalla"),
     ("ventana:lumi_read_image", "Lumi: imagen pegada o soltada"),
@@ -363,6 +369,13 @@ fn compare<T: PartialEq + std::fmt::Display>(what: &str, got: T, expected: T) ->
         pass(format!("{what}: {got} (git: {expected})"))
     } else {
         fail(format!("{what}: {got}, git dice {expected}"))
+    }
+}
+
+fn platform_connectivity_line(result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => "**Conectividad con la plataforma:** HTTP 200, status=ok; no valida la clave ni los modelos.".to_owned(),
+        Err(error) => format!("**Conectividad con la plataforma:** no disponible: {error}"),
     }
 }
 
@@ -873,19 +886,29 @@ pub(crate) async fn run(
     progress: impl Fn(usize, usize, &str),
 ) -> String {
     let began = Instant::now();
+    let platform_connectivity = crate::lumi::check_platform_connectivity().await;
     let state = || app.state::<AppState>();
     let offset = crate::agents::UTC_OFFSET.load(Ordering::Relaxed);
     let rows = match crate::list_repositories(state()) {
         Ok(r) => r,
-        Err(e) => return format!("Self-check de Sounding: no se pudo leer el índice: {e}"),
+        Err(e) => {
+            return format!(
+                "Self-check de Sounding: no se pudo leer el índice: {e}\n\n{}",
+                platform_connectivity_line(&platform_connectivity)
+            );
+        }
     };
     let Some((r, why)) = target(&rows, order) else {
-        return "Self-check de Sounding: el índice no tiene ningún repositorio con commits. Añade uno con «Añadir carpeta» y vuelve a pedirlo.".to_owned();
+        return format!(
+            "Self-check de Sounding: el índice no tiene ningún repositorio con commits. Añade uno con «Añadir carpeta» y vuelve a pedirlo.\n\n{}",
+            platform_connectivity_line(&platform_connectivity)
+        );
     };
     let Some(head) = r.head.clone() else {
         return format!(
-            "Self-check de Sounding: «{}» no tiene HEAD indexado.",
-            name_of(&r.root)
+            "Self-check de Sounding: «{}» no tiene HEAD indexado.\n\n{}",
+            name_of(&r.root),
+            platform_connectivity_line(&platform_connectivity)
         );
     };
     let root = r.root.clone();
@@ -895,7 +918,12 @@ pub(crate) async fn run(
     };
     let o = match o {
         Ok(o) => o,
-        Err(e) => return format!("Self-check de Sounding: no se pudo consultar git: {e}"),
+        Err(e) => {
+            return format!(
+                "Self-check de Sounding: no se pudo consultar git: {e}\n\n{}",
+                platform_connectivity_line(&platform_connectivity)
+            );
+        }
     };
     let stale = o.head_now.as_deref().is_some_and(|h| h != head);
     let total = COMPONENTS.len();
@@ -1181,6 +1209,10 @@ pub(crate) async fn run(
                     Err(e) => fail(e),
                 },
                 "ventana:lumi_status" => pass(format!("clave de la plataforma {}", if crate::lumi_status() { "detectada" } else { "no detectada" })),
+                "plataforma:connectivity" => match &platform_connectivity {
+                    Ok(()) => pass("HTTPS respondió HTTP 200 y status=ok; no valida la clave ni los modelos"),
+                    Err(error) => fail(error.clone()),
+                },
                 "ventana:lumi_read_image" => {
                     let file = std::env::temp_dir().join(format!("sounding-selfcheck-{}.png", std::process::id()));
                     let made = image::RgbImage::from_pixel(2, 2, image::Rgb([30, 120, 200])).save(&file);
@@ -1848,7 +1880,7 @@ fn report(
             c.ms
         ));
     }
-    s.push_str("\nLo omitido no se ejecutó: escribe, envía a la plataforma de IA o captura la pantalla. Las herramientas de GitHub solo leen, por gh. Un PASA es un hecho de la máquina, no un veredicto.");
+    s.push_str("\nLo omitido no se ejecutó: escribe, envía contenido o credenciales a la plataforma de IA, o captura la pantalla. La comprobación de conectividad solo hace GET /ai/v1/health sin clave ni datos: informa que el servicio de API responde, no que haya modelos o proveedores disponibles. Las herramientas de GitHub solo leen, por gh. Un PASA es un hecho de la máquina, no un veredicto.");
     s
 }
 
@@ -1992,7 +2024,10 @@ mod tests {
     #[test]
     fn command_parser_accepts_windows_line_endings() {
         let source = "enum Cmd {\r\n    Scan,\r\n    RemoveWorktree { name: String },\r\n}\r\n";
-        assert_eq!(cli_subcommands(source), BTreeSet::from(["scan".to_owned(), "remove-worktree".to_owned()]));
+        assert_eq!(
+            cli_subcommands(source),
+            BTreeSet::from(["scan".to_owned(), "remove-worktree".to_owned()])
+        );
     }
 
     #[test]
