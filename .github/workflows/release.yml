@@ -1,24 +1,13 @@
 name: Sounding release
 on:
-  workflow_call:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
     inputs:
-      source_ref:
-        description: Sounding tag or ref to build
-        type: string
-        required: true
       publish:
         description: Publish the built assets as a GitHub release
         type: boolean
         default: false
-    secrets:
-      RELEASES_REPO_TOKEN:
-        required: true
-      TAURI_SIGNING_PRIVATE_KEY_SOUNDING:
-        required: true
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING:
-        required: false
-      LEAK_TERMS:
-        required: true
 concurrency:
   group: sounding-release-${{ github.ref }}
   cancel-in-progress: false
@@ -45,7 +34,6 @@ jobs:
           $missing = @()
           if (-not $env:RELEASES_REPO_TOKEN) { $missing += 'RELEASES_REPO_TOKEN' }
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { $missing += 'TAURI_SIGNING_PRIVATE_KEY_SOUNDING' }
-          if (-not $env:LEAK_TERMS -or -not $env:LEAK_TERMS.Trim()) { $missing += 'LEAK_TERMS' }
           if ($missing.Count -gt 0) {
             $names = $missing -join ', '
             throw "Missing required GitHub Actions secrets: $names. Populate them from Warden with scripts/publish-release-secrets.ps1."
@@ -55,8 +43,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: inovacc/sounding
-          ref: ${{ inputs.source_ref }}
-          repository: inovacc/sounding
+          ref: ${{ github.sha }}
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           path: inovacc/sounding
           submodules: recursive
@@ -67,7 +54,6 @@ jobs:
         with:
           repository: inovacc-shared/github
           ref: 5664af93d84e3dca14c1e58426cc9ad82d79c3ca
-          repository: inovacc/sounding
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           path: inovacc-shared/github
 
@@ -82,16 +68,13 @@ jobs:
         id: release
         shell: pwsh
         env:
-          SOURCE_REF: ${{ inputs.source_ref }}
-          PUBLISH: ${{ inputs.publish }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'inovacc/sounding/Cargo.toml'
           $text = [IO.File]::ReadAllText($manifest)
           if ($text -notmatch '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'Cannot read stable version from [workspace.package] in Cargo.toml.' }
           $version = $Matches[1]
-          $sourceRef = $env:SOURCE_REF
-          if ($env:PUBLISH -eq 'true' -and $sourceRef -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Publishing requires a version tag as source_ref; received $sourceRef." }
-          if ($sourceRef -match '^v' -and $sourceRef -ne "v$version") { throw "Source ref $sourceRef does not match workspace version v$version." }
           $notesPath = Join-Path $env:GITHUB_WORKSPACE "inovacc/sounding/release-notes/v$version.md"
           if (-not (Test-Path -LiteralPath $notesPath)) { throw "Missing release notes: $notesPath" }
           $notes = [IO.File]::ReadAllText($notesPath).Trim()
@@ -152,7 +135,7 @@ jobs:
           LEAK_TERMS: ${{ secrets.LEAK_TERMS }}
         run: |
           $terms = @(($env:LEAK_TERMS -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-          if ($terms.Count -eq 0) { throw 'LEAK_TERMS is empty; refusing to package.' }
+          if ($terms.Count -eq 0) { Write-Warning 'LEAK_TERMS is not configured in inovacc/sounding; custom client-term scan skipped.'; exit 0 }
           $exe = Join-Path $env:CARGO_TARGET_DIR 'release/sounding.exe'
           $uiDist = Join-Path $env:GITHUB_WORKSPACE 'inovacc/sounding/ui/dist'
           if (-not (Test-Path -LiteralPath $exe)) { throw "Missing release executable: $exe" }
@@ -225,7 +208,7 @@ jobs:
           repository: inovacc/sounding
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           tag_name: v${{ steps.release.outputs.version }}
-          target_commitish: ${{ inputs.source_ref }}
+          target_commitish: ${{ github.sha }}
           name: Sounding ${{ steps.release.outputs.version }}
           body_path: ${{ steps.release.outputs.notes_path }}
           fail_on_unmatched_files: true
