@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:011 (RFC 3339) 2026-11-30T23:11:03Z -->
+<!-- rev:012 (RFC 3339) 2026-12-01T01:12:34Z -->
 
 Sounding owns its source and Windows release workflow in the public repository `inovacc/sounding`. GitHub release
 assets and automatic updater downloads are public.
@@ -11,22 +11,21 @@ assets and automatic updater downloads are public.
    `./scripts/release-version.ps1 -Action set -Version X.Y.Z`.
 3. Write `release-notes/vX.Y.Z.md` in Spanish for the person installing Sounding. The first paragraph becomes the
    updater summary and release body; describe user-visible changes, not files or commits.
-4. Publish the required GitHub Actions secrets from Warden with `scripts/publish-release-secrets.ps1` (see below).
-   Review and commit the version files and release notes, then push the tag `vX.Y.Z` to `inovacc/sounding`.
-5. `.github/workflows/release.yml` checks out Sounding's private submodules and the pinned
-   `inovacc-shared/github` path dependency, builds the UI and NSIS packages on Windows, observes the built
-   executable's startup, scans it and `ui/dist` for client terms, then creates a portable ZIP, a signed NSIS setup
-   executable, `latest.json`, and SHA-256 files. With the current Tauri v2 configuration (`createUpdaterArtifacts: true`),
-   the `.exe.sig` is the signature of the updater artifact and the manifest URL points to that `.exe`. A
-   `vX.Y.Z` tag publishes these assets as a public GitHub release. A manual dispatch uploads a build
-   artifact without publishing by default; select `publish` only when the selected ref is ready for a release.
+4. Commit the version files and release notes in `inovacc/sounding`, then push the commit and tag `vX.Y.Z`.
+5. Dispatch `inovacc/monorepo` → `.github/workflows/sounding-release.yml` with `source_ref=vX.Y.Z` and
+   `publish=true`. That workflow passes its GitHub Actions secrets to Sounding's reusable workflow without printing or
+   copying their values. The build and public GitHub release run on GitHub's Windows runner.
+6. The workflow checks out Sounding's private submodules and the pinned `inovacc-shared/github` path dependency,
+   builds the UI and NSIS packages, observes the built executable's startup, scans it and `ui/dist` for client terms,
+   then creates a portable ZIP, a signed NSIS setup executable, `latest.json`, and SHA-256 files. With the current
+   Tauri v2 configuration (`createUpdaterArtifacts: true`), the `.exe.sig` is the signature of the updater artifact
+   and the manifest URL points to that `.exe`.
 
-The app points its updater at `https://github.com/inovacc/sounding/releases/latest/download/latest.json`, without
-authentication headers. The public repository makes that manifest and its installer URL anonymously reachable when a
-release publishes them. The `v0.1.0` release has a signed installer asset, but the operator reports that Sounding was
-never delivered. A new updater key can therefore be initialized before the first delivery; after a signed release is
-delivered, changing that key will require users to install manually.
-
+The Sounding workflow is reusable (`workflow_call`) and does not build from tag pushes: `LEAK_TERMS` is held by the
+`inovacc/monorepo` repository. The updater points at
+`https://github.com/inovacc/sounding/releases/latest/download/latest.json`, without authentication headers. A new updater
+key can be initialized before the first delivery; after a signed release is delivered, changing that key will require
+users to install manually.
 ## GitHub Actions secrets
 
 Keep the source values in Warden's `prod` profile. The script validates the source entries without displaying their

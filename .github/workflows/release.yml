@@ -1,15 +1,24 @@
 name: Sounding release
-
 on:
-  push:
-    tags: ['v*']
-  workflow_dispatch:
+  workflow_call:
     inputs:
+      source_ref:
+        description: Sounding tag or ref to build
+        type: string
+        required: true
       publish:
         description: Publish the built assets as a GitHub release
         type: boolean
         default: false
-
+    secrets:
+      RELEASES_REPO_TOKEN:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_SOUNDING:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING:
+        required: false
+      LEAK_TERMS:
+        required: true
 concurrency:
   group: sounding-release-${{ github.ref }}
   cancel-in-progress: false
@@ -45,8 +54,8 @@ jobs:
       - name: Checkout Sounding source and private submodules
         uses: actions/checkout@v5
         with:
-          repository: ${{ github.repository }}
-          ref: ${{ github.sha }}
+          repository: inovacc/sounding
+          ref: ${{ inputs.source_ref }}
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           path: inovacc/sounding
           submodules: recursive
@@ -71,14 +80,16 @@ jobs:
         id: release
         shell: pwsh
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'inovacc/sounding/Cargo.toml'
           $text = [IO.File]::ReadAllText($manifest)
           if ($text -notmatch '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') { throw 'Cannot read stable version from [workspace.package] in Cargo.toml.' }
           $version = $Matches[1]
-          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -ne "v$version") { throw "Tag $env:REF_NAME does not match workspace version v$version." }
+          $sourceRef = $env:SOURCE_REF
+          if ($env:PUBLISH -eq 'true' -and $sourceRef -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Publishing requires a version tag as source_ref; received $sourceRef." }
+          if ($sourceRef -match '^v' -and $sourceRef -ne "v$version") { throw "Source ref $sourceRef does not match workspace version v$version." }
           $notesPath = Join-Path $env:GITHUB_WORKSPACE "inovacc/sounding/release-notes/v$version.md"
           if (-not (Test-Path -LiteralPath $notesPath)) { throw "Missing release notes: $notesPath" }
           $notes = [IO.File]::ReadAllText($notesPath).Trim()
@@ -211,7 +222,7 @@ jobs:
         with:
           token: ${{ github.token }}
           tag_name: v${{ steps.release.outputs.version }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ inputs.source_ref }}
           name: Sounding ${{ steps.release.outputs.version }}
           body_path: ${{ steps.release.outputs.notes_path }}
           fail_on_unmatched_files: true
