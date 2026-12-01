@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:012 (RFC 3339) 2026-12-01T01:12:34Z -->
+<!-- rev:013 (RFC 3339) 2026-12-01T01:17:23Z -->
 
 Sounding owns its source and Windows release workflow in the public repository `inovacc/sounding`. GitHub release
 assets and automatic updater downloads are public.
@@ -40,8 +40,8 @@ current release must keep using the monorepo secret. It was found there, so it m
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING` | Password for the Tauri updater private key, when it has one. If the existing key is passwordless, leave this secret unset. |
 | `LEAK_TERMS` | Newline-separated client terms that must not appear in the executable or UI bundle; required before packaging |
 
-The Warden publication script can copy Warden-recorded values to Sounding's repository secrets when that standalone target
-is used. The current public release route instead inherits the caller's monorepo secrets, including `LEAK_TERMS`.
+The Warden publication script can publish Warden-recorded values to Sounding's repository secrets. This release route
+inherits the caller's monorepo secrets instead; `LEAK_TERMS` has no Warden vault source.
 ## Update behavior and limits
 
 The NSIS setup executable is not Authenticode-signed. Tauri signs the updater artifact and emits the matching `.exe.sig`
