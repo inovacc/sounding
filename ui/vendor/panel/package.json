@@ -1,0 +1,48 @@
+{
+  "name": "panel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lumi reference panel: the graphical profile's panel (spec/13, spec/22) as React 19 components over one PanelHost interface.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "dependencies": {
+    "json5": "^2.2.3",
+    "jsonc-parser": "^3.3.1",
+    "katex": "^0.19.1",
+    "mermaid": "^11.17.2",
+    "prism-react-renderer": "^2.4.1",
+    "prismjs": "1.30.0",
+    "react-markdown": "^10.1.0",
+    "rehype-katex": "^7.0.1",
+    "rehype-raw": "^7.0.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "katex": "$katex"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "jsdom": "^26.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "typescript": "~5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

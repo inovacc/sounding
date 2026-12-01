@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:014 (RFC 3339) 2026-12-01T01:24:33Z -->
+<!-- rev:015 (RFC 3339) 2026-12-01T01:45:09Z -->
 
 Sounding owns its source, versioning, and Windows release workflow in the public repository `inovacc/sounding`.
 Release assets and automatic updater downloads are public.
@@ -18,6 +18,10 @@ Release assets and automatic updater downloads are public.
    for client terms if `LEAK_TERMS` is configured in Sounding. It then creates a portable ZIP, a signed NSIS setup
    executable, `latest.json`, and SHA-256 files. With Tauri v2 (`createUpdaterArtifacts: true`), `.exe.sig` is the
    signature of the updater artifact and the manifest URL points to that `.exe`.
+
+The `panel` package lives in `ui/vendor/panel` so a clean GitHub checkout can build Sounding without a sibling
+repository. Its source snapshot and refresh notes are in `ui/vendor/panel/UPSTREAM.md`; reconcile later Lumi panel
+changes deliberately.
 
 Sounding's updater reads `https://github.com/inovacc/sounding/releases/latest/download/latest.json` without
 authentication headers. The new updater key can be initialized before the first delivery; after a signed release is

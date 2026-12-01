@@ -1,0 +1,118 @@
+/* The panel's stylesheet (`spec/13` sections 3, 4, 7, 9). Colours only through the Semantic custom properties of the
+   `tokens` package (R-13.8): no colour literal here. Radii are shape/*, spacing is space/*. Load `tokens.css` first. */
+
+.lumi-panel, .lumi-edge-tab { font-family: var(--lumi-font-ui); font-size: 13.5px; line-height: 20px; color: var(--lumi-text); }
+/* The roots take border-box too: `.lumi-panel *` matches descendants only, so a content-box root with `width: 416px` and a 1 px
+   border is 417 px wide and overflows a 416 px column (the tab's 28 px plus its border likewise). */
+.lumi-panel, .lumi-panel *, .lumi-edge-tab, .lumi-edge-tab * { box-sizing: border-box; }
+
+.lumi-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* R-13.3, R-13.4: a column, 416 px, never growing with its content */
+.lumi-panel {
+  display: flex; flex-direction: column; width: var(--lumi-panel-width); max-width: 100%; height: 100%; min-height: 0;
+  background: var(--lumi-surface-panel); border-left: 1px solid var(--lumi-border); overflow: hidden;
+}
+
+/* header: 48 px, bottom border */
+.lumi-header { display: flex; align-items: center; gap: var(--lumi-space-3); height: var(--lumi-header-height); flex: none; padding: 0 var(--lumi-space-4); border-bottom: 1px solid var(--lumi-border); }
+.lumi-header__icon { color: var(--lumi-accent); flex: none; }
+.lumi-header__titles { flex: 1 0 0; min-width: 1px; display: flex; align-items: baseline; gap: var(--lumi-space-2-5); white-space: nowrap; overflow: hidden; }
+.lumi-header__title { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; }
+.lumi-header__subtitle { font-size: 12px; line-height: 16px; color: var(--lumi-muted); overflow: hidden; text-overflow: ellipsis; }
+.lumi-header__version { flex: none; padding: 1px 5px; border: 1px solid var(--lumi-border); border-radius: 999px; color: var(--lumi-muted); font-size: 10px; line-height: 1.35; }
+.lumi-header__actions { display: flex; align-items: center; gap: var(--lumi-space-2); }
+
+.lumi-btn { display: inline-flex; align-items: center; gap: var(--lumi-space-3); height: var(--lumi-control-sm); padding: var(--lumi-space-2) var(--lumi-space-3); border: 0; border-radius: var(--lumi-radius-sm); background: transparent; color: var(--lumi-text); font: inherit; font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; cursor: pointer; }
+.lumi-btn:hover:not(:disabled) { background: var(--lumi-surface-card-hi); }
+.lumi-btn:disabled { opacity: 0.5; cursor: default; }
+.lumi-btn--accent { background: var(--lumi-accent); color: var(--lumi-on-accent); }
+.lumi-btn--accent:hover:not(:disabled) { background: var(--lumi-accent); filter: brightness(1.08); }
+.lumi-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: var(--lumi-control-md); height: var(--lumi-control-md); border: 0; border-radius: var(--lumi-radius-sm); background: transparent; color: var(--lumi-text); cursor: pointer; }
+.lumi-icon-btn:hover { background: var(--lumi-surface-card-hi); }
+.lumi-icon-btn[aria-disabled="true"], .lumi-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.lumi-panel :focus-visible, .lumi-edge-tab:focus-visible { outline: 2px solid var(--lumi-accent); outline-offset: 1px; }
+
+/* context line */
+.lumi-context { flex: none; padding: var(--lumi-space-3) var(--lumi-space-4) 0; }
+.lumi-badge { display: inline-flex; align-items: center; padding: 0 var(--lumi-space-3); border-radius: var(--lumi-radius-full); font-size: 11px; font-weight: 600; line-height: 16px; letter-spacing: 0.06em; background: var(--lumi-token-bg); color: var(--lumi-token-fg); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* messages: 12 px padding, 8 px gap */
+.lumi-messages { flex: 1 0 0; min-height: 1px; display: flex; flex-direction: column; gap: var(--lumi-space-3); padding: var(--lumi-space-4); overflow-y: auto; }
+.lumi-hint { margin: 0; font-size: 12px; line-height: 16px; color: var(--lumi-muted); }
+.lumi-msg { margin: 0; padding: var(--lumi-space-2-5) var(--lumi-space-3); border-radius: var(--lumi-radius); overflow-wrap: anywhere; }
+.lumi-msg--person { align-self: flex-end; max-width: 92%; background: var(--lumi-info-bg); border: 1px solid var(--lumi-info-border); white-space: pre-wrap; }
+.lumi-msg--lumi { align-self: stretch; background: var(--lumi-surface-card); border: 1px solid var(--lumi-border); }
+.lumi-answer { display: flex; flex-direction: column; gap: var(--lumi-space-3); }
+
+.lumi-md p { margin: 0.35rem 0; }
+.lumi-md > :first-child { margin-top: 0; }
+.lumi-md > :last-child { margin-bottom: 0; }
+.lumi-md ul, .lumi-md ol { margin: 0.35rem 0; padding-left: 1.05rem; }
+.lumi-md .lumi-md-heading { font-weight: 600; }
+.lumi-md code { font-family: var(--lumi-font-code); font-size: 10.5px; background: var(--lumi-token-bg); color: var(--lumi-token-fg); padding: 0 var(--lumi-space-2); border-radius: var(--lumi-radius-sm); }
+.lumi-md pre { margin: 0.35rem 0; padding: var(--lumi-space-3); overflow-x: auto; background: var(--lumi-surface-card-hi); border-radius: var(--lumi-radius-sm); }
+.lumi-md pre code { background: transparent; padding: 0; }
+.lumi-md-table { overflow-x: auto; margin: 0.35rem 0; }
+.lumi-md-table table { border-collapse: collapse; font-size: 0.78rem; }
+.lumi-md-table th, .lumi-md-table td { border: 1px solid var(--lumi-border); padding: var(--lumi-space-1) var(--lumi-space-3); text-align: left; white-space: nowrap; }
+
+/* trace chips and activity steps */
+.lumi-traces, .lumi-lane__steps { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--lumi-space-3); }
+.lumi-chip, .lumi-step { display: inline-flex; align-items: center; gap: var(--lumi-space-2-5); padding: var(--lumi-space-1) var(--lumi-space-3); border-radius: var(--lumi-radius-full); font-size: 12px; line-height: 16px; background: var(--lumi-token-bg); color: var(--lumi-token-fg); }
+.lumi-step { border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius-sm); background: var(--lumi-surface-panel); color: var(--lumi-text); padding: var(--lumi-space-2) var(--lumi-space-3); }
+.lumi-step--out { background: var(--lumi-info-bg); border-color: var(--lumi-info-border); }
+.lumi-step--failed { color: var(--lumi-err); }
+.lumi-step__glyph { width: 16px; height: 16px; flex: none; }
+.lumi-step__glyph--ok { color: var(--lumi-ok); }
+.lumi-step__glyph--err { color: var(--lumi-err); }
+
+/* the activity lane */
+.lumi-lane { display: flex; flex-direction: column; gap: var(--lumi-space-3); padding: var(--lumi-space-3) var(--lumi-space-4); border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius); background: var(--lumi-surface-card); }
+.lumi-lane__head { display: flex; align-items: center; gap: var(--lumi-space-3); }
+.lumi-lane__robot { color: var(--lumi-muted); }
+.lumi-lane__elapsed { flex: 1 0 0; font-size: 12px; line-height: 16px; color: var(--lumi-muted); font-variant-numeric: tabular-nums; }
+
+/* a turn that ended without an answer: a callout with the code, never an empty bubble */
+.lumi-callout { display: flex; flex-direction: column; gap: var(--lumi-space-1); padding: var(--lumi-space-3) var(--lumi-space-4); border: 1px solid var(--lumi-err-border); border-radius: var(--lumi-radius); background: var(--lumi-err-bg); }
+.lumi-callout--stopped { border-color: var(--lumi-info-border); background: var(--lumi-neutral-bg); }
+.lumi-callout__title { font-size: 15px; font-weight: 600; line-height: 20px; }
+.lumi-code { font-family: var(--lumi-font-code); font-size: 10.5px; font-weight: 700; }
+.lumi-notice { margin: 0; padding: var(--lumi-space-3); border-radius: var(--lumi-radius); font-size: 12px; line-height: 16px; }
+.lumi-notice--info { background: var(--lumi-info-bg); border: 1px solid var(--lumi-info-border); }
+
+/* history */
+.lumi-history { flex: 1 0 0; min-height: 1px; display: flex; flex-direction: column; align-items: flex-start; gap: var(--lumi-space-3); padding: var(--lumi-space-4); overflow-y: auto; }
+.lumi-history__title { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; }
+.lumi-history__list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: var(--lumi-space-3); }
+.lumi-history__item { display: flex; flex-direction: column; width: 100%; text-align: left; padding: var(--lumi-space-3); border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius); background: var(--lumi-surface-card); color: inherit; font: inherit; cursor: pointer; }
+.lumi-history__name { font-weight: 600; overflow-wrap: anywhere; }
+.lumi-history__meta { font-size: 12px; line-height: 16px; color: var(--lumi-muted); }
+
+/* composer: top border, 12 px padding; the footer is one line that never wraps */
+.lumi-composer { position: relative; flex: none; display: flex; flex-direction: column; gap: var(--lumi-space-2-5); padding: var(--lumi-space-4); border-top: 1px solid var(--lumi-border); }
+.lumi-textarea { width: 100%; min-height: 3.2rem; max-height: 8rem; resize: none; padding: var(--lumi-space-3) var(--lumi-space-4); border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius-sm); background: var(--lumi-surface-panel); color: var(--lumi-text); font: inherit; field-sizing: content; }
+.lumi-composer__footer { display: flex; align-items: center; gap: var(--lumi-space-2); flex-wrap: nowrap; white-space: nowrap; }
+.lumi-composer__counter { font-size: 12px; line-height: 16px; color: var(--lumi-muted); font-variant-numeric: tabular-nums; }
+.lumi-composer__hint { flex: 1 0 0; min-width: 1px; font-size: 11px; line-height: 16px; color: var(--lumi-muted); overflow: hidden; text-overflow: ellipsis; }
+
+/* the edge tab: a floating button, 28 px wide, at the vertical centre of the window's right edge, above the content
+   (R-13.3, R-13.5). It is out of the flow: closed, Lumi takes no width, and no strip of the tab's width is left. */
+.lumi-edge-tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: var(--lumi-edge-tab-z, 1000); width: var(--lumi-edge-tab-width); min-height: 120px; max-height: 50vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--lumi-space-3); padding: var(--lumi-space-4) 0; border: 1px solid var(--lumi-border); border-right: 0; border-radius: var(--lumi-radius-sm) 0 0 var(--lumi-radius-sm); background: var(--lumi-surface-panel); color: var(--lumi-text); cursor: pointer; }
+.lumi-edge-tab svg { color: var(--lumi-accent); }
+.lumi-edge-tab__label { writing-mode: vertical-rl; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; }
+.lumi-edge-tab--busy { background: var(--lumi-accent); color: var(--lumi-on-accent); border-color: var(--lumi-accent); animation: lumi-pulse 1.2s ease-in-out infinite; }
+.lumi-edge-tab--busy svg { color: var(--lumi-on-accent); }
+@keyframes lumi-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+@media (prefers-reduced-motion: reduce) { .lumi-edge-tab--busy { animation: none; } }
+
+/* the command list: a listbox above the composer (R-13.33) */
+.lumi-commands { position: absolute; left: var(--lumi-space-4); right: var(--lumi-space-4); bottom: 100%; z-index: 2; margin: 0; padding: var(--lumi-space-2) 0; list-style: none; border: 1px solid var(--lumi-border); border-radius: var(--lumi-radius-sm); background: var(--lumi-surface-panel); }
+.lumi-commands__row { display: flex; align-items: baseline; gap: var(--lumi-space-3); padding: var(--lumi-space-2) var(--lumi-space-4); cursor: pointer; }
+.lumi-commands__row[aria-selected="true"] { background: var(--lumi-info-bg); }
+.lumi-commands__name { flex: none; }
+.lumi-commands__line { font-size: 12px; line-height: 16px; color: var(--lumi-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a local line of the app, marked as not from the AI */
+.lumi-local__image { display: block; max-width: 100%; height: auto; border-radius: var(--lumi-radius-sm); }
+.lumi-local__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lumi-local__mark { display: block; font-size: 11px; line-height: 16px; color: var(--lumi-muted); }

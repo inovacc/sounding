@@ -1,0 +1,6 @@
+.lumi-message-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--lumi-space-1, 4px); margin-top: var(--lumi-space-2, 6px); }
+.lumi-message-actions button { min-height: 28px; padding: 3px 8px; border: 1px solid var(--lumi-border, var(--border-border, #777)); border-radius: var(--lumi-radius-sm, 4px); color: var(--lumi-text, var(--content-text, currentColor)); background: var(--lumi-surface-panel, var(--surface-panel, transparent)); font: inherit; cursor: pointer; }
+.lumi-message-actions button:hover:not(:disabled) { background: var(--lumi-surface-card-hi, var(--surface-panel-hi, #eee)); }
+.lumi-message-actions button:focus-visible { outline: 2px solid var(--lumi-accent, var(--app-accent, #3484f4)); outline-offset: 2px; }
+.lumi-message-actions button:disabled { opacity: .55; cursor: not-allowed; }
+.lumi-message-actions [role="status"] { color: var(--lumi-muted, var(--content-muted, #777)); font-size: .8em; }
