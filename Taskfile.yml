@@ -63,6 +63,13 @@ tasks:
     cmds:
       - cargo run -p app --offline -j {{.JOBS}} -- {{.CLI_ARGS}}
 
+  run:cli:
+    desc: Run the console program (debug) with arguments after --; CARGO_ARGS passes flags to cargo, e.g. a --config override
+    vars:
+      CARGO_ARGS: '{{.CARGO_ARGS | default ""}}'
+    cmds:
+      - cargo run -p cli --bin sounding-cli --offline -j {{.JOBS}} {{.CARGO_ARGS}} -- {{.CLI_ARGS}}
+
   version:show:
     desc: The workspace and UI version (scripts/release-version.ps1)
     cmds:
