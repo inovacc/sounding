@@ -70,6 +70,16 @@ tasks:
     cmds:
       - cargo run -p cli --bin sounding-cli --offline -j {{.JOBS}} {{.CARGO_ARGS}} -- {{.CLI_ARGS}}
 
+  ui:deps:
+    desc: Install the window's dependencies as the lockfile names them
+    cmds:
+      - npm ci --prefix ui
+
+  ui:typecheck:
+    desc: Type-check the window's sources (tsc -b)
+    cmds:
+      - npm run typecheck --prefix ui
+
   version:show:
     desc: The workspace and UI version (scripts/release-version.ps1)
     cmds:

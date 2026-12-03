@@ -16,7 +16,7 @@ import { useVoice } from "./useVoice";
 import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, type NoteRow } from "./lumiCommands";
 
 const MAX_CHARS = 4000;
-type SetupState = "idle" | "verifying" | "stored" | "rejected" | "unreachable" | "malformed";
+type SetupState = "idle" | "verifying" | "stored" | "stored_for_session" | "rejected" | "no_connection" | "audit_failed" | "unreachable" | "malformed";
 
 async function copyMessage(turn: LumiTurn): Promise<void> {
   const sections: string[] = [];
@@ -193,10 +193,10 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     setSetupState("verifying");
     try {
       const result = await api.lumiConfigureKey(key);
-      if (result === "stored") {
+      if (result === "stored" || result === "stored_for_session") {
         const present = await api.lumiStatus().catch(() => false);
         setConfigured(present);
-        setSetupState(present ? "stored" : "unreachable");
+        setSetupState(present ? result : "unreachable");
         if (present) setShowSetup(false);
       } else {
         setSetupState(result);
@@ -286,6 +286,13 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
             ))}
           <button className="btn btn-sm t-button-sm" type="button" onClick={() => setUploads(null)}>Cerrar envíos</button>
         </div>}
+        {setupState === "stored_for_session" && (
+          <p className="t-body-sm err" role="alert">
+            La plataforma aceptó la clave, pero este equipo no permitió guardarla en el Administrador de credenciales de Windows.
+            Puedes trabajar ahora; tendrás que escribirla de nuevo cada vez que abras Sounding. El fallo quedó anotado en
+            incidents.jsonl, en la carpeta de datos de Sounding, para que lo reportes.
+          </p>
+        )}
         {(configured === false || showSetup) && (
           <section className="lumi-setup-card" aria-labelledby="lumi-setup-title">
             <h3 id="lumi-setup-title" className="t-title">No se detectó una clave de plataforma</h3>
@@ -313,7 +320,9 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
               {setupState === "verifying" && <p className="t-body-sm muted" role="status">Verificando la clave…</p>}
               {setupState === "rejected" && <p className="t-body-sm err" role="alert">La plataforma rechazó la clave. Comprueba que la copiaste correctamente e inténtalo de nuevo.</p>}
               {setupState === "malformed" && <p className="t-body-sm err" role="alert">El formato de la clave no es válido. Revísala e inténtalo de nuevo.</p>}
-              {setupState === "unreachable" && <p className="t-body-sm err" role="alert">No se pudo comprobar la clave ahora. No se guardó; puedes volver a intentarlo.</p>}
+              {setupState === "no_connection" && <p className="t-body-sm err" role="alert">No hay conexión con la plataforma desde este equipo. La clave no se envió ni se guardó. Revisa la red, la VPN o el software de seguridad e inténtalo de nuevo.</p>}
+              {setupState === "audit_failed" && <p className="t-body-sm err" role="alert">Sounding no pudo anotar el envío en su índice local, así que no envió nada. La clave no se guardó. El fallo quedó anotado en incidents.jsonl, en la carpeta de datos de Sounding.</p>}
+              {setupState === "unreachable" && <p className="t-body-sm err" role="alert">La plataforma respondió, pero no se pudo comprobar la clave. No se guardó; puedes volver a intentarlo. El detalle quedó anotado en incidents.jsonl, en la carpeta de datos de Sounding.</p>}
               <button className="btn btn-sm btn-accent t-button-sm" type="submit" disabled={setupState === "verifying"}>
                 {setupState === "verifying" ? "Verificando…" : "Verificar y guardar"}
               </button>

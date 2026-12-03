@@ -170,9 +170,59 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SetupResult {
     Stored,
+    /// The platform accepted the key and the Credential Manager refused to keep it: the key is held in memory
+    /// until Sounding closes, so the person can work, and must be entered again at the next start.
+    StoredForSession,
     Rejected,
+    /// The platform's health endpoint did not answer; the key was not sent.
+    NoConnection,
+    /// The upload row could not be committed to the local index; nothing was sent.
+    AuditFailed,
     Unreachable,
     Malformed,
+}
+
+/// The key the platform accepted and the Credential Manager would not keep (operator, 2026-12-03: a machine with
+/// endpoint-security software must still be able to work). In memory only, gone when Sounding closes.
+static SESSION_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn session_key() -> Option<String> {
+    SESSION_KEY.lock().ok().and_then(|key| key.clone())
+}
+
+/// The key a call uses: the stored one, else the one held for this session; the stored one's error when neither.
+fn stored_or_session(stored: Result<String, String>, session: Option<String>) -> Result<String, String> {
+    stored.or_else(|error| session.ok_or(error))
+}
+
+/// What the Credential Manager answered when it refused the key, without any of the key: the kind of refusal
+/// and, for a platform failure, the system's own message.
+fn store_failure(error: &keyring::Error) -> String {
+    match error {
+        keyring::Error::PlatformFailure(source) => format!("platform_failure: {source}"),
+        keyring::Error::NoStorageAccess(source) => format!("no_storage_access: {source}"),
+        keyring::Error::TooLong(field, limit) => format!("too_long: {field} over {limit}"),
+        _ => "other".to_owned(),
+    }
+}
+
+/// Appends one line to `incidents.jsonl` beside the index: what went wrong on this machine, for the person to
+/// report. Best effort; it holds no credential, prompt or repository data.
+fn record_incident(kind: &str, detail: &str) {
+    use std::io::Write as _;
+    let path = index::default_path().with_file_name("incidents.jsonl");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let line = serde_json::json!({
+        "at_ms": at,
+        "version": env!("CARGO_PKG_VERSION"),
+        "kind": kind,
+        "detail": detail,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 /// A short-lived credential wrapper whose debug representation cannot reveal the value.
@@ -218,6 +268,12 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         Ok(key) => key,
         Err(outcome) => return outcome,
     };
+    // First that the platform answers at all, without the key: a machine that cannot reach it is told so, and
+    // the key never leaves.
+    if let Err(why) = tauri::async_runtime::block_on(check_platform_connectivity()) {
+        record_incident("platform_unreachable", &why);
+        return SetupResult::NoConnection;
+    }
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
@@ -238,19 +294,57 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         &[],
     );
     let outcome = match response {
-        Ok(response) => setup_status_outcome(Some(response.status)),
-        Err(_) => setup_status_outcome(None),
+        Ok(response) => {
+            let outcome = setup_status_outcome(Some(response.status));
+            if outcome == SetupResult::Unreachable {
+                record_incident("key_check_status", &format!("http_{}", response.status));
+            }
+            outcome
+        }
+        Err(crate::audit::Failure::Audit) => {
+            record_incident("upload_row_not_committed", "/v1/chat/completions");
+            SetupResult::AuditFailed
+        }
+        Err(crate::audit::Failure::Timeout) => {
+            record_incident("key_check_network", "timeout");
+            SetupResult::Unreachable
+        }
+        Err(crate::audit::Failure::Unreachable) => {
+            record_incident("key_check_network", "unreachable");
+            SetupResult::Unreachable
+        }
     };
     if outcome != SetupResult::Stored {
         return outcome;
     }
     match keyring::Entry::new(SERVICE, USER).and_then(|entry| entry.set_password(&key.0)) {
-        Ok(()) => SetupResult::Stored,
-        Err(_) => SetupResult::Unreachable,
+        Ok(()) => {
+            if let Ok(mut held) = SESSION_KEY.lock() {
+                *held = None;
+            }
+            SetupResult::Stored
+        }
+        Err(error) => {
+            // The platform accepted the key; only this machine would not keep it. The person works with it
+            // until Sounding closes, and the refusal is written down for them to report.
+            record_incident("credential_not_stored", &store_failure(&error));
+            match SESSION_KEY.lock() {
+                Ok(mut held) => {
+                    *held = Some(key.0.clone());
+                    SetupResult::StoredForSession
+                }
+                Err(_) => SetupResult::Unreachable,
+            }
+        }
     }
 }
 
+/// The platform key of a call: the Credential Manager's, else the one held for this session.
 pub(crate) fn credential() -> Result<String, String> {
+    stored_or_session(stored_credential(), session_key())
+}
+
+fn stored_credential() -> Result<String, String> {
     let read = |service: &str| {
         keyring::Entry::new(service, USER)
             .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())
@@ -1393,6 +1487,40 @@ mod tests {
             assert_eq!(setup_status_outcome(Some(status)), SetupResult::Unreachable);
         }
         assert_eq!(setup_status_outcome(None), SetupResult::Unreachable);
+    }
+
+    #[test]
+    fn a_call_uses_the_stored_key_then_the_sessions_and_says_why_when_neither() {
+        let none = || Err("sin clave".to_owned());
+        assert_eq!(
+            stored_or_session(Ok("stored".to_owned()), Some("session".to_owned())),
+            Ok("stored".to_owned())
+        );
+        assert_eq!(
+            stored_or_session(none(), Some("session".to_owned())),
+            Ok("session".to_owned())
+        );
+        assert_eq!(stored_or_session(none(), None), Err("sin clave".to_owned()));
+        assert_eq!(stored_or_session(Ok("stored".to_owned()), None), Ok("stored".to_owned()));
+    }
+
+    #[test]
+    fn a_refused_store_is_described_without_the_key() {
+        let refused = keyring::Error::PlatformFailure("acceso denegado".into());
+        assert_eq!(store_failure(&refused), "platform_failure: acceso denegado");
+        assert_eq!(store_failure(&keyring::Error::NoEntry), "other");
+        assert_eq!(
+            store_failure(&keyring::Error::TooLong("password".to_owned(), 2560)),
+            "too_long: password over 2560"
+        );
+        // the setup outcomes the window reads, by their wire names
+        for (outcome, name) in [
+            (SetupResult::StoredForSession, "\"stored_for_session\""),
+            (SetupResult::NoConnection, "\"no_connection\""),
+            (SetupResult::AuditFailed, "\"audit_failed\""),
+        ] {
+            assert_eq!(serde_json::to_string(&outcome).ok().as_deref(), Some(name));
+        }
     }
 
     #[test]

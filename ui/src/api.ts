@@ -348,7 +348,7 @@ export interface LumiArtifactCreate {
   audit_json: string;
 }
 
-export type LumiSetupResult = "stored" | "rejected" | "unreachable" | "malformed";
+export type LumiSetupResult = "stored" | "stored_for_session" | "rejected" | "no_connection" | "audit_failed" | "unreachable" | "malformed";
 
 export interface CommitDiff {
   commit: string;
