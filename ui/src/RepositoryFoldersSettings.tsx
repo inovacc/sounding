@@ -46,14 +46,17 @@ export function RepositoryFoldersSettings() {
   }
 
   // Each organization lives in one of the two folders (operator, 2026-12-03: «mueve esta organización para la otra
-  // área»). Changing it decides where Organizar plans that organization; nothing moves until Aplicar.
+  // área»). Changing it decides where Organizar plans that organization; nothing is written until Aplicar. It uses the
+  // folders as saved, never what is typed in the fields and not saved yet (Codex review of PR #34, pass 15).
   async function moveOrganization(org: string, toWorkspace: boolean) {
     setBusy(true);
     setMessage(null);
     try {
-      setAreas(await api.setOrganizationArea(org, toWorkspace ? workspace : ""));
-      setMessage({ text: `${org} va a ${toWorkspace ? workspace : repositories || "la carpeta de repositorios"}. Organizar lo mueve cuando apliques su plan.`, error: false });
-      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: { repositories, workspace } }));
+      const saved = await api.repositoryFolders();
+      setAreas(await api.setOrganizationArea(org, toWorkspace ? saved.workspace ?? "" : ""));
+      const where = toWorkspace ? saved.workspace : saved.repositories || "la carpeta de repositorios";
+      setMessage({ text: `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.`, error: false });
+      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
     } finally {

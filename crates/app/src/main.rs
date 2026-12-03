@@ -391,7 +391,7 @@ fn organization_areas_of(idx: &Index) -> Result<Vec<OrganizationArea>, String> {
         let org = row
             .origin_key
             .as_deref()
-            .and_then(|k| k.split_once(':'))
+            .and_then(|k| k.rsplit_once(':'))
             .and_then(|(_, path)| path.split('/').next())
             .filter(|o| !o.is_empty());
         if let Some(org) = org {
@@ -432,6 +432,21 @@ fn set_organization_area(
         let home = if root.is_empty() || (!destination.is_empty() && folder_key(&root) == folder_key(&destination)) {
             String::new()
         } else if !workspace.is_empty() && folder_key(&root) == folder_key(&workspace) {
+            // A home is where Organizar writes: the working folder may itself be a repository (B:\platform is one),
+            // but not sit inside another one, indexed or not (Codex review of PR #34, pass 15).
+            let key = folder_key(&workspace);
+            let inside_indexed = idx.repositories()?.into_iter().find(|r| {
+                let root = folder_key(&r.root);
+                key.starts_with(&format!("{root}\\"))
+            });
+            let inside_tree = std::path::Path::new(&workspace)
+                .parent()
+                .and_then(|p| git_tree_holding(&p.to_string_lossy()));
+            if let Some(tree) = inside_indexed.map(|r| r.root).or(inside_tree) {
+                return Ok(Err(format!(
+                    "{workspace} está dentro del repositorio {tree}: Organizar escribiría ahí. Elige como carpeta de trabajo una que no esté dentro de otro repositorio."
+                )));
+            }
             workspace
         } else {
             return Ok(Err(format!("{root} no es ninguna de las dos carpetas guardadas en Configuración.")));
