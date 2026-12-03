@@ -424,7 +424,7 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
                 Ok(mut held) => {
                     *held = Some(key.0.clone());
                     drop(held);
-                    clear_rejected();
+                    // the stored key stays in the Credential Manager: a refusal of it must still hold
                     key_state_changed();
                     SetupResult::StoredForSession
                 }

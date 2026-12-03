@@ -348,7 +348,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
               {setupState === "malformed" && <p className="t-body-sm err" role="alert">El formato de la clave no es válido. Revísala e inténtalo de nuevo.</p>}
               {setupState === "no_connection" && <p className="t-body-sm err" role="alert">No hay conexión con la plataforma desde este equipo. La clave no se envió ni se guardó. Revisa la red, la VPN o el software de seguridad e inténtalo de nuevo.</p>}
               {setupState === "audit_failed" && <p className="t-body-sm err" role="alert">Sounding no pudo anotar el envío en su índice local, así que no envió nada. La clave no se guardó. El fallo quedó anotado en incidents.jsonl, en la carpeta de datos de Sounding.</p>}
-              {setupState === "unreachable" && <p className="t-body-sm err" role="alert">La plataforma respondió, pero no se pudo comprobar la clave. No se guardó; puedes volver a intentarlo. El detalle quedó anotado en incidents.jsonl, en la carpeta de datos de Sounding.</p>}
+              {setupState === "unreachable" && <p className="t-body-sm err" role="alert">No se pudo comprobar la clave. No se guardó; puedes volver a intentarlo. El detalle quedó anotado en incidents.jsonl, en la carpeta de datos de Sounding.</p>}
               <button className="btn btn-sm btn-accent t-button-sm" type="submit" disabled={setupState === "verifying"}>
                 {setupState === "verifying" ? "Verificando…" : "Verificar y guardar"}
               </button>
