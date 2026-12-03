@@ -162,7 +162,14 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
         .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())?;
     entry
         .set_password(api_key)
-        .map_err(|_| "No se pudo guardar la clave en el Administrador de credenciales.".to_owned())
+        .map_err(|_| "No se pudo guardar la clave en el Administrador de credenciales.".to_owned())?;
+    // the stored key is now the newest: a key held for the session must not win over it
+    if let Ok(mut held) = SESSION_KEY.lock() {
+        *held = None;
+    }
+    clear_rejected();
+    key_state_changed();
+    Ok(())
 }
 
 /// Outcomes from the in-chat platform-key setup. The submitted value is never returned.
@@ -170,9 +177,129 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SetupResult {
     Stored,
+    /// The platform accepted the key and the Credential Manager refused to keep it: the key is held in memory
+    /// until Sounding closes, so the person can work, and must be entered again at the next start.
+    StoredForSession,
     Rejected,
+    /// The platform's health endpoint did not answer; the key was not sent.
+    NoConnection,
+    /// The upload row could not be committed to the local index; nothing was sent.
+    AuditFailed,
     Unreachable,
     Malformed,
+}
+
+/// The key the platform accepted and the Credential Manager would not keep (operator, 2026-12-03: a machine with
+/// endpoint-security software must still be able to work). In memory only, gone when Sounding closes.
+static SESSION_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The keys the platform refused in this run. A stored key equal to it is not used again until a new key is
+/// accepted; nothing is deleted from the Credential Manager.
+static REJECTED_KEY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A key was accepted: no key is held as refused any more.
+fn clear_rejected() {
+    if let Ok(mut rejected) = REJECTED_KEY.lock() {
+        rejected.clear();
+    }
+}
+
+/// The stored key, unless the platform refused that same key in this run.
+fn usable_stored(stored: Result<String, String>, rejected: &[String]) -> Result<String, String> {
+    stored.and_then(|key| {
+        if rejected.iter().any(|refused| refused == &key) {
+            Err("La plataforma rechazó la clave guardada en este equipo; escribe una nueva con /setup.".to_owned())
+        } else {
+            Ok(key)
+        }
+    })
+}
+
+fn session_key() -> Option<String> {
+    SESSION_KEY.lock().ok().and_then(|key| key.clone())
+}
+
+/// The application's handle, to tell the window when the key in use changes.
+static WINDOW: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// Gives this module the handle it announces key changes through.
+pub(crate) fn attach_window(app: AppHandle) {
+    let _ = WINDOW.set(app);
+}
+
+/// Tells the window to read the key states again: a session key was taken, replaced or dropped.
+fn key_state_changed() {
+    use tauri::Emitter as _;
+    if let Some(app) = WINDOW.get() {
+        let _ = app.emit("lumi-key-state", ());
+    }
+}
+
+/// A request the platform answered 401 carried this `Authorization` header: when its key is the session's, drop it.
+pub(crate) fn authorization_rejected(header: &[u8]) {
+    if let Some(key) = std::str::from_utf8(header)
+        .ok()
+        .and_then(|header| header.strip_prefix("Bearer "))
+    {
+        forget_session_key(key);
+    }
+}
+
+/// Whether the key in use is held only in memory, because the Credential Manager would not keep it.
+pub(crate) fn session_only() -> bool {
+    session_key().is_some()
+}
+
+/// The platform refused `rejected`: it is not used again in this run, and the session drops it when it is the session's.
+fn forget_session_key(rejected: &str) {
+    if let Ok(mut held) = REJECTED_KEY.lock()
+        && !held.iter().any(|refused| refused == rejected)
+    {
+        held.push(rejected.to_owned());
+    }
+    if let Ok(mut held) = SESSION_KEY.lock()
+        && held.as_deref() == Some(rejected)
+    {
+        *held = None;
+    }
+    // the stored key may be the refused one: the window reads the states again either way
+    key_state_changed();
+}
+
+/// The key a call uses: the one held for this session, which is the newest the platform accepted, else the stored
+/// one; the stored one's error when neither.
+fn stored_or_session(stored: Result<String, String>, session: Option<String>) -> Result<String, String> {
+    session.map_or(stored, Ok)
+}
+
+/// What the Credential Manager answered when it refused the key, without any of the key: the kind of refusal
+/// and, for a platform failure, the system's own message.
+fn store_failure(error: &keyring::Error) -> String {
+    match error {
+        keyring::Error::PlatformFailure(source) => format!("platform_failure: {source}"),
+        keyring::Error::NoStorageAccess(source) => format!("no_storage_access: {source}"),
+        keyring::Error::TooLong(field, limit) => format!("too_long: {field} over {limit}"),
+        _ => "other".to_owned(),
+    }
+}
+
+/// Appends one line to `incidents.jsonl` beside the index: what went wrong on this machine, for the person to
+/// report. Best effort; it holds no credential, prompt or repository data.
+fn record_incident(kind: &str, detail: &str) {
+    use std::io::Write as _;
+    let path = index::default_path().with_file_name("incidents.jsonl");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let line = serde_json::json!({
+        "at_ms": at,
+        "version": env!("CARGO_PKG_VERSION"),
+        "kind": kind,
+        "detail": detail,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 /// A short-lived credential wrapper whose debug representation cannot reveal the value.
@@ -218,13 +345,22 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         Ok(key) => key,
         Err(outcome) => return outcome,
     };
+    // First that the platform answers at all, without the key: a machine that cannot reach it is told so, and
+    // the key never leaves.
+    if let Err(why) = tauri::async_runtime::block_on(check_platform_connectivity()) {
+        record_incident("platform_unreachable", &why);
+        return SetupResult::NoConnection;
+    }
     let client = match reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(client) => client,
-        Err(_) => return SetupResult::Unreachable,
+        Err(_) => {
+            record_incident("key_check_client", "the HTTPS client could not be built");
+            return SetupResult::Unreachable;
+        }
     };
     let request = client
         .post(format!("{BASE_URL}/v1/chat/completions"))
@@ -238,19 +374,73 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         &[],
     );
     let outcome = match response {
-        Ok(response) => setup_status_outcome(Some(response.status)),
-        Err(_) => setup_status_outcome(None),
+        Ok(response) => {
+            let outcome = setup_status_outcome(Some(response.status));
+            match outcome {
+                SetupResult::Unreachable => {
+                    record_incident("key_check_status", &format!("http_{}", response.status));
+                }
+                SetupResult::Rejected => {
+                    record_incident("key_rejected", &format!("http_{}", response.status));
+                }
+                _ => {}
+            }
+            outcome
+        }
+        Err(crate::audit::Failure::Audit) => {
+            record_incident("upload_row_not_committed", "/v1/chat/completions");
+            SetupResult::AuditFailed
+        }
+        Err(crate::audit::Failure::Timeout) => {
+            record_incident("key_check_network", "timeout");
+            SetupResult::Unreachable
+        }
+        Err(crate::audit::Failure::Unreachable) => {
+            record_incident("key_check_network", "unreachable");
+            SetupResult::Unreachable
+        }
     };
+    if outcome == SetupResult::Rejected {
+        // the platform no longer takes this key: it must not stay as the session's
+        forget_session_key(&key.0);
+    }
     if outcome != SetupResult::Stored {
         return outcome;
     }
     match keyring::Entry::new(SERVICE, USER).and_then(|entry| entry.set_password(&key.0)) {
-        Ok(()) => SetupResult::Stored,
-        Err(_) => SetupResult::Unreachable,
+        Ok(()) => {
+            if let Ok(mut held) = SESSION_KEY.lock() {
+                *held = None;
+            }
+            clear_rejected();
+            key_state_changed();
+            SetupResult::Stored
+        }
+        Err(error) => {
+            // The platform accepted the key; only this machine would not keep it. The person works with it
+            // until Sounding closes, and the refusal is written down for them to report.
+            record_incident("credential_not_stored", &store_failure(&error));
+            match SESSION_KEY.lock() {
+                Ok(mut held) => {
+                    *held = Some(key.0.clone());
+                    drop(held);
+                    // the stored key stays in the Credential Manager: a refusal of it must still hold
+                    key_state_changed();
+                    SetupResult::StoredForSession
+                }
+                Err(_) => SetupResult::Unreachable,
+            }
+        }
     }
 }
 
+/// The platform key of a call: the Credential Manager's, else the one held for this session.
 pub(crate) fn credential() -> Result<String, String> {
+    let rejected = REJECTED_KEY.lock().map(|held| held.clone()).unwrap_or_default();
+    stored_or_session(usable_stored(stored_credential(), &rejected), session_key())
+}
+
+fn stored_credential() -> Result<String, String> {
     let read = |service: &str| {
         keyring::Entry::new(service, USER)
             .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())
@@ -1269,7 +1459,7 @@ fn post(
         .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
     let request = client
         .post(format!("{BASE_URL}{path}"))
-        .bearer_auth(key)
+        .bearer_auth(&key)
         .header("X-Operation-Id", operation_id());
     let response =
         crate::audit::send(request, path, model, Some(body), kinds).map_err(|e| match e {
@@ -1281,12 +1471,18 @@ fn post(
     let status =
         reqwest::StatusCode::from_u16(response.status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
     if !status.is_success() {
+        if status.as_u16() == 401 {
+            // a key the platform no longer takes must not stay as the session's
+            forget_session_key(&key);
+        }
         let body = response.text();
         let platform_code = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|body| body.pointer("/error/code")?.as_str().map(str::to_owned))
             .filter(|code| {
+                // never a value that carries the key, whatever the platform echoed
                 !code.is_empty()
+                    && !code.contains(key.as_str())
                     && code.len() <= 80
                     && code.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
@@ -1393,6 +1589,61 @@ mod tests {
             assert_eq!(setup_status_outcome(Some(status)), SetupResult::Unreachable);
         }
         assert_eq!(setup_status_outcome(None), SetupResult::Unreachable);
+    }
+
+    #[test]
+    fn a_call_uses_the_sessions_key_then_the_stored_and_says_why_when_neither() {
+        let none = || Err("sin clave".to_owned());
+        assert_eq!(
+            stored_or_session(Ok("stored".to_owned()), Some("session".to_owned())),
+            Ok("session".to_owned())
+        );
+        assert_eq!(
+            stored_or_session(none(), Some("session".to_owned())),
+            Ok("session".to_owned())
+        );
+        assert_eq!(stored_or_session(none(), None), Err("sin clave".to_owned()));
+        assert_eq!(stored_or_session(Ok("stored".to_owned()), None), Ok("stored".to_owned()));
+    }
+
+    #[test]
+    fn a_stored_key_the_platform_refused_is_not_used_again() {
+        let stored = || Ok("stored".to_owned());
+        let refused = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+        assert!(usable_stored(stored(), &refused(&["stored"])).is_err());
+        // a second refused key does not make the first usable again
+        assert!(usable_stored(stored(), &refused(&["stored", "replacement"])).is_err());
+        assert_eq!(usable_stored(stored(), &refused(&["other"])), Ok("stored".to_owned()));
+        assert_eq!(usable_stored(stored(), &[]), Ok("stored".to_owned()));
+        assert_eq!(usable_stored(Err("none".to_owned()), &refused(&["stored"])), Err("none".to_owned()));
+    }
+
+    #[test]
+    fn a_rejected_key_is_dropped_only_when_it_is_the_sessions() {
+        *SESSION_KEY.lock().expect("lock") = Some("held".to_owned());
+        forget_session_key("another");
+        assert!(session_only());
+        forget_session_key("held");
+        assert!(!session_only());
+    }
+
+    #[test]
+    fn a_refused_store_is_described_without_the_key() {
+        let refused = keyring::Error::PlatformFailure("acceso denegado".into());
+        assert_eq!(store_failure(&refused), "platform_failure: acceso denegado");
+        assert_eq!(store_failure(&keyring::Error::NoEntry), "other");
+        assert_eq!(
+            store_failure(&keyring::Error::TooLong("password".to_owned(), 2560)),
+            "too_long: password over 2560"
+        );
+        // the setup outcomes the window reads, by their wire names
+        for (outcome, name) in [
+            (SetupResult::StoredForSession, "\"stored_for_session\""),
+            (SetupResult::NoConnection, "\"no_connection\""),
+            (SetupResult::AuditFailed, "\"audit_failed\""),
+        ] {
+            assert_eq!(serde_json::to_string(&outcome).ok().as_deref(), Some(name));
+        }
     }
 
     #[test]

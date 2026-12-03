@@ -53,7 +53,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: inovacc-shared/github
-          ref: 5664af93d84e3dca14c1e58426cc9ad82d79c3ca
+          ref: 14509fc62fe940ece29390972d8ef146860289eb
           token: ${{ secrets.RELEASES_REPO_TOKEN }}
           path: inovacc-shared/github
 

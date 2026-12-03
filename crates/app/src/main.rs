@@ -1270,6 +1270,12 @@ fn lumi_status() -> bool {
     lumi::configured()
 }
 
+/// Whether Lumi's key is held only for this session, because this machine would not store it.
+#[tauri::command]
+fn lumi_key_session_only() -> bool {
+    lumi::session_only()
+}
+
 /// Saves Lumi's API key directly in the Windows Credential Manager.
 #[tauri::command]
 async fn lumi_save_key(api_key: String) -> Result<(), String> {
@@ -1652,6 +1658,7 @@ fn main() {
             rescan_repositories,
             remove_repository,
             lumi_status,
+            lumi_key_session_only,
             lumi_save_key,
             lumi_configure_key,
             lumi_capture_screen,
@@ -1708,6 +1715,7 @@ fn main() {
             tauri::WebviewWindowBuilder::from_config(app.handle(), main_config)?
                 .visible(false)
                 .build()?;
+            lumi::attach_window(app.handle().clone());
             splash::start_safety_timer(app.handle().clone());
             Ok(())
         })

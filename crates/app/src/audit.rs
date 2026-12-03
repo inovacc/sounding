@@ -80,7 +80,18 @@ pub(crate) fn send(
     kinds: &[&str],
 ) -> Result<Reply, Failure> {
     let index = INDEX.get().ok_or(Failure::Audit)?;
-    send_with(index, request, route, model, body, kinds)
+    // kept to tell Lumi which key the platform refused; never logged
+    let authorization = request
+        .try_clone()
+        .and_then(|request| request.build().ok())
+        .and_then(|request| request.headers().get(reqwest::header::AUTHORIZATION).cloned());
+    let reply = send_with(index, request, route, model, body, kinds);
+    if let (Ok(reply), Some(authorization)) = (&reply, &authorization)
+        && reply.status == 401
+    {
+        crate::lumi::authorization_rejected(authorization.as_bytes());
+    }
+    reply
 }
 
 fn send_with(
@@ -103,10 +114,18 @@ fn send_with(
     };
     let result = request.send().and_then(|response| {
         let status = response.status().as_u16();
-        response.bytes().map(|b| Reply {
-            status,
-            body: b.to_vec(),
-        })
+        match response.bytes() {
+            Ok(b) => Ok(Reply {
+                status,
+                body: b.to_vec(),
+            }),
+            // a refusal stays a refusal even when its body is cut: the caller must see the 401
+            Err(_) if status == 401 => Ok(Reply {
+                status,
+                body: Vec::new(),
+            }),
+            Err(e) => Err(e),
+        }
     });
     let elapsed = started.elapsed().as_millis() as i64;
     let (outcome, response_bytes) = match &result {
