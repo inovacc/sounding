@@ -56,8 +56,8 @@ export function RepositoryFoldersSettings() {
   return (
     <section className="repo-folders" aria-labelledby="repo-folders-title">
       <h3 className="t-title" id="repo-folders-title">Carpetas de repositorios</h3>
-      {field("Repositorios", "Donde vive cada repositorio, como <carpeta>\<org>\<repo>. Organizar lleva aquí lo que encuentra.", repositories, setRepositories, "repo-folder-all", "D:\repos")}
-      {field("Repositorios de trabajo", "Los repositorios que usas. Una copia aquí es la canónica antes que cualquier otra.", workspace, setWorkspace, "repo-folder-work", "B:\platform")}
+      {field("Repositorios", "Donde vive cada repositorio, como <carpeta>\\<org>\\<repo>. Es el destino con el que Organizar empieza; una organización con su propia carpeta configurada va a esa carpeta, y el plan muestra cada destino antes de aplicar.", repositories, setRepositories, "repo-folder-all", "D:\\repos")}
+      {field("Repositorios de trabajo", "Los repositorios que usas. Una copia aquí es la canónica antes que cualquier otra.", workspace, setWorkspace, "repo-folder-work", "B:\\platform")}
       {message && <p className={`t-body-sm ${message.error ? "err" : "muted"}`} role="status">{message.text}</p>}
       <div className="update-dialog-actions">
         <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>

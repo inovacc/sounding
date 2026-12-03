@@ -87,6 +87,8 @@ export function PlanSection() {
     return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
   }, []);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
+  // The destination the shown plan was computed for: Aplicar needs the plan of the destination it writes to.
+  const [planDest, setPlanDest] = useState<string | null>(null);
   const [planning, setPlanning] = useState(false);
   const [applying, setApplying] = useState(false);
   const [progress, setProgress] = useState<{ n: number; total: number; key: string; step: string | null } | null>(null);
@@ -117,7 +119,10 @@ export function PlanSection() {
     setError(null);
     try {
       const answer = await api.organizePlan(dest);
-      if (destNow.current === dest) setPlan(answer);
+      if (destNow.current === dest) {
+        setPlan(answer);
+        setPlanDest(dest);
+      }
     } catch (e) {
       if (destNow.current === dest) setError(errorText(e));
     } finally {
@@ -135,7 +140,10 @@ export function PlanSection() {
       const outcome = await api.organizeApply(dest);
       if (destNow.current === dest) setOutcome(outcome);
       const answer = await api.organizePlan(dest);
-      if (destNow.current === dest) setPlan(answer);
+      if (destNow.current === dest) {
+        setPlan(answer);
+        setPlanDest(dest);
+      }
     } catch (e) {
       if (destNow.current === dest) setError(errorText(e));
     } finally {
@@ -169,10 +177,10 @@ export function PlanSection() {
         <button className="btn btn-sm t-button-sm" type="button" onClick={compute} disabled={!idle || dest.trim() === ""}>
           {planning ? "Calculando…" : "Calcular plan"}
         </button>
-        <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === ""}>
+        <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === "" || !plan || planDest !== dest}>
           {applyingHere ? "Aplicando…" : "Aplicar"}
         </button>
-        <span className="t-body-sm muted">Aplicar solo crea bajo el destino: no sobrescribe nada y nunca escribe en las copias de origen.</span>
+        <span className="t-body-sm muted">Aplicar se habilita con el plan de este destino calculado y escribe solo donde el plan muestra: no sobrescribe nada y nunca escribe en las copias de origen.</span>
       </div>
       {error && <div className="t-body-sm err pad">{error}</div>}
       {applyingHere && (
