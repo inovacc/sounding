@@ -301,9 +301,12 @@ fn set_repository_folders(
     // an indexed repository) would otherwise slip past the comparison of spellings (Codex review of PR #34).
     let real_roots: Vec<String> = roots.iter().filter_map(|r| real_folder(r)).collect();
     let real = |f: &str| if f.is_empty() { String::new() } else { real_folder(f).unwrap_or_else(|| f.to_owned()) };
-    check_repository_folders(&real(&repositories), &real(&workspace), &real_roots, |f| {
-        std::path::Path::new(f).is_dir()
-    })?;
+    // What is saved is the resolved folder, so Organizar's canonical-copy preference and the plan compare the folder the
+    // index scanned, not a junction's name for it.
+    let (repositories, workspace) =
+        check_repository_folders(&real(&repositories), &real(&workspace), &real_roots, |f| {
+            std::path::Path::new(f).is_dir()
+        })?;
     // Both are valid before either is created, so a refused save leaves nothing behind.
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
