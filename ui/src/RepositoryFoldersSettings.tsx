@@ -8,13 +8,15 @@ import { api, errorText, REPOSITORY_FOLDERS_SAVED } from "./api";
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
   const [workspace, setWorkspace] = useState("");
-  const [busy, setBusy] = useState(false);
+  // Saving sends both fields and an empty one clears its folder, so nothing is saved before the saved values are read.
+  const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
     void api.repositoryFolders().then((f) => {
       setRepositories(f.repositories ?? "");
       setWorkspace(f.workspace ?? "");
+      setBusy(false);
     }).catch((e) => setMessage({ text: errorText(e), error: true }));
   }, []);
 

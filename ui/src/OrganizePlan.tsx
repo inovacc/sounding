@@ -65,6 +65,7 @@ export function PlanSection() {
   const destNow = useRef("");
   destNow.current = dest;
   const saves = useRef(0);
+  const applyingTo = useRef<string | null>(null);
   useEffect(() => {
     const before = saves.current;
     void api.repositoryFolders().then((f) => {
@@ -79,6 +80,8 @@ export function PlanSection() {
       setDest(saved.repositories ?? "");
       setPlan(null);
       setOutcome(null);
+      setProgress(null);
+      setError(null);
     };
     window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
     return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
@@ -95,6 +98,8 @@ export function PlanSection() {
     let unlisten: (() => void) | undefined;
     listen<{ kind: string; key: string; n?: number; total?: number; step?: string }>("organize-apply", (e) => {
       const p = e.payload;
+      // Progress of an apply to a destination that is no longer the one shown stays off screen.
+      if (applyingTo.current !== destNow.current) return;
       setProgress((prev) =>
         p.kind === "project"
           ? { n: p.n ?? 0, total: p.total ?? 0, key: p.key, step: null }
@@ -114,13 +119,14 @@ export function PlanSection() {
       const answer = await api.organizePlan(dest);
       if (destNow.current === dest) setPlan(answer);
     } catch (e) {
-      setError(errorText(e));
+      if (destNow.current === dest) setError(errorText(e));
     } finally {
       setPlanning(false);
     }
   }, [dest]);
 
   const apply = useCallback(async () => {
+    applyingTo.current = dest;
     setApplying(true);
     setError(null);
     setOutcome(null);
@@ -131,8 +137,9 @@ export function PlanSection() {
       const answer = await api.organizePlan(dest);
       if (destNow.current === dest) setPlan(answer);
     } catch (e) {
-      setError(errorText(e));
+      if (destNow.current === dest) setError(errorText(e));
     } finally {
+      applyingTo.current = null;
       setApplying(false);
       setProgress(null);
     }
