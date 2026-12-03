@@ -203,30 +203,61 @@ fn plain_windows_folder(folder: &str) -> bool {
 
 /// Each non-empty folder is in the plain form of [`plain_windows_folder`], and the two are not the same folder. The
 /// folder of every repository is where Organizar writes, so it may not be, or be inside, a repository the index reads
-/// (`indexed_roots`); the working folder is only read, and may itself be a repository (B:\platform is one).
-fn check_repository_folders(repositories: &str, workspace: &str, indexed_roots: &[String]) -> Result<(), String> {
-    for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
+/// (`indexed_roots`); the working folder is only read, and may itself be a repository (B:\platform is one), but a
+/// working folder inside a repository is not created there: it must already exist (`exists`).
+///
+/// Answers both folders in the one spelling that is saved: drive letter upper-case, `\` between steps, no repeated or
+/// trailing separator; so the plan's own check and the canonical-copy preference compare the same string.
+fn check_repository_folders(
+    repositories: &str,
+    workspace: &str,
+    indexed_roots: &[String],
+    exists: impl Fn(&str) -> bool,
+) -> Result<(String, String), String> {
+    let mut plain = Vec::new();
+    for folder in [repositories, workspace] {
+        if folder.is_empty() {
+            plain.push(String::new());
+            continue;
+        }
         if !plain_windows_folder(folder) {
             return Err(format!(
                 "{folder} no es una ruta completa en su forma simple: unidad y carpetas, como D:\\repos, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
             ));
         }
+        let steps: Vec<&str> = folder[3..].split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+        plain.push(format!("{}:\\{}", folder[..1].to_ascii_uppercase(), steps.join("\\")));
     }
-    if !repositories.is_empty() && folder_key(repositories) == folder_key(workspace) {
+    let (repositories, workspace) = (plain[0].clone(), plain[1].clone());
+    if !repositories.is_empty() && folder_key(&repositories) == folder_key(&workspace) {
         return Err("Las dos carpetas deben ser distintas.".to_owned());
     }
-    if !repositories.is_empty() {
-        let dest = folder_key(repositories);
-        if let Some(root) = indexed_roots.iter().find(|root| {
-            let root = folder_key(root);
-            dest == root || dest.starts_with(&format!("{root}\\"))
-        }) {
-            return Err(format!(
-                "{repositories} está dentro del repositorio indexado {root}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
-            ));
-        }
+    let inside = |folder: &str| {
+        let key = folder_key(folder);
+        indexed_roots
+            .iter()
+            .find(|root| {
+                let root = folder_key(root);
+                key == root || key.starts_with(&format!("{root}\\"))
+            })
+            .cloned()
+    };
+    if !repositories.is_empty()
+        && let Some(root) = inside(&repositories)
+    {
+        return Err(format!(
+            "{repositories} está dentro del repositorio indexado {root}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
+        ));
     }
-    Ok(())
+    if !workspace.is_empty()
+        && !exists(&workspace)
+        && let Some(root) = inside(&workspace)
+    {
+        return Err(format!(
+            "{workspace} no existe y está dentro del repositorio indexado {root}: Sounding no crea carpetas dentro de un repositorio."
+        ));
+    }
+    Ok((repositories, workspace))
 }
 
 /// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
@@ -241,14 +272,15 @@ fn set_repository_folders(
     let roots = with_index(&state, |idx| {
         Ok(idx.repositories()?.into_iter().map(|r| r.root).collect::<Vec<_>>())
     })?;
-    check_repository_folders(repositories, workspace, &roots)?;
+    let (repositories, workspace) =
+        check_repository_folders(repositories, workspace, &roots, |f| std::path::Path::new(f).is_dir())?;
     // Both are valid before either is created, so a refused save leaves nothing behind.
-    for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
+    for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
     }
     with_index(&state, |idx| {
-        idx.set_setting(index::SETTING_DESTINATION, repositories)?;
-        idx.set_setting(index::SETTING_WORKSPACE, workspace)?;
+        idx.set_setting(index::SETTING_DESTINATION, &repositories)?;
+        idx.set_setting(index::SETTING_WORKSPACE, &workspace)?;
         Ok(RepositoryFolders {
             repositories: idx.setting(index::SETTING_DESTINATION)?,
             workspace: idx.setting(index::SETTING_WORKSPACE)?,
@@ -1838,9 +1870,26 @@ fn main() {
 
 #[cfg(test)]
 mod repository_folder_tests {
-    fn check(repositories: &str, workspace: &str) -> Result<(), String> {
+    fn check(repositories: &str, workspace: &str) -> Result<(String, String), String> {
         let indexed = [r"B:\platform".to_owned(), "D:/src/project".to_owned()];
-        super::check_repository_folders(repositories, workspace, &indexed)
+        super::check_repository_folders(repositories, workspace, &indexed, |f| {
+            [r"B:\platform", r"B:\platform\existing"].contains(&f)
+        })
+    }
+
+    #[test]
+    fn the_folders_are_saved_in_one_spelling() {
+        assert_eq!(
+            check(r"d:/work\\repos/", r"b:\platform").unwrap(),
+            (r"D:\work\repos".to_owned(), r"B:\platform".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_working_folder_inside_a_repository_is_not_created() {
+        assert!(check("", r"B:\platform\new-folder").is_err(), "missing, inside B:\\platform");
+        assert!(check("", r"B:\platform\existing").is_ok(), "already there");
+        assert!(check("", r"E:\work").is_ok(), "outside any repository, it may be created");
     }
 
     #[test]

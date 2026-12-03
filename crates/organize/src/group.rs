@@ -290,9 +290,15 @@ fn canonical_index(views: &[View<'_>], prefer: &[PathBuf]) -> usize {
 }
 
 /// The position of the first folder of `prefer` that holds `root`, or `prefer.len()` for none; Windows paths compare
-/// without case and with either slash.
+/// without case, with either slash and with repeated separators collapsed.
 fn preferred_rank(root: &str, prefer: &[PathBuf]) -> usize {
-    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let norm = |s: &str| {
+        s.split(['\\', '/'])
+            .filter(|step| !step.is_empty())
+            .collect::<Vec<_>>()
+            .join("\\")
+            .to_lowercase()
+    };
     let root = norm(root);
     prefer
         .iter()
@@ -870,6 +876,8 @@ mod tests {
         assert_eq!(preferred_rank(r"b:\Platform\a\b", &prefer), 0, "the working folder first, any case");
         assert_eq!(preferred_rank(r"D:\repos2\x", &prefer), 2, "a sibling with the same prefix is not inside");
         assert_eq!(preferred_rank(r"D:\repos", &prefer), 1, "the folder itself");
+        let doubled = [PathBuf::from(r"D:\work\\repos")];
+        assert_eq!(preferred_rank(r"D:\work\repos\org\repo", &doubled), 0, "a repeated separator");
     }
 
     #[test]
