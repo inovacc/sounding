@@ -179,20 +179,34 @@ fn folder_key(folder: &str) -> String {
     folder.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
-/// Each non-empty folder is an absolute path without `..` (Organizar compares paths as written, so a `..` could hide
-/// that a destination is inside a repository it reads), and the two are not the same folder.
-fn check_repository_folders(repositories: &str, workspace: &str) -> Result<(), String> {
+/// Each non-empty folder is an absolute path without `.` or `..` steps (Organizar compares paths as written, so such a
+/// step could hide where a folder really is), and the two are not the same folder. The folder of every repository is
+/// where Organizar writes, so it may not be, or be inside, a repository the index reads (`indexed_roots`); the
+/// working folder is only read, and may itself be a repository (B:\platform is one).
+fn check_repository_folders(repositories: &str, workspace: &str, indexed_roots: &[String]) -> Result<(), String> {
     for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
         let path = std::path::Path::new(folder);
         if !path.is_absolute() {
             return Err(format!("{folder} no es una ruta completa (por ejemplo D:\\repos)."));
         }
-        if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err(format!("{folder} contiene «..»: escribe la ruta sin subir de carpeta."));
+        // As written: `Path::components` drops an interior `.`, which is exactly what must be refused.
+        if folder.split(['\\', '/']).any(|step| step == "." || step == "..") {
+            return Err(format!("{folder} contiene «.» o «..»: escribe la ruta completa sin ellos."));
         }
     }
     if !repositories.is_empty() && folder_key(repositories) == folder_key(workspace) {
         return Err("Las dos carpetas deben ser distintas.".to_owned());
+    }
+    if !repositories.is_empty() {
+        let dest = folder_key(repositories);
+        if let Some(root) = indexed_roots.iter().find(|root| {
+            let root = folder_key(root);
+            dest == root || dest.starts_with(&format!("{root}\\"))
+        }) {
+            return Err(format!(
+                "{repositories} está dentro del repositorio indexado {root}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
+            ));
+        }
     }
     Ok(())
 }
@@ -206,7 +220,10 @@ fn set_repository_folders(
     workspace: String,
 ) -> Result<RepositoryFolders, String> {
     let (repositories, workspace) = (repositories.trim(), workspace.trim());
-    check_repository_folders(repositories, workspace)?;
+    let roots = with_index(&state, |idx| {
+        Ok(idx.repositories()?.into_iter().map(|r| r.root).collect::<Vec<_>>())
+    })?;
+    check_repository_folders(repositories, workspace, &roots)?;
     // Both are valid before either is created, so a refused save leaves nothing behind.
     for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
@@ -1803,17 +1820,29 @@ fn main() {
 
 #[cfg(test)]
 mod repository_folder_tests {
-    use super::check_repository_folders as check;
+    fn check(repositories: &str, workspace: &str) -> Result<(), String> {
+        let indexed = [r"B:\platform".to_owned(), "D:/src/project".to_owned()];
+        super::check_repository_folders(repositories, workspace, &indexed)
+    }
 
     #[test]
-    fn the_two_folders_are_absolute_without_parent_steps_and_distinct() {
-        assert!(check(r"D:\repos", r"B:\platform").is_ok());
+    fn the_two_folders_are_absolute_without_dot_steps_and_distinct() {
+        assert!(check(r"D:\repos", r"B:\platform").is_ok(), "the working folder may be a repository");
         assert!(check("", "").is_ok(), "both cleared");
         assert!(check(r"D:\repos", "").is_ok(), "one cleared");
         assert!(check("repos", "").is_err(), "relative");
         assert!(check(r"D:\repos\..\src\project", "").is_err(), "a .. step");
+        assert!(check(r"D:\repos\.", "").is_err(), "a . step");
         assert!(check(r"D:\repos", "d:/repos/").is_err(), "the same folder written two ways");
         assert!(check(r"D:\repos", r"D:\repos2").is_ok(), "a sibling with the same prefix");
+    }
+
+    #[test]
+    fn the_folder_of_every_repository_is_outside_any_indexed_repository() {
+        assert!(check(r"d:\src\project\imports", "").is_err(), "inside an indexed repository");
+        assert!(check(r"D:\src\project", "").is_err(), "an indexed repository itself");
+        assert!(check(r"B:\platform\repos", "").is_err(), "inside the working repository");
+        assert!(check(r"D:\src\project2", "").is_ok(), "a sibling with the same prefix");
     }
 }
 
