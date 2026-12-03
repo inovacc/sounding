@@ -162,7 +162,12 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
         .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())?;
     entry
         .set_password(api_key)
-        .map_err(|_| "No se pudo guardar la clave en el Administrador de credenciales.".to_owned())
+        .map_err(|_| "No se pudo guardar la clave en el Administrador de credenciales.".to_owned())?;
+    // the stored key is now the newest: a key held for the session must not win over it
+    if let Ok(mut held) = SESSION_KEY.lock() {
+        *held = None;
+    }
+    Ok(())
 }
 
 /// Outcomes from the in-chat platform-key setup. The submitted value is never returned.
@@ -314,8 +319,14 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
     let outcome = match response {
         Ok(response) => {
             let outcome = setup_status_outcome(Some(response.status));
-            if outcome == SetupResult::Unreachable {
-                record_incident("key_check_status", &format!("http_{}", response.status));
+            match outcome {
+                SetupResult::Unreachable => {
+                    record_incident("key_check_status", &format!("http_{}", response.status));
+                }
+                SetupResult::Rejected => {
+                    record_incident("key_rejected", &format!("http_{}", response.status));
+                }
+                _ => {}
             }
             outcome
         }
@@ -1385,7 +1396,7 @@ fn post(
         .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
     let request = client
         .post(format!("{BASE_URL}{path}"))
-        .bearer_auth(key)
+        .bearer_auth(&key)
         .header("X-Operation-Id", operation_id());
     let response =
         crate::audit::send(request, path, model, Some(body), kinds).map_err(|e| match e {
@@ -1397,12 +1408,18 @@ fn post(
     let status =
         reqwest::StatusCode::from_u16(response.status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
     if !status.is_success() {
+        if status.as_u16() == 401 {
+            // a key the platform no longer takes must not stay as the session's
+            forget_session_key(&key);
+        }
         let body = response.text();
         let platform_code = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|body| body.pointer("/error/code")?.as_str().map(str::to_owned))
             .filter(|code| {
+                // never a value that carries the key, whatever the platform echoed
                 !code.is_empty()
+                    && !code.contains(key.as_str())
                     && code.len() <= 80
                     && code.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
@@ -1524,6 +1541,15 @@ mod tests {
         );
         assert_eq!(stored_or_session(none(), None), Err("sin clave".to_owned()));
         assert_eq!(stored_or_session(Ok("stored".to_owned()), None), Ok("stored".to_owned()));
+    }
+
+    #[test]
+    fn a_rejected_key_is_dropped_only_when_it_is_the_sessions() {
+        *SESSION_KEY.lock().expect("lock") = Some("held".to_owned());
+        forget_session_key("another");
+        assert!(session_only());
+        forget_session_key("held");
+        assert!(!session_only());
     }
 
     #[test]
