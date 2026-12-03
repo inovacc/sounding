@@ -141,16 +141,25 @@ export function PlanSection() {
     setOutcome(null);
     setProgress(null);
     try {
-      const outcome = await api.organizeApply(dest);
+      let outcome: ApplyOutcome;
+      try {
+        outcome = await api.organizeApply(dest);
+      } catch (e) {
+        setError(destNow.current === dest ? errorText(e) : `Aplicar en ${dest}: ${errorText(e)}`);
+        return;
+      }
       // What an apply wrote is always shown, with its destination, even after a save (Codex review of PR #34, pass 17).
       setOutcome(outcome);
-      const answer = await api.organizePlan(dest);
-      if (destNow.current === dest && saves.current === gen) {
-        setPlan(answer);
-        setPlanDest(dest);
+      // The plan after it is only a refresh: shown, or its failure, only while nothing was saved since.
+      try {
+        const answer = await api.organizePlan(dest);
+        if (destNow.current === dest && saves.current === gen) {
+          setPlan(answer);
+          setPlanDest(dest);
+        }
+      } catch (e) {
+        if (destNow.current === dest && saves.current === gen) setError(`El plan después de aplicar no se pudo calcular: ${errorText(e)}`);
       }
-    } catch (e) {
-      setError(destNow.current === dest ? errorText(e) : `Aplicar en ${dest}: ${errorText(e)}`);
     } finally {
       applyingTo.current = null;
       setApplying(false);

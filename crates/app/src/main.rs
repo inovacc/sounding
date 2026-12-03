@@ -283,7 +283,8 @@ fn real_folder(folder: &str) -> Option<String> {
     None
 }
 
-/// The nearest folder at or above `folder` that holds a `.git` (a repository or a worktree), whether indexed or not.
+/// The nearest folder at or above `folder` that is a Git tree: it holds a `.git` (a repository or a worktree), or it
+/// is a bare repository (`HEAD`, `objects`, `refs`), whether indexed or not.
 /// `None` for an empty `folder`.
 fn git_tree_holding(folder: &str) -> Option<String> {
     if folder.is_empty() {
@@ -291,7 +292,7 @@ fn git_tree_holding(folder: &str) -> Option<String> {
     }
     std::path::Path::new(folder)
         .ancestors()
-        .find(|a| a.join(".git").exists())
+        .find(|a| a.join(".git").exists() || (a.join("HEAD").is_file() && a.join("objects").is_dir() && a.join("refs").is_dir()))
         .map(|a| a.to_string_lossy().into_owned())
 }
 
@@ -2037,6 +2038,14 @@ mod repository_folder_tests {
     fn a_folder_in_a_git_tree_is_found_whether_indexed_or_not() {
         let tree = std::env::temp_dir().join(format!("sounding-git-tree-{}", std::process::id()));
         std::fs::create_dir_all(tree.join(".git")).unwrap();
+        let bare = tree.with_extension("git");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main
+").unwrap();
+        let in_bare = super::git_tree_holding(&bare.join("imports").to_string_lossy());
+        std::fs::remove_dir_all(&bare).unwrap();
+        assert_eq!(in_bare, Some(bare.to_string_lossy().into_owned()), "a bare repository");
         let inside = tree.join("imports").join("deeper");
         let found = super::git_tree_holding(&inside.to_string_lossy());
         let outside = super::git_tree_holding(&tree.parent().unwrap().to_string_lossy());
