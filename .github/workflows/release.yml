@@ -116,7 +116,7 @@ jobs:
           SOUNDING_UPDATE_APP_SECRET: ${{ secrets.SOUNDING_UPDATE_APP_SECRET }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' }
-          if ($env:SOUNDING_UPDATE_SIGNER_PUBKEY) {
+          if (-not [string]::IsNullOrWhiteSpace($env:SOUNDING_UPDATE_SIGNER_PUBKEY)) {
             Write-Output 'control-plane update route: configured'
           } else {
             # option_env! would compile the secret in even with the route off: keep it out of such a build.

@@ -54,7 +54,8 @@ artifact-signing seed belongs to the updater publishing infrastructure and must 
 configuration: the release-artifact public key (in the workflow), the app's HMAC secret (`SOUNDING_UPDATE_APP_SECRET`,
 Warden `Sounding/Release/update-app-secret`) and the control plane's response public key, read from the repository
 variable `SOUNDING_UPDATE_SIGNER_PUBKEY`. While that variable is unset the build makes no control-plane request and the
-secret is not compiled in. A build made with the variable set asks the control plane at every update check, from its
+secret is not compiled in. A build made with the variable set and the secret present (without the secret, and without
+bearer credentials on the machine, the client is not built and no request is made) asks the control plane at every update check, from its
 first start, whether or not the control plane knows the app `sounding` (inovacc-core/delivery#88) or holds a release for
 it; a refusal or an empty answer falls through to the Tauri updater. So set the variable only after the control plane is
 deployed with the app. That build carries the HMAC secret inside the public executable, as every client of the control
