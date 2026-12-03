@@ -88,6 +88,13 @@ pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
 /// stale or carry them (BUG-84, BUG-91).
 #[must_use]
 pub fn start_point(repo: &Repository, base: &str) -> String {
+    // `origin/x` given as it is: named by its full ref, so a same-named tag cannot stand in for it
+    if let Some(name) = base.strip_prefix("origin/")
+        && repo.find_branch(base, BranchType::Remote).is_ok()
+        && !name.is_empty()
+    {
+        return format!("refs/remotes/{base}");
+    }
     let remote = format!("origin/{base}");
     // only a local branch is swapped for its remote: a tag, a commit or `origin/x` is taken as given
     if repo.find_branch(base, BranchType::Local).is_ok()
@@ -1719,7 +1726,7 @@ mod tests {
         // a commit on the local main that origin does not hold
         commit(&repo, &dir, "b.txt", "b\n");
         assert_eq!(start_point(&repo, "main"), "refs/remotes/origin/main");
-        assert_eq!(start_point(&repo, "origin/main"), "origin/main");
+        assert_eq!(start_point(&repo, "origin/main"), "refs/remotes/origin/main");
         assert_eq!(start_point(&repo, "other"), "other");
         let f = start_kind(&repo, "x", "fix", None, &base.join("wt")).expect("start");
         let tip = repo
