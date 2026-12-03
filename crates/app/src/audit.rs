@@ -276,7 +276,7 @@ mod tests {
         let (url, server) = one_request();
         let path = temp_index("sent");
         let body = serde_json::json!({ "model": "m-1", "text": "hola ñ" });
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking(|b| b).expect("HTTP client");
         let reply = send_with(
             &path,
             client.post(&url),
@@ -363,7 +363,7 @@ mod tests {
         let url = format!("http://{}/v1/test", listener.local_addr().expect("addr"));
         // A directory is not a database: the commit fails.
         let dir = std::env::temp_dir();
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::blocking(|b| b).expect("HTTP client");
         let sent = send_with(
             &dir,
             client.post(&url),
