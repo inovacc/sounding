@@ -93,7 +93,8 @@ pub fn start_point(repo: &Repository, base: &str) -> String {
     if repo.find_branch(base, BranchType::Local).is_ok()
         && repo.find_branch(&remote, BranchType::Remote).is_ok()
     {
-        remote
+        // the full name: a tag called `origin/<base>` must not be taken for it
+        format!("refs/remotes/{remote}")
     } else {
         base.to_owned()
     }
@@ -1717,7 +1718,7 @@ mod tests {
             .expect("remote ref");
         // a commit on the local main that origin does not hold
         commit(&repo, &dir, "b.txt", "b\n");
-        assert_eq!(start_point(&repo, "main"), "origin/main");
+        assert_eq!(start_point(&repo, "main"), "refs/remotes/origin/main");
         assert_eq!(start_point(&repo, "origin/main"), "origin/main");
         assert_eq!(start_point(&repo, "other"), "other");
         let f = start_kind(&repo, "x", "fix", None, &base.join("wt")).expect("start");
