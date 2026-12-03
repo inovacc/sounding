@@ -105,6 +105,12 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     };
   }, [conversationKey]);
   const voice = useVoice(useCallback((text: string) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text).slice(0, MAX_CHARS)), []));
+  // a dictation the platform rejects makes the app drop a session key: read both key states when one ends
+  useEffect(() => {
+    if (voice.status !== "idle") return;
+    api.lumiStatus().then(setConfigured, () => undefined);
+    api.lumiKeySessionOnly().then(setSessionOnly, () => undefined);
+  }, [voice.status]);
 
   // A file dropped anywhere on the window while Lumi is open rides with the next question.
   useEffect(() => {
