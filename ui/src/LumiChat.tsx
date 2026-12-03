@@ -262,6 +262,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     } finally {
       // the app drops a session key the platform rejected, and may have taken one meanwhile
       api.lumiKeySessionOnly().then(setSessionOnly, () => undefined);
+      api.lumiStatus().then(setConfigured, () => undefined);
       setBusy(false);
     }
   }
