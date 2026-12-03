@@ -107,7 +107,7 @@ fn fetch_base(repo: &Repository, base: &str) {
     if repo.find_remote("origin").is_err() || repo.find_branch(base, BranchType::Local).is_err() {
         return;
     }
-    let _ = std::process::Command::new("git")
+    let child = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["fetch", "--quiet", "--no-tags", "origin"])
@@ -115,8 +115,33 @@ fn fetch_base(repo: &Repository, base: &str) {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdin(std::process::Stdio::null())
-        .status();
+        .spawn();
+    let fetched = child.is_ok_and(|mut child| {
+        // a stalled transport must not hold the branch: past the deadline the fetch is stopped
+        let deadline = std::time::Instant::now() + FETCH_DEADLINE;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        }
+    });
+    if !fetched {
+        eprintln!(
+            "aviso: no se pudo traer origin/{base} (sin red, sin acceso, o la rama ya no está en el remoto): la rama nueva sale de lo último que se trajo"
+        );
+    }
 }
+
+/// The longest a branch waits for its base to be fetched.
+const FETCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The branch new work starts from; see [`base_choice`]. Standing on a feature branch without `origin/HEAD`, `main`
 /// or `master` is the only way that branch becomes the base.
