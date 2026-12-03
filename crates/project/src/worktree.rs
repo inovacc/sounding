@@ -112,7 +112,13 @@ pub fn start_point(repo: &Repository, base: &str) -> String {
 /// failed fetch leaves the last fetched state, which [`start_point`] then uses.
 fn fetch_base(repo: &Repository, base: &str) {
     let Some(dir) = repo.workdir() else { return };
-    if repo.find_remote("origin").is_err() || repo.find_branch(base, BranchType::Local).is_err() {
+    // `origin/x` names the remote branch x; a bare name is fetched only when it is a local branch
+    let base = match base.strip_prefix("origin/") {
+        Some(name) if !name.is_empty() => name,
+        _ if repo.find_branch(base, BranchType::Local).is_ok() => base,
+        _ => return,
+    };
+    if repo.find_remote("origin").is_err() {
         return;
     }
     let child = std::process::Command::new("git")
