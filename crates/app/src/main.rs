@@ -174,9 +174,15 @@ fn repository_folders(state: State<'_, AppState>) -> Result<RepositoryFolders, S
     })
 }
 
-/// The same folder however it is written: either slash, any case, no trailing separator.
+/// The same folder however it is written: either slash, repeated separators, any case, no trailing separator. Built
+/// from `Path::components`, which collapses separators; `.` and `..` are refused before this is compared.
 fn folder_key(folder: &str) -> String {
-    folder.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    std::path::Path::new(&folder.replace('/', "\\"))
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::RootDir))
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\\")
 }
 
 /// Each non-empty folder is an absolute path without `.` or `..` steps (Organizar compares paths as written, so such a
@@ -1843,6 +1849,8 @@ mod repository_folder_tests {
         assert!(check(r"D:\src\project", "").is_err(), "an indexed repository itself");
         assert!(check(r"B:\platform\repos", "").is_err(), "inside the working repository");
         assert!(check(r"D:\src\project2", "").is_ok(), "a sibling with the same prefix");
+        assert!(check(r"D:\src\\project\imports", "").is_err(), "a repeated separator");
+        assert!(check(r"D:\\repos", r"D:\repos").is_err(), "the same folder with a repeated separator");
     }
 }
 
