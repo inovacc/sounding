@@ -9,14 +9,15 @@ export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
   const [workspace, setWorkspace] = useState("");
   // Saving sends both fields and an empty one clears its folder, so nothing is saved before the saved values are read.
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   useEffect(() => {
     void api.repositoryFolders().then((f) => {
       setRepositories(f.repositories ?? "");
       setWorkspace(f.workspace ?? "");
-      setBusy(false);
+      setLoaded(true);
     }).catch((e) => setMessage({ text: errorText(e), error: true }));
   }, []);
 
@@ -46,8 +47,8 @@ export function RepositoryFoldersSettings() {
       <span className="t-label">{label}</span>
       <span className="t-body-sm muted">{hint}</span>
       <span className="repo-folder-row">
-        <input id={id} className="lumi-setup-input t-body-sm" value={value} placeholder={placeholder} onChange={(e) => set(e.target.value)} />
-        <button className="btn btn-sm t-button-sm" type="button" disabled={busy} onClick={() => void choose(value, set)}>Elegir…</button>
+        <input id={id} className="lumi-setup-input t-body-sm" value={value} placeholder={placeholder} disabled={busy || !loaded} onChange={(e) => set(e.target.value)} />
+        <button className="btn btn-sm t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void choose(value, set)}>Elegir…</button>
       </span>
     </label>
   );
@@ -59,7 +60,7 @@ export function RepositoryFoldersSettings() {
       {field("Repositorios de trabajo", "Los repositorios que usas. Una copia aquí es la canónica antes que cualquier otra.", workspace, setWorkspace, "repo-folder-work", "B:\platform")}
       {message && <p className={`t-body-sm ${message.error ? "err" : "muted"}`} role="status">{message.text}</p>}
       <div className="update-dialog-actions">
-        <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>
+        <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>
       </div>
     </section>
   );

@@ -151,6 +151,8 @@ export function PlanSection() {
   const sum = (f: (p: ApplyOutcome["projects"][number]) => number) => (outcome ? outcome.projects.reduce((a, p) => a + f(p), 0) : 0);
   const problems = outcome ? outcome.projects.filter((p) => p.error || p.conflicts.length > 0) : [];
   const idle = !planning && !applying;
+  // An apply to an older destination keeps the buttons off (one apply at a time) but is not shown as this one's.
+  const applyingHere = applying && applyingTo.current === dest;
 
   return (
     <>
@@ -168,12 +170,12 @@ export function PlanSection() {
           {planning ? "Calculando…" : "Calcular plan"}
         </button>
         <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === ""}>
-          {applying ? "Aplicando…" : "Aplicar"}
+          {applyingHere ? "Aplicando…" : "Aplicar"}
         </button>
         <span className="t-body-sm muted">Aplicar solo crea bajo el destino: no sobrescribe nada y nunca escribe en las copias de origen.</span>
       </div>
       {error && <div className="t-body-sm err pad">{error}</div>}
-      {applying && (
+      {applyingHere && (
         <div className="t-body-sm muted pad" role="status">
           {progress ? `Proyecto ${progress.n} de ${progress.total}: ${progress.key}${progress.step ? ` · ${progress.step}` : ""}` : "Empezando…"}
         </div>
