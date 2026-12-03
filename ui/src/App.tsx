@@ -534,27 +534,43 @@ export function App() {
     }
   }, [scanPath]);
 
+  // Each read of the report takes a number; only the latest one's answer is shown.
+  const reportReads = useRef(0);
   const openOrganize = useCallback(async () => {
     setOrganizeOpen(true);
+    const mine = ++reportReads.current;
     try {
-      setOrganizeReport(await api.duplicatesReport());
+      const report = await api.duplicatesReport();
+      if (mine !== reportReads.current) return;
+      setOrganizeReport(report);
       setOrganizeError(null);
     } catch (e) {
-      setOrganizeError(errorText(e));
+      if (mine === reportReads.current) setOrganizeError(errorText(e));
     }
   }, []);
 
   // The folders saved in Configuración decide which copy is canonical: an open Organizar reads its report again.
   useEffect(() => {
     if (!organizeOpen) return;
+    // The old report is dropped at once, and only the answer to the latest save is shown (Codex review of PR #34,
+    // pass 24): a failed or late read never leaves a copy labelled canonical by folders that are no longer saved.
+    let live = true;
     const onSaved = () => {
+      const mine = ++reportReads.current;
+      setOrganizeReport(null);
       void api.duplicatesReport().then((report) => {
+        if (!live || mine !== reportReads.current) return;
         setOrganizeReport(report);
         setOrganizeError(null);
-      }).catch((e) => setOrganizeError(errorText(e)));
+      }).catch((e) => {
+        if (live && mine === reportReads.current) setOrganizeError(errorText(e));
+      });
     };
     window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
-    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    return () => {
+      live = false;
+      window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    };
   }, [organizeOpen]);
 
   const runSearch = useCallback(() => {
