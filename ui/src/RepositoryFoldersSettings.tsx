@@ -7,6 +7,8 @@ import { api, errorText, REPOSITORY_FOLDERS_SAVED, type OrganizationArea } from 
 
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
+  // The working folder as saved: the area selector goes by it, not by what is typed and not saved.
+  const [savedWorkspace, setSavedWorkspace] = useState("");
   const [workspace, setWorkspace] = useState("");
   // Saving sends both fields and an empty one clears its folder, so nothing is saved before the saved values are read.
   const [busy, setBusy] = useState(false);
@@ -18,6 +20,7 @@ export function RepositoryFoldersSettings() {
     void api.repositoryFolders().then((f) => {
       setRepositories(f.repositories ?? "");
       setWorkspace(f.workspace ?? "");
+      setSavedWorkspace(f.workspace ?? "");
       setLoaded(true);
     }).catch((e) => setMessage({ text: errorText(e), error: true }));
     void api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: errorText(e), error: true }));
@@ -35,6 +38,7 @@ export function RepositoryFoldersSettings() {
       const saved = await api.setRepositoryFolders(repositories, workspace);
       setRepositories(saved.repositories ?? "");
       setWorkspace(saved.workspace ?? "");
+      setSavedWorkspace(saved.workspace ?? "");
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
       setMessage({ text: "Carpetas guardadas.", error: false });
       setAreas(await api.organizationAreas());
@@ -53,6 +57,8 @@ export function RepositoryFoldersSettings() {
     setMessage(null);
     try {
       const saved = await api.repositoryFolders();
+      setSavedWorkspace(saved.workspace ?? "");
+      if (toWorkspace && !saved.workspace) throw new Error("Guarda primero la carpeta de repositorios de trabajo.");
       setAreas(await api.setOrganizationArea(org, toWorkspace ? saved.workspace ?? "" : ""));
       const where = toWorkspace ? saved.workspace : saved.repositories || "la carpeta de repositorios";
       setMessage({ text: `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.`, error: false });
@@ -76,7 +82,7 @@ export function RepositoryFoldersSettings() {
       ) : (
         <ul className="repo-org-list">
           {areas.map((a) => {
-            const inWorkspace = sameFolder(a.home, workspace);
+            const inWorkspace = sameFolder(a.home, savedWorkspace);
             const elsewhere = !!a.home && !inWorkspace;
             return (
               <li key={a.org} className="repo-org-row">
@@ -86,11 +92,11 @@ export function RepositoryFoldersSettings() {
                   className="lumi-setup-input t-body-sm"
                   aria-label={`Área de ${a.org}`}
                   value={elsewhere ? "other" : inWorkspace ? "work" : "all"}
-                  disabled={busy || !loaded || !workspace}
+                  disabled={busy || !loaded}
                   onChange={(e) => void moveOrganization(a.org, e.target.value === "work")}
                 >
                   <option value="all">Repositorios</option>
-                  <option value="work">Repositorios de trabajo</option>
+                  <option value="work" disabled={!savedWorkspace}>Repositorios de trabajo</option>
                   {elsewhere && <option value="other" disabled>{a.home}</option>}
                 </select>
               </li>

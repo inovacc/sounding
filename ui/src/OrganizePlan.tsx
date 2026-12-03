@@ -115,22 +115,25 @@ export function PlanSection() {
   }, []);
 
   const compute = useCallback(async () => {
+    // A plan asked before a save (folders or an organization's area) is not shown after it.
+    const gen = saves.current;
     setPlanning(true);
     setError(null);
     try {
       const answer = await api.organizePlan(dest);
-      if (destNow.current === dest) {
+      if (destNow.current === dest && saves.current === gen) {
         setPlan(answer);
         setPlanDest(dest);
       }
     } catch (e) {
-      if (destNow.current === dest) setError(errorText(e));
+      if (destNow.current === dest && saves.current === gen) setError(errorText(e));
     } finally {
       setPlanning(false);
     }
   }, [dest]);
 
   const apply = useCallback(async () => {
+    const gen = saves.current;
     applyingTo.current = dest;
     setApplying(true);
     setError(null);
@@ -138,14 +141,14 @@ export function PlanSection() {
     setProgress(null);
     try {
       const outcome = await api.organizeApply(dest);
-      if (destNow.current === dest) setOutcome(outcome);
+      if (destNow.current === dest && saves.current === gen) setOutcome(outcome);
       const answer = await api.organizePlan(dest);
-      if (destNow.current === dest) {
+      if (destNow.current === dest && saves.current === gen) {
         setPlan(answer);
         setPlanDest(dest);
       }
     } catch (e) {
-      if (destNow.current === dest) setError(errorText(e));
+      if (destNow.current === dest && saves.current === gen) setError(errorText(e));
     } finally {
       applyingTo.current = null;
       setApplying(false);
