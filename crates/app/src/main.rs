@@ -338,14 +338,13 @@ fn set_repository_folders(
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
     }
+    // Both folders in one transaction, and the answer is what was written: no read after the write can fail and leave
+    // the window unsure which folders are saved (Codex review of PR #34, pass 23).
     with_index(&state, |idx| {
-        idx.set_setting(index::SETTING_DESTINATION, &repositories)?;
-        idx.set_setting(index::SETTING_WORKSPACE, &workspace)?;
-        Ok(RepositoryFolders {
-            repositories: idx.setting(index::SETTING_DESTINATION)?,
-            workspace: idx.setting(index::SETTING_WORKSPACE)?,
-        })
-    })
+        idx.set_settings(&[(index::SETTING_DESTINATION, &repositories), (index::SETTING_WORKSPACE, &workspace)])
+    })?;
+    let saved = |f: String| (!f.is_empty()).then_some(f);
+    Ok(RepositoryFolders { repositories: saved(repositories), workspace: saved(workspace) })
 }
 
 #[tauri::command]
