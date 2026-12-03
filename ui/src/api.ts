@@ -60,6 +60,13 @@ export interface RepositoryFolders {
   workspace: string | null;
 }
 
+/** One organization of the index and the root it lives under (null: the folder of every repository). */
+export interface OrganizationArea {
+  org: string;
+  repositories: number;
+  home: string | null;
+}
+
 /** The window event Configuración sends after saving the folders; its detail is the saved [`RepositoryFolders`]. */
 export const REPOSITORY_FOLDERS_SAVED = "sounding:repository-folders-saved";
 
@@ -402,6 +409,8 @@ export const api = {
   indexLocation: () => invoke<string>("index_location"),
   repositoryDestination: () => invoke<string | null>("repository_destination"),
   repositoryFolders: () => invoke<RepositoryFolders>("repository_folders"),
+  organizationAreas: () => invoke<OrganizationArea[]>("organization_areas"),
+  setOrganizationArea: (org: string, root: string) => invoke<OrganizationArea[]>("set_organization_area", { org, root }),
   setRepositoryFolders: (repositories: string, workspace: string) =>
     invoke<RepositoryFolders>("set_repository_folders", { repositories, workspace }),
   uploadRows: (limit: number) => invoke<UploadRow[]>("upload_rows", { limit }),

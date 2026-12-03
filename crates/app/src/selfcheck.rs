@@ -46,6 +46,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:repository_destination", "Repositorios: destino"),
     ("ventana:repository_folders", "Repositorios: las dos carpetas"),
     ("ventana:set_repository_folders", "Repositorios: guardar las dos carpetas"),
+    ("ventana:organization_areas", "Repositorios: el área de cada organización"),
+    ("ventana:set_organization_area", "Repositorios: mover una organización de área"),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
     ("ventana:range_diff", "Conocimiento: diff entre dos commits"),
@@ -249,6 +251,7 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "cli:remove-worktree"
         | "lumi:add_folder"
         | "ventana:set_repository_folders"
+        | "ventana:set_organization_area"
         | "lumi:organize_set_home" => "escribe en el índice",
         "ventana:scope_decide" | "ventana:scope_revoke" => {
             "cambia los permisos de un agente emparejado"
@@ -976,6 +979,22 @@ pub(crate) async fn run(
                     match (crate::repository_folders(state()), saved) {
                         (Ok(shown), Ok((repos, work))) if shown.repositories == repos && shown.workspace == work => pass("las carpetas coinciden con el índice"),
                         (Ok(_), Ok(_)) => fail("la ventana no muestra las carpetas que guarda el índice"),
+                        (Err(e), _) => fail(e),
+                        (_, Err(e)) => fail(e.to_string()),
+                    }
+                }
+                "ventana:organization_areas" => {
+                    let p = crate::index_location(state());
+                    match (crate::organization_areas(state()), index::Index::open(Path::new(&p)).and_then(|i| i.homes())) {
+                        (Ok(shown), Ok(homes)) => {
+                            let wrong = shown.iter().find(|a| {
+                                a.home != homes.iter().find(|(o, _)| o.eq_ignore_ascii_case(&a.org)).map(|(_, r)| r.clone())
+                            });
+                            match wrong {
+                                None => pass(format!("{} organizaciones, con el área que guarda el índice", shown.len())),
+                                Some(a) => fail(format!("{} se muestra en {:?}, el índice guarda otra carpeta", a.org, a.home)),
+                            }
+                        }
                         (Err(e), _) => fail(e),
                         (_, Err(e)) => fail(e.to_string()),
                     }

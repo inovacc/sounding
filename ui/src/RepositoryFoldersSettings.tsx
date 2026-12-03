@@ -3,7 +3,7 @@
 // under either is the canonical one in Organizar. Saving creates a folder that does not exist yet.
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText, REPOSITORY_FOLDERS_SAVED } from "./api";
+import { api, errorText, REPOSITORY_FOLDERS_SAVED, type OrganizationArea } from "./api";
 
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
@@ -12,6 +12,7 @@ export function RepositoryFoldersSettings() {
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
+  const [areas, setAreas] = useState<OrganizationArea[] | null>(null);
 
   useEffect(() => {
     void api.repositoryFolders().then((f) => {
@@ -19,6 +20,7 @@ export function RepositoryFoldersSettings() {
       setWorkspace(f.workspace ?? "");
       setLoaded(true);
     }).catch((e) => setMessage({ text: errorText(e), error: true }));
+    void api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: errorText(e), error: true }));
   }, []);
 
   async function choose(current: string, set: (value: string) => void) {
@@ -35,12 +37,66 @@ export function RepositoryFoldersSettings() {
       setWorkspace(saved.workspace ?? "");
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
       setMessage({ text: "Carpetas guardadas.", error: false });
+      setAreas(await api.organizationAreas());
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
     } finally {
       setBusy(false);
     }
   }
+
+  // Each organization lives in one of the two folders (operator, 2026-12-03: «mueve esta organización para la otra
+  // área»). Changing it decides where Organizar plans that organization; nothing moves until Aplicar.
+  async function moveOrganization(org: string, toWorkspace: boolean) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      setAreas(await api.setOrganizationArea(org, toWorkspace ? workspace : ""));
+      setMessage({ text: `${org} va a ${toWorkspace ? workspace : repositories || "la carpeta de repositorios"}. Organizar lo mueve cuando apliques su plan.`, error: false });
+      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: { repositories, workspace } }));
+    } catch (e) {
+      setMessage({ text: errorText(e), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sameFolder = (a: string | null, b: string) => !!a && a.replace(/[\\/]+$/, "").toLowerCase() === b.replace(/[\\/]+$/, "").toLowerCase();
+  const areaList = (
+    <div className="repo-org-areas">
+      <span className="t-label">Organizaciones</span>
+      <span className="t-body-sm muted">Dónde vive cada organización del índice. Guarda primero las dos carpetas.</span>
+      {areas === null ? (
+        <span className="t-body-sm muted">Leyendo…</span>
+      ) : areas.length === 0 ? (
+        <span className="t-body-sm muted">El índice no tiene repositorios con un origen que nombre su organización.</span>
+      ) : (
+        <ul className="repo-org-list">
+          {areas.map((a) => {
+            const inWorkspace = sameFolder(a.home, workspace);
+            const elsewhere = !!a.home && !inWorkspace;
+            return (
+              <li key={a.org} className="repo-org-row">
+                <span className="t-body-sm">{a.org}</span>
+                <span className="t-body-sm muted">{a.repositories} {a.repositories === 1 ? "repositorio" : "repositorios"}</span>
+                <select
+                  className="lumi-setup-input t-body-sm"
+                  aria-label={`Área de ${a.org}`}
+                  value={elsewhere ? "other" : inWorkspace ? "work" : "all"}
+                  disabled={busy || !loaded || !workspace}
+                  onChange={(e) => void moveOrganization(a.org, e.target.value === "work")}
+                >
+                  <option value="all">Repositorios</option>
+                  <option value="work">Repositorios de trabajo</option>
+                  {elsewhere && <option value="other" disabled>{a.home}</option>}
+                </select>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
 
   const field = (label: string, hint: string, value: string, set: (value: string) => void, id: string, placeholder: string) => (
     <label className="repo-folder-field" htmlFor={id}>
@@ -58,6 +114,7 @@ export function RepositoryFoldersSettings() {
       <h3 className="t-title" id="repo-folders-title">Carpetas de repositorios</h3>
       {field("Repositorios", "Donde vive cada repositorio, como <carpeta>\\<org>\\<repo>. Es el destino con el que Organizar empieza; una organización con su propia carpeta configurada va a esa carpeta, y el plan muestra cada destino antes de aplicar.", repositories, setRepositories, "repo-folder-all", "D:\\repos")}
       {field("Repositorios de trabajo", "Los repositorios que usas. Una copia aquí es la canónica antes que cualquier otra.", workspace, setWorkspace, "repo-folder-work", "B:\\platform")}
+      {areaList}
       {message && <p className={`t-body-sm ${message.error ? "err" : "muted"}`} role="status">{message.text}</p>}
       <div className="update-dialog-actions">
         <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>

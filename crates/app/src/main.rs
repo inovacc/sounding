@@ -283,6 +283,18 @@ fn real_folder(folder: &str) -> Option<String> {
     None
 }
 
+/// The nearest folder at or above `folder` that holds a `.git` (a repository or a worktree), whether indexed or not.
+/// `None` for an empty `folder`.
+fn git_tree_holding(folder: &str) -> Option<String> {
+    if folder.is_empty() {
+        return None;
+    }
+    std::path::Path::new(folder)
+        .ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(|a| a.to_string_lossy().into_owned())
+}
+
 /// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
 /// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.
 #[tauri::command]
@@ -307,6 +319,20 @@ fn set_repository_folders(
         check_repository_folders(&real(&repositories), &real(&workspace), &real_roots, |f| {
             std::path::Path::new(f).is_dir()
         })?;
+    // A Git tree the index does not hold yet is still a repository: the folder of every repository is never in one, and
+    // the working folder is not created in one (it may itself be one) (Codex review of PR #34).
+    if let Some(tree) = git_tree_holding(&repositories) {
+        return Err(format!(
+            "{repositories} está dentro del repositorio {tree}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
+        ));
+    }
+    if !workspace.is_empty() && !std::path::Path::new(&workspace).is_dir() {
+        if let Some(tree) = git_tree_holding(&workspace) {
+            return Err(format!(
+                "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
+            ));
+        }
+    }
     // Both are valid before either is created, so a refused save leaves nothing behind.
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
@@ -345,6 +371,74 @@ fn upload_rows(state: State<'_, AppState>, limit: i64) -> Result<Vec<index::Uplo
 #[tauri::command]
 fn organize_homes(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
     with_index(&state, Index::homes)
+}
+
+/// One organization of the index for Configuración: how many indexed repositories have it in their origin, and the
+/// root it lives under when it has its own (`None`: the folder of every repository).
+#[derive(Debug, Clone, serde::Serialize)]
+struct OrganizationArea {
+    org: String,
+    repositories: usize,
+    home: Option<String>,
+}
+
+/// Every organization the index's origins name, with its home (operator, 2026-12-03: «mueve esta organización para la
+/// otra área»).
+fn organization_areas_of(idx: &Index) -> Result<Vec<OrganizationArea>, String> {
+    let homes = idx.homes().map_err(|e| report(&e))?;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in idx.repositories().map_err(|e| report(&e))? {
+        let org = row
+            .origin_key
+            .as_deref()
+            .and_then(|k| k.split_once(':'))
+            .and_then(|(_, path)| path.split('/').next())
+            .filter(|o| !o.is_empty());
+        if let Some(org) = org {
+            *counts.entry(org.to_owned()).or_default() += 1;
+        }
+    }
+    Ok(counts
+        .into_iter()
+        .map(|(org, repositories)| OrganizationArea {
+            home: homes.iter().find(|(o, _)| o.eq_ignore_ascii_case(&org)).map(|(_, r)| r.clone()),
+            org,
+            repositories,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn organization_areas(state: State<'_, AppState>) -> Result<Vec<OrganizationArea>, String> {
+    with_index(&state, |idx| Ok(organization_areas_of(idx)))?
+}
+
+/// Puts `org` in one of the two saved folders: the working folder makes it its home; the folder of every repository
+/// (or an empty `root`) removes its home. Any other root is refused here (Lumi's `organize_set_home` still takes one).
+/// Only where Organizar plans it changes: nothing moves until Aplicar.
+#[tauri::command]
+fn set_organization_area(
+    state: State<'_, AppState>,
+    org: String,
+    root: String,
+) -> Result<Vec<OrganizationArea>, String> {
+    let (org, root) = (org.trim().to_lowercase(), root.trim().to_owned());
+    if org.is_empty() {
+        return Err("Falta la organización.".to_owned());
+    }
+    with_index(&state, |idx| {
+        let workspace = idx.setting(index::SETTING_WORKSPACE)?.unwrap_or_default();
+        let destination = idx.setting(index::SETTING_DESTINATION)?.unwrap_or_default();
+        let home = if root.is_empty() || (!destination.is_empty() && folder_key(&root) == folder_key(&destination)) {
+            String::new()
+        } else if !workspace.is_empty() && folder_key(&root) == folder_key(&workspace) {
+            workspace
+        } else {
+            return Ok(Err(format!("{root} no es ninguna de las dos carpetas guardadas en Configuración.")));
+        };
+        idx.set_homes(&home, &[org.clone()])?;
+        Ok(organization_areas_of(idx))
+    })?
 }
 
 #[tauri::command]
@@ -1785,6 +1879,8 @@ fn main() {
             repository_destination,
             repository_folders,
             set_repository_folders,
+            organization_areas,
+            set_organization_area,
             add_github_organization,
             upload_rows,
             pin::gate_status,
@@ -1920,6 +2016,19 @@ mod repository_folder_tests {
             super::real_folder(&missing.to_string_lossy()),
             Some(format!("{}\\sounding-not-there\\deeper", real_base.trim_end_matches('\\')))
         );
+    }
+
+    #[test]
+    fn a_folder_in_a_git_tree_is_found_whether_indexed_or_not() {
+        let tree = std::env::temp_dir().join(format!("sounding-git-tree-{}", std::process::id()));
+        std::fs::create_dir_all(tree.join(".git")).unwrap();
+        let inside = tree.join("imports").join("deeper");
+        let found = super::git_tree_holding(&inside.to_string_lossy());
+        let outside = super::git_tree_holding(&tree.parent().unwrap().to_string_lossy());
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(found, Some(tree.to_string_lossy().into_owned()));
+        assert_eq!(super::git_tree_holding(""), None);
+        assert_ne!(outside, Some(tree.to_string_lossy().into_owned()));
     }
 
     #[test]
