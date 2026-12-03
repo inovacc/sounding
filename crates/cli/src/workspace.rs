@@ -94,6 +94,17 @@ pub fn feature(
             .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees")),
     };
     let name = project::slug(name);
+    // the new branch starts from the remote's base: bring it up to date first (best effort, offline still works)
+    match std::process::Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["fetch", "--quiet", "origin"])
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        _ => println!("no se pudo traer origin: la base es la última que se trajo"),
+    }
+    let repo = worktree::main_repository(&path)?;
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
         let v = worktree::consult(&repo, &name, kind, from, &root)?;
@@ -123,7 +134,7 @@ pub fn feature(
         "feature  {}  en {}  desde {}",
         f.branch.as_deref().unwrap_or(""),
         f.path.display(),
-        from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
+        worktree::start_point(&repo, &from.map_or_else(|| worktree::base_branch(&repo), str::to_owned))
     );
     if f.path.join(".gitmodules").is_file() {
         // a worktree starts with its submodules empty: the build needs them

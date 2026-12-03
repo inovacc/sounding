@@ -83,6 +83,19 @@ pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
     ("main".to_owned(), BaseSource::Default)
 }
 
+/// Where a new branch starts for `base`: the remote's `origin/<base>` when the repository has it, else `base` as
+/// given. A local base can be behind its remote, or ahead with commits nobody pushed; a branch made from it would start
+/// stale or carry them (BUG-84, BUG-91).
+#[must_use]
+pub fn start_point(repo: &Repository, base: &str) -> String {
+    let remote = format!("origin/{base}");
+    if !base.starts_with("origin/") && repo.find_branch(&remote, BranchType::Remote).is_ok() {
+        remote
+    } else {
+        base.to_owned()
+    }
+}
+
 /// The branch new work starts from; see [`base_choice`]. Standing on a feature branch without `origin/HEAD`, `main`
 /// or `master` is the only way that branch becomes the base.
 #[must_use]
@@ -281,7 +294,7 @@ pub fn consult(
             KINDS.join(", ")
         )));
     }
-    let base = from.map_or_else(|| base_branch(repo), str::to_owned);
+    let base = start_point(repo, &from.map_or_else(|| base_branch(repo), str::to_owned));
     let branch = format!("{kind}/{name}");
     let worktree = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
     let folder = root.join(&worktree);
@@ -1646,6 +1659,30 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+
+    #[test]
+    fn a_new_branch_starts_from_the_remotes_base_not_a_local_base_ahead_of_it() {
+        let base = scratch("remote-base");
+        let (dir, repo) = main_repo(&base);
+        let pushed = repo.head().expect("head").peel_to_commit().expect("commit").id();
+        repo.reference("refs/remotes/origin/main", pushed, true, "remote")
+            .expect("remote ref");
+        // a commit on the local main that origin does not hold
+        commit(&repo, &dir, "b.txt", "b\n");
+        assert_eq!(start_point(&repo, "main"), "origin/main");
+        assert_eq!(start_point(&repo, "origin/main"), "origin/main");
+        assert_eq!(start_point(&repo, "other"), "other");
+        let f = start_kind(&repo, "x", "fix", None, &base.join("wt")).expect("start");
+        let tip = repo
+            .find_branch(f.branch.as_deref().expect("branch"), BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id();
+        assert_eq!(tip, pushed);
+        let _ = fs::remove_dir_all(&base);
+    }
     #[test]
     fn the_base_is_what_origin_head_names_else_the_checked_out_branch() {
         let base = scratch("base");
