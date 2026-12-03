@@ -68,9 +68,10 @@ export function RepositoryFoldersSettings() {
       setMessage({ text: errorText(e), error: true });
       // The area may have been saved before the failure: the list is read again and any shown plan is dropped, so
       // neither screen keeps an area the index no longer has (Codex review of PR #34, pass 20).
+      // Until the list is read again no selector is shown, and Organizar drops its plan whatever else fails.
+      setAreas(null);
+      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
       await api.organizationAreas().then(setAreas).catch(() => {});
-      const folders = await api.repositoryFolders().catch(() => null);
-      if (folders) window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: folders }));
     } finally {
       setBusy(false);
     }

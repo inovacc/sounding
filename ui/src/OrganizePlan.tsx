@@ -74,10 +74,13 @@ export function PlanSection() {
     // A folder saved in Configuración while Organizar is open replaces the destination here too, so Aplicar never
     // sends the previous one.
     const onSaved = (event: Event) => {
-      const saved = (event as CustomEvent<RepositoryFolders>).detail;
+      // `null`: something was saved whose folders could not be read back; the destination stays, the plan goes.
+      const saved = (event as CustomEvent<RepositoryFolders | null>).detail;
       saves.current += 1;
-      destNow.current = saved.repositories ?? "";
-      setDest(saved.repositories ?? "");
+      if (saved) {
+        destNow.current = saved.repositories ?? "";
+        setDest(saved.repositories ?? "");
+      }
       setPlan(null);
       // A running apply keeps its progress, and shows its outcome when it ends.
       if (applyingTo.current === null) {
