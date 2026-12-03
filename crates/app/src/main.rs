@@ -15,6 +15,7 @@ mod console;
 mod effect;
 mod effort;
 mod github;
+mod http;
 mod kb;
 mod knowledge;
 mod lumi;
@@ -1456,8 +1457,16 @@ fn lumi_artifact_export(
         .filename
         .as_deref()
         .and_then(|name| Path::new(name).file_name())
-        .map_or_else(|| "artifact.txt".to_owned(), |name| name.to_string_lossy().into_owned());
-    let Some(selected) = app.dialog().file().set_file_name(filename).blocking_save_file() else {
+        .map_or_else(
+            || "artifact.txt".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_file_name(filename)
+        .blocking_save_file()
+    else {
         return Ok(None);
     };
     let path = selected

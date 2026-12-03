@@ -612,9 +612,7 @@ fn platform_send(
 }
 
 fn platform_client(timeout_seconds: u64) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_seconds))
-        .build()
+    crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(timeout_seconds)))
         .map_err(|_| "No se pudo preparar la conexión con api.inovacc.dev.".to_owned())
 }
 
@@ -781,9 +779,7 @@ fn delete_old_repository_vectors(
 // Retained for old local databases until the next schema cleanup; new vectors use the platform store.
 #[allow(dead_code)]
 fn embedding_route(api_key: &str, org_id: &str) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
+    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(30)))
         .map_err(|_| "No se pudo preparar la conexión con la plataforma de IA.".to_owned())?;
     let response = client
         .get(format!("{API_URL}/v1/models"))
@@ -836,9 +832,7 @@ fn request_embeddings(
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
+    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(60)))
         .map_err(|_| "No se pudo preparar la conexión con la plataforma de IA.".to_owned())?;
     let response = client
         .post(format!("{API_URL}/v1/embeddings"))

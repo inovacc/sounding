@@ -117,11 +117,11 @@ pub(crate) fn configured() -> bool {
 /// This confirms HTTPS reachability and that the API worker answers; it does not validate a key,
 /// provider credentials, model availability, or downstream services.
 pub(crate) async fn check_platform_connectivity() -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(PLATFORM_HEALTH_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "No se pudo preparar la conexión HTTPS a la plataforma.".to_owned())?;
+    let client = crate::http::client(|b| {
+        b.timeout(PLATFORM_HEALTH_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+    })
+    .map_err(|_| "No se pudo preparar la conexión HTTPS a la plataforma.".to_owned())?;
     let response = client
         .get(format!("{BASE_URL}/v1/health"))
         .send()
@@ -160,9 +160,9 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
     }
     let entry = keyring::Entry::new(SERVICE, USER)
         .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())?;
-    entry
-        .set_password(api_key)
-        .map_err(|_| "No se pudo guardar la clave en el Administrador de credenciales.".to_owned())?;
+    entry.set_password(api_key).map_err(|_| {
+        "No se pudo guardar la clave en el Administrador de credenciales.".to_owned()
+    })?;
     // the stored key is now the newest: a key held for the session must not win over it
     if let Ok(mut held) = SESSION_KEY.lock() {
         *held = None;
@@ -268,7 +268,10 @@ fn forget_session_key(rejected: &str) {
 
 /// The key a call uses: the one held for this session, which is the newest the platform accepted, else the stored
 /// one; the stored one's error when neither.
-fn stored_or_session(stored: Result<String, String>, session: Option<String>) -> Result<String, String> {
+fn stored_or_session(
+    stored: Result<String, String>,
+    session: Option<String>,
+) -> Result<String, String> {
     session.map_or(stored, Ok)
 }
 
@@ -297,7 +300,11 @@ fn record_incident(kind: &str, detail: &str) {
         "kind": kind,
         "detail": detail,
     });
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(file, "{line}");
     }
 }
@@ -351,11 +358,10 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         record_incident("platform_unreachable", &why);
         return SetupResult::NoConnection;
     }
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match crate::http::blocking(|b| {
+        b.timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+    }) {
         Ok(client) => client,
         Err(_) => {
             record_incident("key_check_client", "the HTTPS client could not be built");
@@ -436,7 +442,10 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
 
 /// The platform key of a call: the Credential Manager's, else the one held for this session.
 pub(crate) fn credential() -> Result<String, String> {
-    let rejected = REJECTED_KEY.lock().map(|held| held.clone()).unwrap_or_default();
+    let rejected = REJECTED_KEY
+        .lock()
+        .map(|held| held.clone())
+        .unwrap_or_default();
     stored_or_session(usable_stored(stored_credential(), &rejected), session_key())
 }
 
@@ -1453,9 +1462,7 @@ fn post(
     kinds: &[&str],
 ) -> Result<serde_json::Value, String> {
     let key = credential()?;
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
+    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(180)))
         .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
     let request = client
         .post(format!("{BASE_URL}{path}"))
@@ -1603,7 +1610,10 @@ mod tests {
             Ok("session".to_owned())
         );
         assert_eq!(stored_or_session(none(), None), Err("sin clave".to_owned()));
-        assert_eq!(stored_or_session(Ok("stored".to_owned()), None), Ok("stored".to_owned()));
+        assert_eq!(
+            stored_or_session(Ok("stored".to_owned()), None),
+            Ok("stored".to_owned())
+        );
     }
 
     #[test]
@@ -1613,9 +1623,15 @@ mod tests {
         assert!(usable_stored(stored(), &refused(&["stored"])).is_err());
         // a second refused key does not make the first usable again
         assert!(usable_stored(stored(), &refused(&["stored", "replacement"])).is_err());
-        assert_eq!(usable_stored(stored(), &refused(&["other"])), Ok("stored".to_owned()));
+        assert_eq!(
+            usable_stored(stored(), &refused(&["other"])),
+            Ok("stored".to_owned())
+        );
         assert_eq!(usable_stored(stored(), &[]), Ok("stored".to_owned()));
-        assert_eq!(usable_stored(Err("none".to_owned()), &refused(&["stored"])), Err("none".to_owned()));
+        assert_eq!(
+            usable_stored(Err("none".to_owned()), &refused(&["stored"])),
+            Err("none".to_owned())
+        );
     }
 
     #[test]

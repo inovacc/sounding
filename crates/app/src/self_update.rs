@@ -24,8 +24,8 @@ fn client() -> Option<UpdateClient> {
     let host = option_env!("SOUNDING_UPDATE_HOST")
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(UPDATE_HOST);
-    let signer = option_env!("SOUNDING_UPDATE_SIGNER_PUBKEY")
-        .filter(|value| !value.trim().is_empty())?;
+    let signer =
+        option_env!("SOUNDING_UPDATE_SIGNER_PUBKEY").filter(|value| !value.trim().is_empty())?;
     let mut builder = UpdateClient::builder()
         .host(host)
         .app_id(APP_ID)
@@ -33,18 +33,18 @@ fn client() -> Option<UpdateClient> {
     if let Ok((key, organization_id)) = crate::knowledge::api_credentials() {
         builder = builder.bearer_key(key, organization_id);
     }
-    if let Some(secret) = option_env!("SOUNDING_UPDATE_APP_SECRET")
-        .filter(|value| !value.trim().is_empty())
+    if let Some(secret) =
+        option_env!("SOUNDING_UPDATE_APP_SECRET").filter(|value| !value.trim().is_empty())
     {
         builder = builder.hmac_secret(secret);
     }
-    if let Some(base_url) = option_env!("SOUNDING_UPDATE_BASE_URL")
-        .filter(|value| !value.trim().is_empty())
+    if let Some(base_url) =
+        option_env!("SOUNDING_UPDATE_BASE_URL").filter(|value| !value.trim().is_empty())
     {
         builder = builder.base_url(base_url);
     }
-    if let Some(channel) = option_env!("SOUNDING_UPDATE_CHANNEL")
-        .filter(|value| !value.trim().is_empty())
+    if let Some(channel) =
+        option_env!("SOUNDING_UPDATE_CHANNEL").filter(|value| !value.trim().is_empty())
     {
         builder = builder.channel(channel);
     }
@@ -58,8 +58,8 @@ fn client() -> Option<UpdateClient> {
 /// in the UI, so an unavailable control plane cannot prevent the application from starting.
 #[tauri::command]
 pub(crate) async fn attempt_r2_update(trigger: String) -> Result<bool, String> {
-    let Some(release_key) = option_env!("SOUNDING_UPDATE_RELEASE_PUBKEY")
-        .filter(|value| !value.trim().is_empty())
+    let Some(release_key) =
+        option_env!("SOUNDING_UPDATE_RELEASE_PUBKEY").filter(|value| !value.trim().is_empty())
     else {
         return Ok(false);
     };
@@ -116,11 +116,11 @@ async fn install_offered_artifact(
         return Err(SelfUpdateError::TooLarge);
     }
 
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(SelfUpdateError::Download)?;
+    let http = crate::http::client(|b| {
+        b.connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(300))
+    })
+    .map_err(SelfUpdateError::Download)?;
     let mut response = http
         .get(&artifact.url)
         .send()
