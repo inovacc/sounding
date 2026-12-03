@@ -106,8 +106,17 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_SOUNDING }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_SOUNDING }}
+          # Control-plane (R2) update route, read at compile time by crates/app/src/self_update.rs. The route
+          # stays compiled out while the repository variable SOUNDING_UPDATE_SIGNER_PUBKEY (the control plane's
+          # response public key, from its POST /v1/keys) is unset: the build then makes no control-plane request
+          # and the Tauri updater remains the update path.
+          SOUNDING_UPDATE_SIGNER_PUBKEY: ${{ vars.SOUNDING_UPDATE_SIGNER_PUBKEY }}
+          # Public half of the publisher's release-artifact key (the key Prumo and Unravel pin).
+          SOUNDING_UPDATE_RELEASE_PUBKEY: GxKZQKgFJb0TSpXSQTpldh/3WasxQLbRYyyzH8iJNHs=
+          SOUNDING_UPDATE_APP_SECRET: ${{ secrets.SOUNDING_UPDATE_APP_SECRET }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' }
+          if ($env:SOUNDING_UPDATE_SIGNER_PUBKEY) { Write-Output 'control-plane update route: configured' } else { Write-Output 'control-plane update route: not configured (SOUNDING_UPDATE_SIGNER_PUBKEY unset)' }
           [IO.File]::WriteAllText('release-tauri.json', '{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":true}}', [Text.UTF8Encoding]::new($false))
           cargo tauri build --bundles nsis --config release-tauri.json
 

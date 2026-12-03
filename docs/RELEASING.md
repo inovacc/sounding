@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:015 (RFC 3339) 2026-12-01T01:45:09Z -->
+<!-- rev:016 (RFC 3339) 2026-12-03T13:19:29Z -->
 
 Sounding owns its source, versioning, and Windows release workflow in the public repository `inovacc/sounding`.
 Release assets and automatic updater downloads are public.
@@ -50,7 +50,11 @@ assets are public with `inovacc/sounding`.
 
 Sounding's R2 updater uses separate Ed25519 public keys for the control-plane response and release artifact. The private
 artifact-signing seed belongs to the updater publishing infrastructure and must never enter the app or repository.
-`crates/app/src/self_update.rs` contains the client path, but Sounding's release workflow does not yet configure its R2
-build variables or publish to the updater control plane. This route is not active; the configured Tauri updater remains
-the current update path. The platform integration guidance is in
+`crates/app/src/self_update.rs` contains the client path. From 0.1.4 the release workflow passes the build its R2
+configuration: the release-artifact public key (in the workflow), the app's HMAC secret (`SOUNDING_UPDATE_APP_SECRET`,
+Warden `Sounding/Release/update-app-secret`) and the control plane's response public key, read from the repository
+variable `SOUNDING_UPDATE_SIGNER_PUBKEY`. While that variable is unset the build makes no control-plane request. The
+route is not active until the variable is set, the control plane knows the app `sounding` (inovacc-core/delivery#88)
+and a release is published to it; the configured Tauri updater remains the current update path. The platform
+integration guidance is in
 `inovacc/casement/shared/specs/updater/docs/playbooks/TAURI-V2.md`.

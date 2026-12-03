@@ -495,6 +495,19 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
     total - pending.len()
 }
 
+/// The environment variables of a running claude session among `names`: every name that starts with `CLAUDE`,
+/// whatever its case (`CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_*`). A tab opened for another session must not
+/// receive them.
+fn harness_session_vars(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    names
+        .filter(|name| {
+            name.to_str()
+                .and_then(|n| n.get(..6))
+                .is_some_and(|head| head.eq_ignore_ascii_case("CLAUDE"))
+        })
+        .collect()
+}
+
 /// Opens `s` in a new terminal tab. It returns when the terminal took the tab, not when the harness is up.
 fn open_tab(s: &Saved, shell: &str) -> Result<()> {
     if let Some(why) = refusal(s) {
@@ -506,10 +519,14 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
     if crate::newproject::on_path(&s.harness).is_none() {
         bail!("«{}» no está en el PATH", s.harness);
     }
-    let st = Command::new("wt")
-        .args(tab_arguments(s, resumes(s), shell))
-        .status()
-        .context("abriendo Windows Terminal (wt)")?;
+    let mut wt = Command::new("wt");
+    wt.args(tab_arguments(s, resumes(s), shell));
+    // Run from inside a claude session, the tab would inherit that session's markers and its messaging
+    // token: the new claude then saves no transcript and never registers (BUG-101, observed 2026-11-29).
+    for name in harness_session_vars(std::env::vars_os().map(|(name, _)| name)) {
+        wt.env_remove(name);
+    }
+    let st = wt.status().context("abriendo Windows Terminal (wt)")?;
     if !st.success() {
         bail!("wt terminó con {st}");
     }
@@ -1002,6 +1019,36 @@ b",
                 ("other".to_owned(), r"B:\o".to_owned()),
                 ("zeta".to_owned(), r"B:\z".to_owned())
             ]
+        );
+    }
+
+    #[test]
+    fn a_tab_does_not_inherit_the_callers_claude_session() {
+        let names = [
+            "CLAUDECODE",
+            "CLAUDE_PID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "claude_code_session_id",
+            "CLAUDE",
+            "CLAUD",
+            "",
+            "PATH",
+            "MY_CLAUDE_HOME",
+            "SOUNDING_DB",
+        ];
+        let removed = harness_session_vars(names.iter().map(std::ffi::OsString::from));
+        assert_eq!(
+            removed,
+            [
+                "CLAUDECODE",
+                "CLAUDE_PID",
+                "CLAUDE_CODE_CHILD_SESSION",
+                "CLAUDE_CODE_MESSAGING_TOKEN",
+                "claude_code_session_id",
+                "CLAUDE"
+            ]
+            .map(std::ffi::OsString::from)
         );
     }
 }

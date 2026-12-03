@@ -63,6 +63,18 @@ tasks:
     cmds:
       - cargo run -p app --offline -j {{.JOBS}} -- {{.CLI_ARGS}}
 
+  version:show:
+    desc: The workspace and UI version (scripts/release-version.ps1)
+    cmds:
+      - pwsh -NoProfile -File scripts/release-version.ps1 -Action show
+
+  version:next:
+    desc: Raise the version in Cargo.toml, Cargo.lock and ui/ (PART=patch|minor|major)
+    vars:
+      PART: '{{.PART | default "patch"}}'
+    cmds:
+      - pwsh -NoProfile -File scripts/release-version.ps1 -Action next -Part {{.PART}}
+
   run:dev:
     desc: The window in development (cargo tauri dev)
     dir: crates/app
