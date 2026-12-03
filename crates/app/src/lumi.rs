@@ -193,21 +193,21 @@ pub(crate) enum SetupResult {
 /// endpoint-security software must still be able to work). In memory only, gone when Sounding closes.
 static SESSION_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// The last key the platform refused in this run. A stored key equal to it is not used again until a new key is
+/// The keys the platform refused in this run. A stored key equal to it is not used again until a new key is
 /// accepted; nothing is deleted from the Credential Manager.
-static REJECTED_KEY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static REJECTED_KEY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// A key was accepted: no key is held as refused any more.
 fn clear_rejected() {
     if let Ok(mut rejected) = REJECTED_KEY.lock() {
-        *rejected = None;
+        rejected.clear();
     }
 }
 
 /// The stored key, unless the platform refused that same key in this run.
-fn usable_stored(stored: Result<String, String>, rejected: Option<&str>) -> Result<String, String> {
+fn usable_stored(stored: Result<String, String>, rejected: &[String]) -> Result<String, String> {
     stored.and_then(|key| {
-        if rejected == Some(key.as_str()) {
+        if rejected.iter().any(|refused| refused == &key) {
             Err("La plataforma rechazó la clave guardada en este equipo; escribe una nueva con /setup.".to_owned())
         } else {
             Ok(key)
@@ -252,8 +252,10 @@ pub(crate) fn session_only() -> bool {
 
 /// The platform refused `rejected`: it is not used again in this run, and the session drops it when it is the session's.
 fn forget_session_key(rejected: &str) {
-    if let Ok(mut held) = REJECTED_KEY.lock() {
-        *held = Some(rejected.to_owned());
+    if let Ok(mut held) = REJECTED_KEY.lock()
+        && !held.iter().any(|refused| refused == rejected)
+    {
+        held.push(rejected.to_owned());
     }
     if let Ok(mut held) = SESSION_KEY.lock()
         && held.as_deref() == Some(rejected)
@@ -434,8 +436,8 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
 
 /// The platform key of a call: the Credential Manager's, else the one held for this session.
 pub(crate) fn credential() -> Result<String, String> {
-    let rejected = REJECTED_KEY.lock().ok().and_then(|held| held.clone());
-    stored_or_session(usable_stored(stored_credential(), rejected.as_deref()), session_key())
+    let rejected = REJECTED_KEY.lock().map(|held| held.clone()).unwrap_or_default();
+    stored_or_session(usable_stored(stored_credential(), &rejected), session_key())
 }
 
 fn stored_credential() -> Result<String, String> {
@@ -1607,10 +1609,13 @@ mod tests {
     #[test]
     fn a_stored_key_the_platform_refused_is_not_used_again() {
         let stored = || Ok("stored".to_owned());
-        assert!(usable_stored(stored(), Some("stored")).is_err());
-        assert_eq!(usable_stored(stored(), Some("other")), Ok("stored".to_owned()));
-        assert_eq!(usable_stored(stored(), None), Ok("stored".to_owned()));
-        assert_eq!(usable_stored(Err("none".to_owned()), Some("stored")), Err("none".to_owned()));
+        let refused = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+        assert!(usable_stored(stored(), &refused(&["stored"])).is_err());
+        // a second refused key does not make the first usable again
+        assert!(usable_stored(stored(), &refused(&["stored", "replacement"])).is_err());
+        assert_eq!(usable_stored(stored(), &refused(&["other"])), Ok("stored".to_owned()));
+        assert_eq!(usable_stored(stored(), &[]), Ok("stored".to_owned()));
+        assert_eq!(usable_stored(Err("none".to_owned()), &refused(&["stored"])), Err("none".to_owned()));
     }
 
     #[test]
