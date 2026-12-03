@@ -3,7 +3,7 @@
 // under either is the canonical one in Organizar. Saving creates a folder that does not exist yet.
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText } from "./api";
+import { api, errorText, REPOSITORY_FOLDERS_SAVED } from "./api";
 
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
@@ -30,6 +30,7 @@ export function RepositoryFoldersSettings() {
       const saved = await api.setRepositoryFolders(repositories, workspace);
       setRepositories(saved.repositories ?? "");
       setWorkspace(saved.workspace ?? "");
+      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
       setMessage({ text: "Carpetas guardadas.", error: false });
     } catch (e) {
       setMessage({ text: errorText(e), error: true });

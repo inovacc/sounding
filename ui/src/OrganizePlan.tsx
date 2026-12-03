@@ -4,7 +4,7 @@
 // so it asks for no PIN and no confirmation.
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText } from "./api";
+import { api, errorText, REPOSITORY_FOLDERS_SAVED, type RepositoryFolders } from "./api";
 import {
   PLAN_ACTIONS,
   itemName,
@@ -62,6 +62,16 @@ export function PlanSection() {
   const [dest, setDest] = useState("");
   useEffect(() => {
     void api.repositoryFolders().then((f) => setDest((d) => d || f.repositories || "")).catch(() => {});
+    // A folder saved in Configuración while Organizar is open replaces the destination here too, so Aplicar never
+    // sends the previous one (Codex review of PR #34).
+    const onSaved = (event: Event) => {
+      const saved = (event as CustomEvent<RepositoryFolders>).detail;
+      setDest(saved.repositories ?? "");
+      setPlan(null);
+      setOutcome(null);
+    };
+    window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
   }, []);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   const [planning, setPlanning] = useState(false);

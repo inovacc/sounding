@@ -60,6 +60,9 @@ export interface RepositoryFolders {
   workspace: string | null;
 }
 
+/** The window event Configuración sends after saving the folders; its detail is the saved [`RepositoryFolders`]. */
+export const REPOSITORY_FOLDERS_SAVED = "sounding:repository-folders-saved";
+
 export interface UploadRow {
   id: number;
   at: number;
