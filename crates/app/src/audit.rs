@@ -114,10 +114,18 @@ fn send_with(
     };
     let result = request.send().and_then(|response| {
         let status = response.status().as_u16();
-        response.bytes().map(|b| Reply {
-            status,
-            body: b.to_vec(),
-        })
+        match response.bytes() {
+            Ok(b) => Ok(Reply {
+                status,
+                body: b.to_vec(),
+            }),
+            // a refusal stays a refusal even when its body is cut: the caller must see the 401
+            Err(_) if status == 401 => Ok(Reply {
+                status,
+                body: Vec::new(),
+            }),
+            Err(e) => Err(e),
+        }
     });
     let elapsed = started.elapsed().as_millis() as i64;
     let (outcome, response_bytes) = match &result {
