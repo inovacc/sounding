@@ -15,6 +15,7 @@ export function RepositoryFoldersSettings() {
   const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [areas, setAreas] = useState<OrganizationArea[] | null>(null);
+  const [areasFailed, setAreasFailed] = useState(false);
 
   useEffect(() => {
     void api.repositoryFolders().then((f) => {
@@ -23,7 +24,10 @@ export function RepositoryFoldersSettings() {
       setSavedWorkspace(f.workspace ?? "");
       setLoaded(true);
     }).catch((e) => setMessage({ text: errorText(e), error: true }));
-    void api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: errorText(e), error: true }));
+    void api.organizationAreas().then(setAreas).catch((e) => {
+      setAreasFailed(true);
+      setMessage({ text: errorText(e), error: true });
+    });
   }, []);
 
   async function choose(current: string, set: (value: string) => void) {
@@ -45,6 +49,9 @@ export function RepositoryFoldersSettings() {
       await api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: `Carpetas guardadas; la lista de organizaciones no se pudo leer: ${errorText(e)}`, error: true }));
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
+      // Part of it may be saved (the two folders are two writes): Organizar drops its plan either way (Codex review of
+      // PR #34, pass 22).
+      window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     } finally {
       setBusy(false);
     }
@@ -70,8 +77,9 @@ export function RepositoryFoldersSettings() {
       // neither screen keeps an area the index no longer has (Codex review of PR #34, pass 20).
       // Until the list is read again no selector is shown, and Organizar drops its plan whatever else fails.
       setAreas(null);
+      setAreasFailed(false);
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
-      await api.organizationAreas().then(setAreas).catch(() => {});
+      await api.organizationAreas().then(setAreas).catch(() => setAreasFailed(true));
     } finally {
       setBusy(false);
     }
@@ -83,7 +91,7 @@ export function RepositoryFoldersSettings() {
       <span className="t-label">Organizaciones</span>
       <span className="t-body-sm muted">Dónde vive cada organización del índice. Guarda primero las dos carpetas.</span>
       {areas === null ? (
-        <span className="t-body-sm muted">Leyendo…</span>
+        <span className="t-body-sm muted">{areasFailed ? "No se pudo leer la lista de organizaciones; vuelve a abrir Configuración." : "Leyendo…"}</span>
       ) : areas.length === 0 ? (
         <span className="t-body-sm muted">El índice no tiene repositorios con un origen que nombre su organización.</span>
       ) : (
