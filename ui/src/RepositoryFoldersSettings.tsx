@@ -41,7 +41,8 @@ export function RepositoryFoldersSettings() {
       setSavedWorkspace(saved.workspace ?? "");
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
       setMessage({ text: "Carpetas guardadas.", error: false });
-      setAreas(await api.organizationAreas());
+      // The list is a refresh: its failure does not hide that the folders were saved.
+      await api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: `Carpetas guardadas; la lista de organizaciones no se pudo leer: ${errorText(e)}`, error: true }));
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
     } finally {

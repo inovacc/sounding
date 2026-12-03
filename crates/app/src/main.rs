@@ -443,6 +443,11 @@ fn set_organization_area(
             let inside_tree = std::path::Path::new(&workspace)
                 .parent()
                 .and_then(|p| git_tree_holding(&p.to_string_lossy()));
+            // The folder itself may hold a working tree (`.git`), never be a bare repository: its root is Git's own data.
+            let w = std::path::Path::new(&workspace);
+            if !w.join(".git").exists() && w.join("HEAD").is_file() && w.join("objects").is_dir() && w.join("refs").is_dir() {
+                return Ok(Err(format!("{workspace} es un repositorio sin árbol de trabajo (bare): Organizar no escribe dentro de él.")));
+            }
             if let Some(tree) = inside_indexed.map(|r| r.root).or(inside_tree) {
                 return Ok(Err(format!(
                     "{workspace} está dentro del repositorio {tree}: Organizar escribiría ahí. Elige como carpeta de trabajo una que no esté dentro de otro repositorio."
