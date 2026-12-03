@@ -495,15 +495,32 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
     total - pending.len()
 }
 
-/// The environment variables of a running claude session among `names`: every name that starts with `CLAUDE`,
-/// whatever its case (`CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_CODE_*`). A tab opened for another session must not
-/// receive them.
+/// What a running claude session puts in its children's environment about itself, as read in one on 2026-11-29
+/// (claude 2.1.332). Names a person sets to configure claude (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_GIT_BASH_PATH`,
+/// `CLAUDE_CODE_USE_*`) are not here: the opened session needs them.
+const SESSION_MARKERS: [&str; 10] = [
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_ID",
+];
+
+/// The names among `names` that identify the calling claude session ([`SESSION_MARKERS`], whatever their case,
+/// as Windows compares variable names). A tab opened for another session must not receive them.
 fn harness_session_vars(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     names
         .filter(|name| {
-            name.to_str()
-                .and_then(|n| n.get(..6))
-                .is_some_and(|head| head.eq_ignore_ascii_case("CLAUDE"))
+            name.to_str().is_some_and(|n| {
+                SESSION_MARKERS
+                    .iter()
+                    .any(|marker| marker.eq_ignore_ascii_case(n))
+            })
         })
         .collect()
 }
@@ -523,6 +540,7 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
     wt.args(tab_arguments(s, resumes(s), shell));
     // Run from inside a claude session, the tab would inherit that session's markers and its messaging
     // token: the new claude then saves no transcript and never registers (BUG-101, observed 2026-11-29).
+    // What the person set to configure claude stays.
     for name in harness_session_vars(std::env::vars_os().map(|(name, _)| name)) {
         wt.env_remove(name);
     }
@@ -1030,11 +1048,12 @@ b",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_CODE_MESSAGING_TOKEN",
             "claude_code_session_id",
-            "CLAUDE",
-            "CLAUD",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CODE_SESSION_ID_2",
+            "CLAUDECOD",
             "",
             "PATH",
-            "MY_CLAUDE_HOME",
             "SOUNDING_DB",
         ];
         let removed = harness_session_vars(names.iter().map(std::ffi::OsString::from));
@@ -1045,8 +1064,7 @@ b",
                 "CLAUDE_PID",
                 "CLAUDE_CODE_CHILD_SESSION",
                 "CLAUDE_CODE_MESSAGING_TOKEN",
-                "claude_code_session_id",
-                "CLAUDE"
+                "claude_code_session_id"
             ]
             .map(std::ffi::OsString::from)
         );

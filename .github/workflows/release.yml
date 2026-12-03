@@ -116,7 +116,13 @@ jobs:
           SOUNDING_UPDATE_APP_SECRET: ${{ secrets.SOUNDING_UPDATE_APP_SECRET }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '' }
-          if ($env:SOUNDING_UPDATE_SIGNER_PUBKEY) { Write-Output 'control-plane update route: configured' } else { Write-Output 'control-plane update route: not configured (SOUNDING_UPDATE_SIGNER_PUBKEY unset)' }
+          if ($env:SOUNDING_UPDATE_SIGNER_PUBKEY) {
+            Write-Output 'control-plane update route: configured'
+          } else {
+            # option_env! would compile the secret in even with the route off: keep it out of such a build.
+            Remove-Item Env:SOUNDING_UPDATE_APP_SECRET -ErrorAction SilentlyContinue
+            Write-Output 'control-plane update route: not configured (SOUNDING_UPDATE_SIGNER_PUBKEY unset); the app secret is not compiled in'
+          }
           [IO.File]::WriteAllText('release-tauri.json', '{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":true}}', [Text.UTF8Encoding]::new($false))
           cargo tauri build --bundles nsis --config release-tauri.json
 
