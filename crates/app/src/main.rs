@@ -185,19 +185,31 @@ fn folder_key(folder: &str) -> String {
         .join("\\")
 }
 
-/// Each non-empty folder is an absolute path without `.` or `..` steps (Organizar compares paths as written, so such a
-/// step could hide where a folder really is), and the two are not the same folder. The folder of every repository is
-/// where Organizar writes, so it may not be, or be inside, a repository the index reads (`indexed_roots`); the
-/// working folder is only read, and may itself be a repository (B:\platform is one).
+/// A folder written in the one plain form Windows resolves to itself: a drive letter, `:`, a separator, and steps
+/// that are not empty-of-name, do not end in `.` or a space (Windows drops those: `project.` is `project`, and `.`
+/// and `..` are steps), with no `\\?\` or UNC prefix. Organizar compares paths as written, so any other spelling of
+/// a folder could hide where it really is (Codex review of PR #34: `..`, `.`, `\\`, `project.`, `\\?\`).
+fn plain_windows_folder(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+        && folder[3..]
+            .split(['\\', '/'])
+            .filter(|step| !step.is_empty())
+            .all(|step| !step.ends_with('.') && !step.ends_with(' '))
+}
+
+/// Each non-empty folder is in the plain form of [`plain_windows_folder`], and the two are not the same folder. The
+/// folder of every repository is where Organizar writes, so it may not be, or be inside, a repository the index reads
+/// (`indexed_roots`); the working folder is only read, and may itself be a repository (B:\platform is one).
 fn check_repository_folders(repositories: &str, workspace: &str, indexed_roots: &[String]) -> Result<(), String> {
     for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
-        let path = std::path::Path::new(folder);
-        if !path.is_absolute() {
-            return Err(format!("{folder} no es una ruta completa (por ejemplo D:\\repos)."));
-        }
-        // As written: `Path::components` drops an interior `.`, which is exactly what must be refused.
-        if folder.split(['\\', '/']).any(|step| step == "." || step == "..") {
-            return Err(format!("{folder} contiene «.» o «..»: escribe la ruta completa sin ellos."));
+        if !plain_windows_folder(folder) {
+            return Err(format!(
+                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, como D:\\repos, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
+            ));
         }
     }
     if !repositories.is_empty() && folder_key(repositories) == folder_key(workspace) {
@@ -1851,6 +1863,11 @@ mod repository_folder_tests {
         assert!(check(r"D:\src\project2", "").is_ok(), "a sibling with the same prefix");
         assert!(check(r"D:\src\\project\imports", "").is_err(), "a repeated separator");
         assert!(check(r"D:\\repos", r"D:\repos").is_err(), "the same folder with a repeated separator");
+        assert!(check(r"D:\src\project.\imports", "").is_err(), "a trailing period Windows drops");
+        assert!(check(r"D:\src\project \imports", "").is_err(), "a trailing space Windows drops");
+        assert!(check(r"\\?\D:\src\project\imports", "").is_err(), "an extended-length prefix");
+        assert!(check(r"\\server\share\repos", "").is_err(), "a network share");
+        assert!(check(r"D:\repos\.config\x", "").is_ok(), "a step that starts with a period");
     }
 }
 
