@@ -1,5 +1,5 @@
 # Bugs
-<!-- rev:062 (RFC 3339) 2026-12-03T16:44:38Z -->
+<!-- rev:063 (RFC 3339) 2026-12-03T17:01:16Z -->
 
 
 Defects to fix. Limitations accepted on purpose go in [`ISSUES.md`](ISSUES.md).
@@ -114,6 +114,7 @@ ust: 14 repositories `falta` by Lumi's `organize_release`) costs a full plan eac
 | BUG-104 | 2026-12-03 | Escape does not close the Configuración dialog. | Motus, 2026-12-03, 0.1.3: one Escape with the dialog open, the capture after it still shows the dialog; its X closes it. Open |
 | BUG-105 | 2026-12-03 | The notes of 0.1.3 announce a `doctor` command that the published builds do not have: Lumi answers "Comando desconocido: /doctor · /help lista los comandos", and the console has no `sounding doctor`. | Operator's photo of 0.1.4, 2026-12-03. On `main` no file under `ui/src` or `crates/cli` names the command; commit 34bc0a9 added the connectivity check to `crates/app/src/lumi.rs` and `selfcheck.rs` only. The line that registers `/doctor` in `ui/src/lumiCommands.ts` exists uncommitted in the base checkout `B:/platform/inovacc/sounding` (another session's work since 2026-11-30, with 15 more files). Open |
 | BUG-106 | 2026-12-03 | In the Lumi panel header the texts overlap: "Asistente de IA" is drawn over "Nueva conversación". The header also reads "Lumi v0.1.0" in Sounding 0.1.4; whether that number is meant to be the panel's own version is not established. | Operator's photo of 0.1.4, 2026-12-03 (`ui/src/App.tsx`, the header around the "Asistente de IA" span). Not yet looked at in the live page. Open |
+| BUG-107 | 2026-12-03 | The key setup card answers "No se pudo comprobar la clave ahora. No se guardó; puedes volver a intentarlo." for causes that are not the network, and the one attempt seen left no upload row. `setup_status_outcome` (`crates/app/src/lumi.rs`) maps to `Unreachable` every status other than 400, 401, 402, 403 and 422, a failed commit of the upload row (`audit::send`, nothing is sent), and a failed write to the Credential Manager; `ui/src/LumiChat.tsx` also shows it when the key was stored and `lumi_status` then answers false. | Operator's photo of 0.1.4, 2026-12-03. The same minutes: `GET https://api.inovacc.dev/ai/v1/health` 200 in 0.2 s; `POST /v1/chat/completions` with no credential or a made-up one 401 in under 0.4 s, which the card would show as rejected. `upload_rows` in the index holds 10 rows, the newest of 2026-11-24, none for `/v1/chat/completions`, and the row is committed before the request is sent. The entry `ai.inovacc.dev.sounding` exists in the Credential Manager (name only read). Cause not established: a second attempt through Motus did not reach the card (`/setup` typed in the chat showed no card). Fix: one message per cause, the audit failure named as such. Open |
 
 
 The `REL-` rows were found on 2026-11-17 while running and trying to publish the default branch `monorepo` at
