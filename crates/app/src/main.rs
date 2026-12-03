@@ -174,6 +174,29 @@ fn repository_folders(state: State<'_, AppState>) -> Result<RepositoryFolders, S
     })
 }
 
+/// The same folder however it is written: either slash, any case, no trailing separator.
+fn folder_key(folder: &str) -> String {
+    folder.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Each non-empty folder is an absolute path without `..` (Organizar compares paths as written, so a `..` could hide
+/// that a destination is inside a repository it reads), and the two are not the same folder.
+fn check_repository_folders(repositories: &str, workspace: &str) -> Result<(), String> {
+    for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
+        let path = std::path::Path::new(folder);
+        if !path.is_absolute() {
+            return Err(format!("{folder} no es una ruta completa (por ejemplo D:\\repos)."));
+        }
+        if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(format!("{folder} contiene «..»: escribe la ruta sin subir de carpeta."));
+        }
+    }
+    if !repositories.is_empty() && folder_key(repositories) == folder_key(workspace) {
+        return Err("Las dos carpetas deben ser distintas.".to_owned());
+    }
+    Ok(())
+}
+
 /// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
 /// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.
 #[tauri::command]
@@ -183,13 +206,9 @@ fn set_repository_folders(
     workspace: String,
 ) -> Result<RepositoryFolders, String> {
     let (repositories, workspace) = (repositories.trim(), workspace.trim());
-    if !repositories.is_empty() && repositories.eq_ignore_ascii_case(workspace) {
-        return Err("Las dos carpetas deben ser distintas.".to_owned());
-    }
+    check_repository_folders(repositories, workspace)?;
+    // Both are valid before either is created, so a refused save leaves nothing behind.
     for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
-        if !std::path::Path::new(folder).is_absolute() {
-            return Err(format!("{folder} no es una ruta completa (por ejemplo D:\repos)."));
-        }
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
     }
     with_index(&state, |idx| {
@@ -1780,6 +1799,22 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod repository_folder_tests {
+    use super::check_repository_folders as check;
+
+    #[test]
+    fn the_two_folders_are_absolute_without_parent_steps_and_distinct() {
+        assert!(check(r"D:\repos", r"B:\platform").is_ok());
+        assert!(check("", "").is_ok(), "both cleared");
+        assert!(check(r"D:\repos", "").is_ok(), "one cleared");
+        assert!(check("repos", "").is_err(), "relative");
+        assert!(check(r"D:\repos\..\src\project", "").is_err(), "a .. step");
+        assert!(check(r"D:\repos", "d:/repos/").is_err(), "the same folder written two ways");
+        assert!(check(r"D:\repos", r"D:\repos2").is_ok(), "a sibling with the same prefix");
+    }
 }
 
 #[cfg(test)]

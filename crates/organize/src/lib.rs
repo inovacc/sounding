@@ -37,7 +37,7 @@ pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassifi
 pub use slug::slug;
 pub use states::{Entry, LIST_CAP, States, states};
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use index::{Index, IndexError};
 
@@ -62,25 +62,21 @@ pub enum OrganizeError {
 /// Fails when the index cannot be read.
 pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
     let rows = index.repositories()?;
-    let report = group_preferring(&rows, now_rfc3339(), 2, &preferred_folders(index, None)?, |row| {
+    let report = group_preferring(&rows, now_rfc3339(), 2, &preferred_folders(index)?, |row| {
         history_of(index, row)
     })?;
     Ok(report)
 }
 
-/// The folders whose copy is canonical before any other, in order: the folder of the repositories in use, then
-/// `dest` (or the configured folder of every repository), each only when set.
-pub(crate) fn preferred_folders(index: &Index, dest: Option<&Path>) -> Result<Vec<PathBuf>, IndexError> {
+/// The folders whose copy the duplicates report names canonical before any other, in order: the folder of the
+/// repositories in use, then the folder of every repository, each only when set. The destination plan does not use
+/// them: it builds a destination from the fullest copy, and naming a project after a preferred copy could change
+/// where it goes or leave tags behind (Codex review of PR #34).
+fn preferred_folders(index: &Index) -> Result<Vec<PathBuf>, IndexError> {
     let mut out = Vec::new();
-    if let Some(work) = index.setting(index::SETTING_WORKSPACE)?.filter(|s| !s.trim().is_empty()) {
-        out.push(PathBuf::from(work.trim()));
-    }
-    match dest {
-        Some(d) => out.push(d.to_path_buf()),
-        None => {
-            if let Some(d) = index.setting(index::SETTING_DESTINATION)?.filter(|s| !s.trim().is_empty()) {
-                out.push(PathBuf::from(d.trim()));
-            }
+    for key in [index::SETTING_WORKSPACE, index::SETTING_DESTINATION] {
+        if let Some(folder) = index.setting(key)?.filter(|s| !s.trim().is_empty()) {
+            out.push(PathBuf::from(folder.trim()));
         }
     }
     Ok(out)
