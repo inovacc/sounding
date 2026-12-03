@@ -5,10 +5,11 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { SettingsIcon } from "./icons";
 import { PinSettings } from "./PinSettings";
+import { bundledNotes, compareVersions, notesBetween, NotesText, readLastSeen, writeLastSeen, type ReleaseNote } from "./whatsNew";
 
 const HOUR = 60 * 60 * 1000;
 const NEXT_CHECKS = 6;
-type Dialog = "settings" | "changelog" | null;
+type Dialog = "settings" | "changelog" | "whats-new" | null;
 type Phase = "idle" | "checking" | "available" | "installing" | "error";
 
 function nextDelay(index: number): number {
@@ -30,12 +31,42 @@ export function UpdateCenter() {
   const [downloaded, setDownloaded] = useState(0);
   const [total, setTotal] = useState<number | null>(null);
   const [message, setMessage] = useState("");
+  const [whatsNew, setWhatsNew] = useState<ReleaseNote[]>([]);
   const running = useRef(false);
 
   useEffect(() => {
     if (!isTauri()) return;
-    void getVersion().then(setCurrentVersion).catch(() => {});
+    void getVersion().then((version) => {
+      setCurrentVersion(version);
+      // Once per update: the notes of every version since the last one this person saw. With none
+      // remembered (a first install, or an update from a version before this dialog existed), the
+      // running version's notes alone.
+      const last = readLastSeen();
+      const notes = last === null
+        ? notesBetween(bundledNotes(), null, version).slice(0, 1)
+        : notesBetween(bundledNotes(), last, version);
+      if ((last === null || compareVersions(version, last) > 0) && notes.length > 0) {
+        setWhatsNew(notes);
+        setDialog((open) => open ?? "whats-new");
+      } else {
+        writeLastSeen(version);
+      }
+    }).catch(() => {});
   }, []);
+
+  function close() {
+    if (dialog === "whats-new" && currentVersion !== "—") writeLastSeen(currentVersion);
+    setDialog(null);
+  }
+
+  useEffect(() => {
+    if (!dialog || phase === "installing") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   async function install(found: Update) {
     setPhase("installing");
@@ -133,16 +164,16 @@ export function UpdateCenter() {
 
       {dialog && (
         <div className="update-overlay" data-lumi-exclude onMouseDown={(event) => {
-          if (event.target === event.currentTarget && phase !== "installing") setDialog(null);
+          if (event.target === event.currentTarget && phase !== "installing") close();
         }}>
           <section className="update-dialog" role="dialog" aria-modal="true" aria-labelledby="update-title">
             <header className="update-dialog-head">
               <div>
-                <h2 className="t-title" id="update-title">{dialog === "settings" ? "Configuración" : `Novedades de Sounding ${update?.version ?? (previewNotes ? "0.1.1" : "")}`}</h2>
+                <h2 className="t-title" id="update-title">{dialog === "settings" ? "Configuración" : dialog === "whats-new" ? "Novedades de Sounding" : `Novedades de Sounding ${update?.version ?? (previewNotes ? "0.1.1" : "")}`}</h2>
                 <p className="t-body-sm muted">Versión instalada: {currentVersion}</p>
               </div>
               {phase !== "installing" && (
-                <button className="icon-btn" type="button" aria-label="Cerrar" onClick={() => setDialog(null)}>×</button>
+                <button className="icon-btn" type="button" aria-label="Cerrar" onClick={() => close()}>×</button>
               )}
             </header>
 
@@ -155,6 +186,10 @@ export function UpdateCenter() {
                   <button className="btn btn-sm t-button-sm" type="button" onClick={() => void checkForUpdate(false)} disabled={phase === "checking" || import.meta.env.DEV}>
                     {phase === "checking" ? "Buscando…" : "Buscar actualizaciones"}
                   </button>
+                  <button className="btn btn-sm t-button-sm" type="button" disabled={currentVersion === "—"} onClick={() => {
+                    setWhatsNew(notesBetween(bundledNotes(), null, currentVersion));
+                    setDialog("whats-new");
+                  }}>Novedades</button>
                   {import.meta.env.DEV && (
                     <button className="btn btn-sm t-button-sm" type="button" onClick={() => {
                       setUpdate(null);
@@ -166,10 +201,19 @@ export function UpdateCenter() {
                 </div>
                 <PinSettings />
               </div>
+            ) : dialog === "whats-new" ? (
+              <>
+                <div className="update-notes t-body" aria-label="Novedades de las versiones instaladas">
+                  {whatsNew.map((note) => <NotesText key={note.version} text={note.text} />)}
+                </div>
+                <div className="update-dialog-actions">
+                  <button className="btn btn-sm btn-accent t-button-sm" type="button" onClick={close}>Entendido</button>
+                </div>
+              </>
             ) : (
               <>
                 <div className="update-notes t-body" aria-label="Notas de la versión">
-                  {update?.body?.trim() || (previewNotes ? "Mejoras en navegación y estabilidad.\n\nConsulta el detalle de esta versión antes de continuar." : "Esta versión incluye mejoras y correcciones.")}
+                  <NotesText text={update?.body?.trim() || (previewNotes ? "Mejoras en navegación y estabilidad.\n\nConsulta el detalle de esta versión antes de continuar." : "Esta versión incluye mejoras y correcciones.")} />
                 </div>
                 {phase === "installing" && (
                   <p className="t-body-sm muted" role="status">
@@ -182,7 +226,7 @@ export function UpdateCenter() {
                     {update ? (
                       <>
                         <button className="btn btn-sm btn-accent t-button-sm" type="button" onClick={() => void install(update)}>Instalar y reiniciar</button>
-                        <button className="btn btn-sm t-button-sm" type="button" onClick={() => setDialog(null)}>Más tarde</button>
+                        <button className="btn btn-sm t-button-sm" type="button" onClick={() => close()}>Más tarde</button>
                       </>
                     ) : <span className="t-body-sm muted">Vista previa local; no se instalará nada.</span>}
                   </div>
@@ -190,7 +234,7 @@ export function UpdateCenter() {
                 {phase === "error" && (
                   <div className="update-dialog-actions">
                     <button className="btn btn-sm t-button-sm" type="button" onClick={() => void checkForUpdate(false)}>Reintentar</button>
-                    <button className="btn btn-sm t-button-sm" type="button" onClick={() => setDialog(null)}>Cerrar</button>
+                    <button className="btn btn-sm t-button-sm" type="button" onClick={() => close()}>Cerrar</button>
                   </div>
                 )}
               </>

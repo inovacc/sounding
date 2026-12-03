@@ -50,8 +50,10 @@ export function StartupSplash() {
           return;
         }
         setProgress({
+          // The notes are shown in the main window after the restart (whatsNew.tsx), not in this
+          // small splash, whose layout they broke (BUG-102).
           label: `Instalando la versión ${update.version}…`,
-          notes: update.body?.trim() || "Esta versión incluye mejoras y correcciones.",
+          notes: "",
           error: false,
         });
         await invoke("splash_installing");

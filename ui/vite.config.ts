@@ -8,7 +8,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: "./",
   clearScreen: false,
-  server: { port: 5173, strictPort: true },
+  // release-notes/ lives beside ui/; whatsNew.tsx bundles it.
+  server: { port: 5173, strictPort: true, fs: { allow: [".."] } },
   resolve: {
     preserveSymlinks: true,
     dedupe: ["react", "react-dom"],
