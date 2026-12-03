@@ -1,7 +1,7 @@
 // The workbench screen of Figma frame "D-coder · Workbench · History"
 // (IG1gDRsAOOHHhyanW2ObUj, node 273:2), backed by the local index and git.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
+import { api, errorText, REPOSITORY_FOLDERS_SAVED, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
 import { setGroupsCollapsed } from "./repoGroupState";
@@ -543,6 +543,19 @@ export function App() {
       setOrganizeError(errorText(e));
     }
   }, []);
+
+  // The folders saved in Configuración decide which copy is canonical: an open Organizar reads its report again.
+  useEffect(() => {
+    if (!organizeOpen) return;
+    const onSaved = () => {
+      void api.duplicatesReport().then((report) => {
+        setOrganizeReport(report);
+        setOrganizeError(null);
+      }).catch((e) => setOrganizeError(errorText(e)));
+    };
+    window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+  }, [organizeOpen]);
 
   const runSearch = useCallback(() => {
     const q = query.trim();

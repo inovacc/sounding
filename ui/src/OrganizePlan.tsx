@@ -2,7 +2,7 @@
 // (`organize::plan`, `organize::apply`); this file asks for them, shows what came back and
 // listens to the progress events. Applying creates repositories only under the destination and never writes a source,
 // so it asks for no PIN and no confirmation.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText, REPOSITORY_FOLDERS_SAVED, type RepositoryFolders } from "./api";
 import {
@@ -60,12 +60,22 @@ function PlanItemRow({ item }: { item: PlanItem }) {
  *  in Configuración. */
 export function PlanSection() {
   const [dest, setDest] = useState("");
+  // The destination as of now, for answers that arrive later: a plan or an outcome is shown only for the destination
+  // it was asked for, and the first read of the saved folder only when no save came first (Codex review of PR #34).
+  const destNow = useRef("");
+  destNow.current = dest;
+  const saves = useRef(0);
   useEffect(() => {
-    void api.repositoryFolders().then((f) => setDest((d) => d || f.repositories || "")).catch(() => {});
+    const before = saves.current;
+    void api.repositoryFolders().then((f) => {
+      if (saves.current === before) setDest((d) => d || f.repositories || "");
+    }).catch(() => {});
     // A folder saved in Configuración while Organizar is open replaces the destination here too, so Aplicar never
-    // sends the previous one (Codex review of PR #34).
+    // sends the previous one.
     const onSaved = (event: Event) => {
       const saved = (event as CustomEvent<RepositoryFolders>).detail;
+      saves.current += 1;
+      destNow.current = saved.repositories ?? "";
       setDest(saved.repositories ?? "");
       setPlan(null);
       setOutcome(null);
@@ -101,7 +111,8 @@ export function PlanSection() {
     setPlanning(true);
     setError(null);
     try {
-      setPlan(await api.organizePlan(dest));
+      const answer = await api.organizePlan(dest);
+      if (destNow.current === dest) setPlan(answer);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -115,8 +126,10 @@ export function PlanSection() {
     setOutcome(null);
     setProgress(null);
     try {
-      setOutcome(await api.organizeApply(dest));
-      setPlan(await api.organizePlan(dest));
+      const outcome = await api.organizeApply(dest);
+      if (destNow.current === dest) setOutcome(outcome);
+      const answer = await api.organizePlan(dest);
+      if (destNow.current === dest) setPlan(answer);
     } catch (e) {
       setError(errorText(e));
     } finally {
