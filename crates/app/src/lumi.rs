@@ -190,9 +190,24 @@ fn session_key() -> Option<String> {
     SESSION_KEY.lock().ok().and_then(|key| key.clone())
 }
 
-/// The key a call uses: the stored one, else the one held for this session; the stored one's error when neither.
+/// Whether the key in use is held only in memory, because the Credential Manager would not keep it.
+pub(crate) fn session_only() -> bool {
+    session_key().is_some()
+}
+
+/// Drops the session's key when it is `rejected`.
+fn forget_session_key(rejected: &str) {
+    if let Ok(mut held) = SESSION_KEY.lock()
+        && held.as_deref() == Some(rejected)
+    {
+        *held = None;
+    }
+}
+
+/// The key a call uses: the one held for this session, which is the newest the platform accepted, else the stored
+/// one; the stored one's error when neither.
 fn stored_or_session(stored: Result<String, String>, session: Option<String>) -> Result<String, String> {
-    stored.or_else(|error| session.ok_or(error))
+    session.map_or(stored, Ok)
 }
 
 /// What the Credential Manager answered when it refused the key, without any of the key: the kind of refusal
@@ -280,7 +295,10 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
         .build()
     {
         Ok(client) => client,
-        Err(_) => return SetupResult::Unreachable,
+        Err(_) => {
+            record_incident("key_check_client", "the HTTPS client could not be built");
+            return SetupResult::Unreachable;
+        }
     };
     let request = client
         .post(format!("{BASE_URL}/v1/chat/completions"))
@@ -314,6 +332,10 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
             SetupResult::Unreachable
         }
     };
+    if outcome == SetupResult::Rejected {
+        // the platform no longer takes this key: it must not stay as the session's
+        forget_session_key(&key.0);
+    }
     if outcome != SetupResult::Stored {
         return outcome;
     }
@@ -1490,11 +1512,11 @@ mod tests {
     }
 
     #[test]
-    fn a_call_uses_the_stored_key_then_the_sessions_and_says_why_when_neither() {
+    fn a_call_uses_the_sessions_key_then_the_stored_and_says_why_when_neither() {
         let none = || Err("sin clave".to_owned());
         assert_eq!(
             stored_or_session(Ok("stored".to_owned()), Some("session".to_owned())),
-            Ok("stored".to_owned())
+            Ok("session".to_owned())
         );
         assert_eq!(
             stored_or_session(none(), Some("session".to_owned())),

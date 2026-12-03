@@ -51,6 +51,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   const [error, setError] = useState<string | null>(null);
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [setupState, setSetupState] = useState<SetupState>("idle");
+  const [sessionOnly, setSessionOnly] = useState(false);
   const keyInput = useRef<HTMLInputElement>(null);
   const [image, setImage] = useState<LumiImage | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -149,6 +150,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
 
   useEffect(() => {
     api.lumiStatus().then(setConfigured, () => setConfigured(false));
+    api.lumiKeySessionOnly().then(setSessionOnly, () => setSessionOnly(false));
   }, []);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -197,9 +199,15 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
         const present = await api.lumiStatus().catch(() => false);
         setConfigured(present);
         setSetupState(present ? result : "unreachable");
+        setSessionOnly(present && result === "stored_for_session");
         if (present) setShowSetup(false);
       } else {
         setSetupState(result);
+        if (result === "rejected") {
+          // a rejected key that was the session's is dropped by the app: read both states again
+          api.lumiKeySessionOnly().then(setSessionOnly, () => setSessionOnly(false));
+          api.lumiStatus().then(setConfigured, () => setConfigured(false));
+        }
       }
     } catch {
       setSetupState("unreachable");
@@ -286,7 +294,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
             ))}
           <button className="btn btn-sm t-button-sm" type="button" onClick={() => setUploads(null)}>Cerrar envíos</button>
         </div>}
-        {setupState === "stored_for_session" && (
+        {sessionOnly && (
           <p className="t-body-sm err" role="alert">
             La plataforma aceptó la clave, pero este equipo no permitió guardarla en el Administrador de credenciales de Windows.
             Puedes trabajar ahora; tendrás que escribirla de nuevo cada vez que abras Sounding. El fallo quedó anotado en

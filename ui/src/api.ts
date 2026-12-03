@@ -411,6 +411,7 @@ export const api = {
   files: (repoId: number) => invoke<FileEntry[]>("list_files", { repoId }),
   worktree: (repoId: number) => invoke<WorktreeDiff>("worktree_diff", { repoId }),
   lumiStatus: () => invoke<boolean>("lumi_status"),
+  lumiKeySessionOnly: () => invoke<boolean>("lumi_key_session_only"),
   lumiSaveKey: (apiKey: string) => invoke<void>("lumi_save_key", { apiKey }),
   lumiConfigureKey: (key: string) => invoke<LumiSetupResult>("lumi_configure_key", { key }),
   effort: (repoId: number) => invoke<Effort>("repository_effort", { repoId }),
