@@ -322,6 +322,9 @@ pub const SETTING_OWNER_WITHOUT_ORIGIN: &str = "owner_without_origin";
 pub const SETTING_CLIENT_NAMES: &str = "client_names";
 /// The folder that is the one place of every repository, `<destination>\<org>\<repo>` ([`Index::setting`]).
 pub const SETTING_DESTINATION: &str = "destination";
+/// The folder of the repositories in use, `<workspace>\<org>\<repo>` (`B:\platform`); a copy there is the canonical one
+/// before any other ([`Index::setting`]).
+pub const SETTING_WORKSPACE: &str = "workspace";
 /// The harness sessions the person keeps, as JSON ([`Index::setting`]): name, folder, harness and arguments of each.
 pub const SETTING_SESSIONS: &str = "sessions";
 

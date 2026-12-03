@@ -1,5 +1,5 @@
-// Organizar, plan and apply (docs/ORGANIZE.md slices 2 and 3), and Almanac as a source. The decisions are Rust's
-// (`organize::plan`, `organize::apply`, `cli::almanac_repos`); this file asks for them, shows what came back and
+// Organizar, plan and apply (docs/ORGANIZE.md slices 2 and 3). The decisions are Rust's
+// (`organize::plan`, `organize::apply`); this file asks for them, shows what came back and
 // listens to the progress events. Applying creates repositories only under the destination and never writes a source,
 // so it asks for no PIN and no confirmation.
 import { useCallback, useEffect, useState } from "react";
@@ -9,14 +9,12 @@ import {
   PLAN_ACTIONS,
   itemName,
   writesItem,
-  type AlmanacAnswer,
   type ApplyOutcome,
   type ApplyStatus,
   type OrganizePlan,
   type PlanItem,
 } from "./organize";
 
-const DEFAULT_DEST = "D:\\repos";
 const STATUS_KIND: Record<ApplyStatus, "success" | "neutral" | "danger" | "warning"> = {
   done: "success",
   skipped: "neutral",
@@ -24,10 +22,6 @@ const STATUS_KIND: Record<ApplyStatus, "success" | "neutral" | "danger" | "warni
   cancelled: "warning",
 };
 const STATUS_WORD: Record<ApplyStatus, string> = { done: "hecho", skipped: "omitido", failed: "falló", cancelled: "cancelado" };
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
 
 function actionKind(a: string): "danger" | "info" | "neutral" {
   if (a === "conflicto") return "danger";
@@ -62,79 +56,13 @@ function PlanItemRow({ item }: { item: PlanItem }) {
   );
 }
 
-/** Adds to the index the repositories Almanac knows on a drive. */
-export function AlmanacSource({ onIndexed }: { onIndexed: () => void }) {
-  const [drive, setDrive] = useState("F");
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [answer, setAnswer] = useState<AlmanacAnswer | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    listen<{ done: number; total: number }>("organize-almanac", (e) => setProgress(e.payload)).then((u) => (live ? (unlisten = u) : u()));
-    return () => {
-      live = false;
-      unlisten?.();
-    };
-  }, []);
-
-  const run = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    setAnswer(null);
-    setProgress(null);
-    try {
-      const a = await api.almanacAdd(drive);
-      if (a.error) setError(a.error);
-      else {
-        setAnswer(a);
-        onIndexed();
-      }
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [drive, onIndexed]);
-
-  return (
-    <>
-      <div className="t-label muted section-label pad">FUENTE · ALMANAC</div>
-      <div className="org-form">
-        <input
-          className="lumi-setup-input org-field t-body-sm"
-          aria-label="Unidad de Almanac"
-          value={drive}
-          onChange={(e) => setDrive(e.target.value)}
-          placeholder="Unidad, por ejemplo F"
-          disabled={busy}
-        />
-        <button className="btn btn-sm t-button-sm" type="button" onClick={run} disabled={busy || drive.trim() === ""}>
-          {busy ? "Añadiendo…" : "Añadir desde Almanac"}
-        </button>
-        <span className="t-body-sm muted">Indexa los repositorios que Almanac conoce en esa unidad; los que ya están en el índice se saltan.</span>
-      </div>
-      {busy && progress && (
-        <div className="t-body-sm muted pad">
-          {progress.done} de {progress.total} repositorios…
-        </div>
-      )}
-      {error && <div className="t-body-sm err pad">{error}</div>}
-      {answer && (
-        <div className="t-body-sm muted pad">
-          {plural(answer.found ?? 0, "repositorio encontrado", "repositorios encontrados")} · {answer.indexed ?? 0} indexados ·{" "}
-          {answer.unreadable_recorded ?? 0} sin poder leer (registrados) · {answer.failed ?? 0} fallidos · {answer.already_in_index ?? 0} ya estaban.
-        </div>
-      )}
-    </>
-  );
-}
-
-/** The destination plan and the button that writes it. */
+/** The destination plan and the button that writes it. The destination starts as the folder of every repository saved
+ *  in Configuración. */
 export function PlanSection() {
-  const [dest, setDest] = useState(DEFAULT_DEST);
+  const [dest, setDest] = useState("");
+  useEffect(() => {
+    void api.repositoryFolders().then((f) => setDest((d) => d || f.repositories || "")).catch(() => {});
+  }, []);
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   const [planning, setPlanning] = useState(false);
   const [applying, setApplying] = useState(false);

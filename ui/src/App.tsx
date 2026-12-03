@@ -544,17 +544,6 @@ export function App() {
     }
   }, []);
 
-  /** After Organizar added repositories to the index (Almanac): the list and the duplicates report are read again. */
-  const refreshAfterIndexing = useCallback(async () => {
-    await loadRepos();
-    try {
-      setOrganizeReport(await api.duplicatesReport());
-      setOrganizeError(null);
-    } catch (e) {
-      setOrganizeError(errorText(e));
-    }
-  }, [loadRepos]);
-
   const runSearch = useCallback(() => {
     const q = query.trim();
     if (!q) {
@@ -1064,7 +1053,7 @@ export function App() {
 
         <main className="workbench">
           {organizeOpen ? (
-            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} onIndexed={refreshAfterIndexing} />
+            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} />
           ) : (
             <>
               {suggestion && (

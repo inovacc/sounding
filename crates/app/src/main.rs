@@ -156,6 +156,52 @@ fn repository_destination(state: State<'_, AppState>) -> Result<Option<String>, 
     with_index(&state, |idx| idx.setting(index::SETTING_DESTINATION))
 }
 
+/// The person's two folders of repositories: where every repository lives (`<carpeta>\<org>\<repo>`, Organizar's
+/// destination) and where the repositories in use live (`B:\platform`). A copy under either is the canonical one.
+#[derive(Serialize)]
+struct RepositoryFolders {
+    repositories: Option<String>,
+    workspace: Option<String>,
+}
+
+#[tauri::command]
+fn repository_folders(state: State<'_, AppState>) -> Result<RepositoryFolders, String> {
+    with_index(&state, |idx| {
+        Ok(RepositoryFolders {
+            repositories: idx.setting(index::SETTING_DESTINATION)?,
+            workspace: idx.setting(index::SETTING_WORKSPACE)?,
+        })
+    })
+}
+
+/// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
+/// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.
+#[tauri::command]
+fn set_repository_folders(
+    state: State<'_, AppState>,
+    repositories: String,
+    workspace: String,
+) -> Result<RepositoryFolders, String> {
+    let (repositories, workspace) = (repositories.trim(), workspace.trim());
+    if !repositories.is_empty() && repositories.eq_ignore_ascii_case(workspace) {
+        return Err("Las dos carpetas deben ser distintas.".to_owned());
+    }
+    for folder in [repositories, workspace].into_iter().filter(|f| !f.is_empty()) {
+        if !std::path::Path::new(folder).is_absolute() {
+            return Err(format!("{folder} no es una ruta completa (por ejemplo D:\repos)."));
+        }
+        std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
+    }
+    with_index(&state, |idx| {
+        idx.set_setting(index::SETTING_DESTINATION, repositories)?;
+        idx.set_setting(index::SETTING_WORKSPACE, workspace)?;
+        Ok(RepositoryFolders {
+            repositories: idx.setting(index::SETTING_DESTINATION)?,
+            workspace: idx.setting(index::SETTING_WORKSPACE)?,
+        })
+    })
+}
+
 #[tauri::command]
 fn add_github_organization(
     state: State<'_, AppState>,
@@ -606,25 +652,6 @@ async fn organize_progress(state: State<'_, AppState>) -> Result<organize::Progr
     })
     .await
     .map_err(|e| report(&e))?
-}
-
-/// Indexes the repositories Almanac lists on `drive` (what `sounding scan --from-almanac` runs). Progress goes out as
-/// `organize-almanac` events `{ done, total }`. An `error` in the answer says why nothing was added, for instance that
-/// `almanac` is not on the PATH.
-#[tauri::command]
-async fn almanac_add(app: AppHandle, drive: String) -> Result<serde_json::Value, String> {
-    let handle = app;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        organize_tools::add_from_almanac(&state.index, &drive, &mut |done, total| {
-            let _ = handle.emit(
-                "organize-almanac",
-                serde_json::json!({ "done": done, "total": total }),
-            );
-        })
-    })
-    .await
-    .map_err(|e| report(&e))
 }
 
 /// Reads the given indexed repositories again; an empty list means all of them.
@@ -1637,6 +1664,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             index_location,
             repository_destination,
+            repository_folders,
+            set_repository_folders,
             add_github_organization,
             upload_rows,
             pin::gate_status,
@@ -1663,7 +1692,6 @@ fn main() {
             organize_apply,
             organize_progress,
             activity,
-            almanac_add,
             rescan_repositories,
             remove_repository,
             lumi_status,

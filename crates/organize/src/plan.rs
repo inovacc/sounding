@@ -16,7 +16,7 @@ use index::{Index, RepositoryRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
-use crate::{OrganizeError, group_min, history_of, now_rfc3339, recover, reftable, slug};
+use crate::{OrganizeError, group_preferring, history_of, now_rfc3339, preferred_folders, recover, reftable, slug};
 
 /// The folder for the repositories with no `origin` until the person names their account
 /// ([`index::SETTING_OWNER_WITHOUT_ORIGIN`], read by [`plan`]). An option of the plan, not a constant of the logic:
@@ -407,7 +407,15 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
     }
 
     let mut namer = Namer::default();
-    let report = group_min(&eligible, plan.generated_at.clone(), 1, |row| {
+    // A copy already under the folder of repositories in use, an organization's own folder or the destination is the
+    // canonical one before a copy elsewhere (operator, 2026-12-03).
+    let mut prefer = preferred_folders(index, Some(dest))?;
+    for (_, home) in &opts.homes {
+        if !prefer.contains(home) {
+            prefer.insert(prefer.len() - 1, home.clone());
+        }
+    }
+    let report = group_preferring(&eligible, plan.generated_at.clone(), 1, &prefer, |row| {
         history_of(index, row)
     })?;
     let by_root: HashMap<&str, &RepositoryRow> =

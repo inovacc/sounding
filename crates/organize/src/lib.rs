@@ -22,7 +22,7 @@ pub use apply::{
     split,
 };
 pub use domain::origin::{OriginKey, normalize_origin};
-pub use group::{History, Node, group, group_min};
+pub use group::{History, Node, group, group_min, group_preferring};
 pub use intake::{
     AREA, Carried, FILES, INTAKE, Intake, Taken, intake, intake_area, staged_path, work_area,
 };
@@ -36,6 +36,8 @@ pub use release::{Release, RepoRelease, RepoState, canonical, release, source_al
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
 pub use states::{Entry, LIST_CAP, States, states};
+
+use std::path::{Path, PathBuf};
 
 use index::{Index, IndexError};
 
@@ -60,8 +62,28 @@ pub enum OrganizeError {
 /// Fails when the index cannot be read.
 pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
     let rows = index.repositories()?;
-    let report = group(&rows, now_rfc3339(), |row| history_of(index, row))?;
+    let report = group_preferring(&rows, now_rfc3339(), 2, &preferred_folders(index, None)?, |row| {
+        history_of(index, row)
+    })?;
     Ok(report)
+}
+
+/// The folders whose copy is canonical before any other, in order: the folder of the repositories in use, then
+/// `dest` (or the configured folder of every repository), each only when set.
+pub(crate) fn preferred_folders(index: &Index, dest: Option<&Path>) -> Result<Vec<PathBuf>, IndexError> {
+    let mut out = Vec::new();
+    if let Some(work) = index.setting(index::SETTING_WORKSPACE)?.filter(|s| !s.trim().is_empty()) {
+        out.push(PathBuf::from(work.trim()));
+    }
+    match dest {
+        Some(d) => out.push(d.to_path_buf()),
+        None => {
+            if let Some(d) = index.setting(index::SETTING_DESTINATION)?.filter(|s| !s.trim().is_empty()) {
+                out.push(PathBuf::from(d.trim()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What the index holds of one repository's history, for the comparison.
