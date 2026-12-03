@@ -94,17 +94,6 @@ pub fn feature(
             .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees")),
     };
     let name = project::slug(name);
-    // the new branch starts from the remote's base: bring it up to date first (best effort, offline still works)
-    match std::process::Command::new("git")
-        .arg("-C")
-        .arg(&path)
-        .args(["fetch", "--quiet", "origin"])
-        .status()
-    {
-        Ok(s) if s.success() => {}
-        _ => println!("no se pudo traer origin: la base es la última que se trajo"),
-    }
-    let repo = worktree::main_repository(&path)?;
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
         let v = worktree::consult(&repo, &name, kind, from, &root)?;
@@ -113,11 +102,12 @@ pub fn feature(
         }
         match &v.refusal {
             None => println!(
-                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}{}",
                 v.branch,
                 v.folder.display(),
                 v.base,
-                path.display()
+                path.display(),
+                from.map(|b| format!(" --from {b}")).unwrap_or_default()
             ),
             Some(why) => {
                 println!("no  {}: {why}", v.branch);

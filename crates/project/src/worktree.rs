@@ -89,11 +89,33 @@ pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
 #[must_use]
 pub fn start_point(repo: &Repository, base: &str) -> String {
     let remote = format!("origin/{base}");
-    if !base.starts_with("origin/") && repo.find_branch(&remote, BranchType::Remote).is_ok() {
+    // only a local branch is swapped for its remote: a tag, a commit or `origin/x` is taken as given
+    if repo.find_branch(base, BranchType::Local).is_ok()
+        && repo.find_branch(&remote, BranchType::Remote).is_ok()
+    {
         remote
     } else {
         base.to_owned()
     }
+}
+
+/// Brings `origin/<base>` up to date before a branch starts from it: one fetch of that branch alone, never prompting
+/// for credentials. Nothing is fetched for a base that is not a local branch or a repository without `origin`; a
+/// failed fetch leaves the last fetched state, which [`start_point`] then uses.
+fn fetch_base(repo: &Repository, base: &str) {
+    let Some(dir) = repo.workdir() else { return };
+    if repo.find_remote("origin").is_err() || repo.find_branch(base, BranchType::Local).is_err() {
+        return;
+    }
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["fetch", "--quiet", "--no-tags", "origin"])
+        .arg(format!("+refs/heads/{base}:refs/remotes/origin/{base}"))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(std::process::Stdio::null())
+        .status();
 }
 
 /// The branch new work starts from; see [`base_choice`]. Standing on a feature branch without `origin/HEAD`, `main`
@@ -338,6 +360,7 @@ pub fn start_kind(
     from: Option<&str>,
     root: &Path,
 ) -> Result<Feature, ProjectError> {
+    fetch_base(repo, &from.map_or_else(|| base_branch(repo), str::to_owned));
     let v = consult(repo, name, kind, from, root)?;
     if let Some(why) = v.refusal {
         return Err(ProjectError::WorktreeRule(why));
