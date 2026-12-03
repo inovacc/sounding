@@ -493,9 +493,12 @@ export function App() {
       if (r.found > 0) {
         // Organizar: does the folder hold projects with more than one copy? Read-only; a failure here never blocks the scan.
         try {
+          const mine = ++reportReads.current;
           const report = await api.duplicatesReport();
-          setOrganizeReport(report);
-          setOrganizeError(null);
+          if (mine === reportReads.current) {
+            setOrganizeReport(report);
+            setOrganizeError(null);
+          }
           const count = projectsUnder(report, picked).length;
           if (count > 0) setSuggestion({ folder: picked, count });
         } catch (e) {
@@ -549,9 +552,8 @@ export function App() {
     }
   }, []);
 
-  // The folders saved in Configuración decide which copy is canonical: an open Organizar reads its report again.
+  // The folders saved in Configuración decide which copy is canonical: the report is read again, open or not.
   useEffect(() => {
-    if (!organizeOpen) return;
     // The old report is dropped at once, and only the answer to the latest save is shown (Codex review of PR #34,
     // pass 24): a failed or late read never leaves a copy labelled canonical by folders that are no longer saved.
     let live = true;
@@ -571,7 +573,7 @@ export function App() {
       live = false;
       window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
     };
-  }, [organizeOpen]);
+  }, []);
 
   const runSearch = useCallback(() => {
     const q = query.trim();
