@@ -79,9 +79,12 @@ export function PlanSection() {
       destNow.current = saved.repositories ?? "";
       setDest(saved.repositories ?? "");
       setPlan(null);
-      setOutcome(null);
-      setProgress(null);
-      setError(null);
+      // A running apply keeps its progress, and shows its outcome when it ends.
+      if (applyingTo.current === null) {
+        setOutcome(null);
+        setProgress(null);
+        setError(null);
+      }
     };
     window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
     return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
@@ -100,8 +103,6 @@ export function PlanSection() {
     let unlisten: (() => void) | undefined;
     listen<{ kind: string; key: string; n?: number; total?: number; step?: string }>("organize-apply", (e) => {
       const p = e.payload;
-      // Progress of an apply to a destination that is no longer the one shown stays off screen.
-      if (applyingTo.current !== destNow.current) return;
       setProgress((prev) =>
         p.kind === "project"
           ? { n: p.n ?? 0, total: p.total ?? 0, key: p.key, step: null }
@@ -141,14 +142,15 @@ export function PlanSection() {
     setProgress(null);
     try {
       const outcome = await api.organizeApply(dest);
-      if (destNow.current === dest && saves.current === gen) setOutcome(outcome);
+      // What an apply wrote is always shown, with its destination, even after a save (Codex review of PR #34, pass 17).
+      setOutcome(outcome);
       const answer = await api.organizePlan(dest);
       if (destNow.current === dest && saves.current === gen) {
         setPlan(answer);
         setPlanDest(dest);
       }
     } catch (e) {
-      if (destNow.current === dest && saves.current === gen) setError(errorText(e));
+      setError(destNow.current === dest ? errorText(e) : `Aplicar en ${dest}: ${errorText(e)}`);
     } finally {
       applyingTo.current = null;
       setApplying(false);
@@ -163,7 +165,7 @@ export function PlanSection() {
   const problems = outcome ? outcome.projects.filter((p) => p.error || p.conflicts.length > 0) : [];
   const idle = !planning && !applying;
   // An apply to an older destination keeps the buttons off (one apply at a time) but is not shown as this one's.
-  const applyingHere = applying && applyingTo.current === dest;
+  const applyingHere = applying;
 
   return (
     <>
@@ -188,7 +190,7 @@ export function PlanSection() {
       {error && <div className="t-body-sm err pad">{error}</div>}
       {applyingHere && (
         <div className="t-body-sm muted pad" role="status">
-          {progress ? `Proyecto ${progress.n} de ${progress.total}: ${progress.key}${progress.step ? ` · ${progress.step}` : ""}` : "Empezando…"}
+          {applyingTo.current && applyingTo.current !== dest ? `Aplicando en ${applyingTo.current} (el plan de antes del cambio) · ` : ""}{progress ? `Proyecto ${progress.n} de ${progress.total}: ${progress.key}${progress.step ? ` · ${progress.step}` : ""}` : "Empezando…"}
         </div>
       )}
       {outcome && (
