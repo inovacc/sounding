@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api, errorText, type LumiImage, type LumiTurn, type UploadRow } from "./api";
 import { MessageActions } from "panel";
 import { AgentStepView, stepContext, type AgentStep, type StepHandlers } from "./AgentSession";
@@ -105,12 +106,20 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     };
   }, [conversationKey]);
   const voice = useVoice(useCallback((text: string) => setDraft((d) => (d.trim() ? `${d.trimEnd()} ${text}` : text).slice(0, MAX_CHARS)), []));
-  // a dictation the platform rejects makes the app drop a session key: read both key states when one ends
+  // the app announces every change of the key in use (taken for the session, stored, dropped after a 401)
   useEffect(() => {
-    if (voice.status !== "idle") return;
-    api.lumiStatus().then(setConfigured, () => undefined);
-    api.lumiKeySessionOnly().then(setSessionOnly, () => undefined);
-  }, [voice.status]);
+    let live = true;
+    let unlisten: (() => void) | undefined;
+    const read = () => {
+      api.lumiStatus().then((present) => live && setConfigured(present), () => undefined);
+      api.lumiKeySessionOnly().then((only) => live && setSessionOnly(only), () => undefined);
+    };
+    listen("lumi-key-state", read).then((u) => (live ? (unlisten = u) : u()));
+    return () => {
+      live = false;
+      unlisten?.();
+    };
+  }, []);
 
   // A file dropped anywhere on the window while Lumi is open rides with the next question.
   useEffect(() => {

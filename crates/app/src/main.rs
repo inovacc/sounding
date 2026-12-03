@@ -1715,6 +1715,7 @@ fn main() {
             tauri::WebviewWindowBuilder::from_config(app.handle(), main_config)?
                 .visible(false)
                 .build()?;
+            lumi::attach_window(app.handle().clone());
             splash::start_safety_timer(app.handle().clone());
             Ok(())
         })

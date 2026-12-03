@@ -80,7 +80,18 @@ pub(crate) fn send(
     kinds: &[&str],
 ) -> Result<Reply, Failure> {
     let index = INDEX.get().ok_or(Failure::Audit)?;
-    send_with(index, request, route, model, body, kinds)
+    // kept to tell Lumi which key the platform refused; never logged
+    let authorization = request
+        .try_clone()
+        .and_then(|request| request.build().ok())
+        .and_then(|request| request.headers().get(reqwest::header::AUTHORIZATION).cloned());
+    let reply = send_with(index, request, route, model, body, kinds);
+    if let (Ok(reply), Some(authorization)) = (&reply, &authorization)
+        && reply.status == 401
+    {
+        crate::lumi::authorization_rejected(authorization.as_bytes());
+    }
+    reply
 }
 
 fn send_with(

@@ -167,6 +167,7 @@ pub(crate) fn save_credential(api_key: &str) -> Result<(), String> {
     if let Ok(mut held) = SESSION_KEY.lock() {
         *held = None;
     }
+    key_state_changed();
     Ok(())
 }
 
@@ -195,6 +196,32 @@ fn session_key() -> Option<String> {
     SESSION_KEY.lock().ok().and_then(|key| key.clone())
 }
 
+/// The application's handle, to tell the window when the key in use changes.
+static WINDOW: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// Gives this module the handle it announces key changes through.
+pub(crate) fn attach_window(app: AppHandle) {
+    let _ = WINDOW.set(app);
+}
+
+/// Tells the window to read the key states again: a session key was taken, replaced or dropped.
+fn key_state_changed() {
+    use tauri::Emitter as _;
+    if let Some(app) = WINDOW.get() {
+        let _ = app.emit("lumi-key-state", ());
+    }
+}
+
+/// A request the platform answered 401 carried this `Authorization` header: when its key is the session's, drop it.
+pub(crate) fn authorization_rejected(header: &[u8]) {
+    if let Some(key) = std::str::from_utf8(header)
+        .ok()
+        .and_then(|header| header.strip_prefix("Bearer "))
+    {
+        forget_session_key(key);
+    }
+}
+
 /// Whether the key in use is held only in memory, because the Credential Manager would not keep it.
 pub(crate) fn session_only() -> bool {
     session_key().is_some()
@@ -202,10 +229,15 @@ pub(crate) fn session_only() -> bool {
 
 /// Drops the session's key when it is `rejected`.
 fn forget_session_key(rejected: &str) {
-    if let Ok(mut held) = SESSION_KEY.lock()
-        && held.as_deref() == Some(rejected)
-    {
-        *held = None;
+    let dropped = SESSION_KEY.lock().is_ok_and(|mut held| {
+        let same = held.as_deref() == Some(rejected);
+        if same {
+            *held = None;
+        }
+        same
+    });
+    if dropped {
+        key_state_changed();
     }
 }
 
@@ -355,6 +387,7 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
             if let Ok(mut held) = SESSION_KEY.lock() {
                 *held = None;
             }
+            key_state_changed();
             SetupResult::Stored
         }
         Err(error) => {
@@ -364,6 +397,8 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
             match SESSION_KEY.lock() {
                 Ok(mut held) => {
                     *held = Some(key.0.clone());
+                    drop(held);
+                    key_state_changed();
                     SetupResult::StoredForSession
                 }
                 Err(_) => SetupResult::Unreachable,
