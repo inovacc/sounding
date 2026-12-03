@@ -260,6 +260,29 @@ fn check_repository_folders(
     Ok((repositories, workspace))
 }
 
+/// `folder` as the disk resolves it: its deepest existing ancestor canonicalized (junctions and links followed), the
+/// missing steps after it appended, in the plain `D:\…` form (no `\\?\`). `None` when no ancestor can be resolved.
+fn real_folder(folder: &str) -> Option<String> {
+    let path = std::path::Path::new(folder);
+    let mut rest = Vec::new();
+    let mut at = Some(path);
+    while let Some(p) = at {
+        if let Ok(real) = std::fs::canonicalize(p) {
+            let mut real = real.to_string_lossy().into_owned();
+            if let Some(plain) = real.strip_prefix(r"\\?\") {
+                real = plain.to_owned();
+            }
+            for step in rest.iter().rev() {
+                real = format!("{}\\{step}", real.trim_end_matches('\\'));
+            }
+            return Some(real);
+        }
+        rest.push(p.file_name()?.to_string_lossy().into_owned());
+        at = p.parent();
+    }
+    None
+}
+
 /// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
 /// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.
 #[tauri::command]
@@ -274,6 +297,13 @@ fn set_repository_folders(
     })?;
     let (repositories, workspace) =
         check_repository_folders(repositories, workspace, &roots, |f| std::path::Path::new(f).is_dir())?;
+    // The same check on the folders as the disk resolves them: a junction or a link on the way (`D:\alias` pointing at
+    // an indexed repository) would otherwise slip past the comparison of spellings (Codex review of PR #34).
+    let real_roots: Vec<String> = roots.iter().filter_map(|r| real_folder(r)).collect();
+    let real = |f: &str| if f.is_empty() { String::new() } else { real_folder(f).unwrap_or_else(|| f.to_owned()) };
+    check_repository_folders(&real(&repositories), &real(&workspace), &real_roots, |f| {
+        std::path::Path::new(f).is_dir()
+    })?;
     // Both are valid before either is created, so a refused save leaves nothing behind.
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
@@ -1875,6 +1905,18 @@ mod repository_folder_tests {
         super::check_repository_folders(repositories, workspace, &indexed, |f| {
             [r"B:\platform", r"B:\platform\existing"].contains(&f)
         })
+    }
+
+    #[test]
+    fn a_missing_folder_resolves_through_its_deepest_existing_ancestor() {
+        let base = std::env::temp_dir();
+        let real_base = super::real_folder(&base.to_string_lossy()).expect("the temp folder resolves");
+        assert!(!real_base.starts_with(r"\\?\"), "plain form: {real_base}");
+        let missing = base.join("sounding-not-there").join("deeper");
+        assert_eq!(
+            super::real_folder(&missing.to_string_lossy()),
+            Some(format!("{}\\sounding-not-there\\deeper", real_base.trim_end_matches('\\')))
+        );
     }
 
     #[test]
