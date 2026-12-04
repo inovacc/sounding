@@ -180,6 +180,203 @@ pub(crate) fn forget(token_sha256: &str) -> bool {
     forgotten
 }
 
+/// One row of `/links` (operator, 2026-12-04): a Lumi instance on this machine or an agent paired with this one.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Link {
+    /// The name the instance gives in its registry entry, or the paired agent's name.
+    pub(crate) name: String,
+    /// Its registry entry's instance id; `None` for a paired agent with no entry.
+    pub(crate) instance: Option<String>,
+    /// Its local endpoint answers now.
+    pub(crate) active: bool,
+    /// Paired with this instance.
+    pub(crate) paired: bool,
+    /// Its request to pair waits for the person now (the code is in the panel).
+    pub(crate) waiting: bool,
+}
+
+/// A registry entry of another instance, as the file states it (a hint, never trust: spec `14` section 8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) instance: String,
+    pub(crate) name: String,
+    pub(crate) pipe: String,
+    pub(crate) started_at: u64,
+}
+
+/// An entry's `started_at` in seconds since the Unix epoch. Spec `14` section 8 does not fix its type and the hosts
+/// differ (seen 2026-12-04 in the registry: seconds as a number, and RFC 3339 text with or without a fraction and with
+/// `Z` or `+00:00`), so both are read. Anything else is `None`.
+fn started_seconds(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| rfc3339_seconds(v.as_str()?))
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)` as seconds since the Unix epoch; `None` for any other text or a time
+/// before the epoch.
+fn rfc3339_seconds(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    let num = |from: usize, len: usize| -> Option<i64> {
+        let part = s.get(from..from.checked_add(len)?)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let (y, mo, d, h, mi, se) = (
+        num(0, 4)?,
+        num(5, 2)?,
+        num(8, 2)?,
+        num(11, 2)?,
+        num(14, 2)?,
+        num(17, 2)?,
+    );
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &frac[digits..];
+    }
+    let offset = match rest.as_bytes() {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let (oh, om) = (num(s.len() - 5, 2)?, num(s.len() - 2, 2)?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let o = oh * 3600 + om * 60;
+            if *sign == b'+' { o } else { -o }
+        }
+        _ => return None,
+    };
+    // Days from the civil date (Howard Hinnant's days_from_civil), proleptic Gregorian.
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(h * 3600 + mi * 60 + se)?
+        .checked_sub(offset)?;
+    u64::try_from(secs).ok()
+}
+
+/// The registry's entries other than instance `own`, newest first. An unreadable or partial file is skipped.
+pub(crate) fn entries(dir: &std::path::Path, own: &str) -> Vec<Entry> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Entry> = read
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter_map(|v| {
+            Some(Entry {
+                instance: v["instance"].as_str()?.to_owned(),
+                name: v["name"].as_str()?.trim().to_owned(),
+                pipe: v["pipe"].as_str()?.to_owned(),
+                started_at: started_seconds(&v["started_at"]).unwrap_or(0),
+            })
+        })
+        .filter(|e| e.instance != own && !e.name.is_empty() && e.pipe.starts_with(r"\\.\pipe\"))
+        .collect();
+    out.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then(a.instance.cmp(&b.instance))
+    });
+    out
+}
+
+/// The rows of `/links`: one per name, from the registry's entries (each with whether its endpoint answered), the
+/// paired agents and the names waiting to pair. A name with several entries (a host restarted, an entry left by a
+/// crash) shows the entry that answered, else the newest. Names compare without case. Ordered by name.
+pub(crate) fn merge_links(
+    probed: &[(Entry, bool)],
+    peers: &[Peer],
+    waiting: &[String],
+) -> Vec<Link> {
+    let key = |s: &str| s.to_lowercase();
+    let mut rows: Vec<Link> = Vec::new();
+    for (entry, active) in probed {
+        match rows.iter_mut().find(|r| key(&r.name) == key(&entry.name)) {
+            Some(row) if *active && !row.active => {
+                row.instance = Some(entry.instance.clone());
+                row.active = true;
+            }
+            Some(_) => {}
+            None => rows.push(Link {
+                name: entry.name.clone(),
+                instance: Some(entry.instance.clone()),
+                active: *active,
+                paired: false,
+                waiting: false,
+            }),
+        }
+    }
+    let mut mark =
+        |name: &str, paired: bool| match rows.iter_mut().find(|r| key(&r.name) == key(name)) {
+            Some(row) if paired => row.paired = true,
+            Some(row) => row.waiting = true,
+            None => rows.push(Link {
+                name: name.to_owned(),
+                instance: None,
+                active: false,
+                paired,
+                waiting: !paired,
+            }),
+        };
+    for p in peers {
+        mark(&p.agent, true);
+    }
+    for w in waiting {
+        mark(w, false);
+    }
+    rows.sort_by_key(|r| key(&r.name));
+    rows
+}
+
+/// Whether the local endpoint `pipe` answers: it accepts a connection now, or all its instances are busy. The
+/// connection is closed at once (spec `14` section 4.1 step 1, "whose local endpoint answers").
+async fn answers(pipe: &str) -> bool {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    match tokio::net::windows::named_pipe::ClientOptions::new().open(pipe) {
+        Ok(_) => true,
+        Err(e) => e.raw_os_error() == Some(ERROR_PIPE_BUSY),
+    }
+}
+
+/// `/links`: the Lumi instances of this machine other than `own`, the agents paired with this one, and those
+/// waiting to pair.
+pub(crate) async fn links(own: &str) -> Vec<Link> {
+    let found = registry_dir().map(|d| entries(&d, own)).unwrap_or_default();
+    let mut probed = Vec::with_capacity(found.len());
+    for e in found {
+        let active = answers(&e.pipe).await;
+        probed.push((e, active));
+    }
+    let (peers, waiting) = book()
+        .as_ref()
+        .map_or_else(Default::default, |b| (b.peers(), b.waiting(Instant::now())));
+    merge_links(&probed, &peers, &waiting)
+}
+
 pub(crate) fn step(app: &AppHandle, session: &str, agent: &str, kind: &str, extra: Value) {
     let mut v = json!({ "session": session, "agent": agent, "kind": kind });
     if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
@@ -607,5 +804,135 @@ mod tests {
         assert!(!valid_name("Sounding"));
         assert!(!valid_name("You"));
         assert!(!valid_name(""));
+    }
+
+    fn entry(instance: &str, name: &str, started_at: u64) -> Entry {
+        Entry {
+            instance: instance.into(),
+            name: name.into(),
+            pipe: format!(r"\\.\pipe\lumi-{instance}"),
+            started_at,
+        }
+    }
+
+    fn peer(agent: &str) -> Peer {
+        Peer {
+            agent: agent.into(),
+            token_sha256: format!("h-{agent}"),
+            created_at: 1,
+            last_seen: 1,
+        }
+    }
+
+    #[test]
+    fn the_registry_lists_the_others_newest_first_and_skips_its_own_and_broken_entries() {
+        let dir = std::env::temp_dir().join(format!("sounding-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let write = |file: &str, body: Value| {
+            std::fs::write(dir.join(file), body.to_string()).expect("write")
+        };
+        write(
+            "me.json",
+            json!({ "instance": "ME", "name": "sounding", "pipe": r"\\.\pipe\lumi-ME", "started_at": 9 }),
+        );
+        write(
+            "a.json",
+            json!({ "instance": "A", "name": "casement", "pipe": r"\\.\pipe\lumi-A", "started_at": 5 }),
+        );
+        write(
+            "b.json",
+            json!({ "instance": "B", "name": "motus", "pipe": r"\\.\pipe\lumi-B", "started_at": 7 }),
+        );
+        write(
+            "c.json",
+            json!({ "instance": "C", "name": "x", "pipe": "C:/not-a-pipe", "started_at": 8 }),
+        );
+        write(
+            "d.json",
+            json!({ "instance": "D", "pipe": r"\\.\pipe\lumi-D" }),
+        );
+        std::fs::write(dir.join("e.json"), "{ half").expect("write");
+        std::fs::write(dir.join("f.txt"), "{}").expect("write");
+        let got: Vec<String> = entries(&dir, "ME")
+            .into_iter()
+            .map(|e| e.instance)
+            .collect();
+        assert_eq!(got, ["B", "A"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn started_at_is_read_as_seconds_or_rfc3339_text() {
+        assert_eq!(
+            started_seconds(&json!(1_796_375_442_u64)),
+            Some(1_796_375_442)
+        );
+        assert_eq!(started_seconds(&json!("1970-01-01T00:00:00Z")), Some(0));
+        assert_eq!(
+            started_seconds(&json!("2026-12-04T12:36:16Z")),
+            Some(1_796_387_776)
+        );
+        assert_eq!(
+            started_seconds(&json!("2026-11-26T19:28:35.111661200+00:00")),
+            Some(1_795_721_315)
+        );
+        assert_eq!(
+            started_seconds(&json!("2026-12-04T09:36:16-03:00")),
+            Some(1_796_387_776)
+        );
+        assert_eq!(
+            started_seconds(&json!("2000-02-29T00:00:00Z")),
+            Some(951_782_400)
+        );
+        for bad in [
+            "",
+            "-",
+            "Z",
+            "2026-12-04",
+            "2026-12-04T12:36:16",
+            "2026-13-04T12:36:16Z",
+            "2026-12-04T24:00:00Z",
+            "2026-12-04T12:36:16.Z",
+            "2026-12-04T12:36:16+0000",
+            "1969-12-31T23:59:59Z",
+            "２026-12-04T12:36:16Z",
+        ] {
+            assert_eq!(started_seconds(&json!(bad)), None, "{bad}");
+        }
+        assert_eq!(started_seconds(&json!(-1)), None);
+        assert_eq!(started_seconds(&Value::Null), None);
+    }
+
+    #[test]
+    fn links_merge_entries_pairings_and_waiting_by_name() {
+        let probed = [
+            (entry("C2", "Casement", 9), false), // a newer entry left by a crash
+            (entry("C1", "casement", 5), true),
+            (entry("M1", "motus", 4), false),
+        ];
+        let rows = merge_links(
+            &probed,
+            &[peer("casement"), peer("claude-code")],
+            &["motus".into(), "hubx".into()],
+        );
+        let link =
+            |name: &str, instance: Option<&str>, active: bool, paired: bool, waiting: bool| Link {
+                name: name.into(),
+                instance: instance.map(Into::into),
+                active,
+                paired,
+                waiting,
+            };
+        assert_eq!(
+            rows,
+            [
+                link("Casement", Some("C1"), true, true, false),
+                link("claude-code", None, false, true, false),
+                link("hubx", None, false, false, true),
+                link("motus", Some("M1"), false, false, true),
+            ]
+        );
+        assert!(merge_links(&[], &[], &[]).is_empty());
     }
 }

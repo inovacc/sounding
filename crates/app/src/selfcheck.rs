@@ -116,6 +116,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Agentes: rechazar un emparejamiento",
     ),
     ("ventana:agent_peers", "Agentes emparejados"),
+    ("ventana:lumi_links", "Lumi: /links, instancias y agentes vinculados"),
     ("ventana:agent_forget", "Agentes: olvidar"),
     ("ventana:agent_clock", "Agentes: reloj de la persona"),
     ("ventana:agent_focus", "Agentes: repositorio abierto"),
@@ -1305,6 +1306,15 @@ pub(crate) async fn run(
                     }
                 }
                 "ventana:agent_peers" => pass(format!("{} agentes emparejados", crate::agent_peers().len())),
+                "ventana:lumi_links" => match crate::lumi_links(state()).await {
+                    Ok(rows) => pass(format!(
+                        "{} filas: {} activas, {} vinculadas",
+                        rows.len(),
+                        rows.iter().filter(|l| l.active).count(),
+                        rows.iter().filter(|l| l.paired).count()
+                    )),
+                    Err(e) => fail(e),
+                },
                 "ventana:ua_ai_status" => match crate::ua_ai_status(state(), r.id) {
                     Ok(s) => pass(match (&s.client, s.allowed) {
                         (Some(c), _) => format!("repositorio de un cliente ({c}): sin IA"),
