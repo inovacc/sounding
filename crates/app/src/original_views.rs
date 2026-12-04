@@ -410,8 +410,25 @@ fn gateway_failure(err: &serve::Error) -> String {
             "El puerto {port} ya está en uso (¿otra copia de Sounding abierta?): las vistas \
              originales no están disponibles en esta copia."
         ),
+        // On Windows a listener bound with SO_EXCLUSIVEADDRUSE answers WSAEACCES, the same code
+        // as a reserved port; `serve` reports it as `Bind`, so the sentence names both.
+        serve::Error::Bind { addr, source }
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            format!(
+                "El puerto {} está ocupado o reservado por Windows: las vistas originales no \
+                 están disponibles en esta copia.",
+                addr.port()
+            )
+        }
         other => format!("No se pudo abrir la pasarela de las vistas originales: {other}"),
     }
+}
+
+/// Logs why the gateway did not start and keeps it, so every view of the tab answers it.
+fn record_failure(err: &serve::Error) {
+    eprintln!("original views: the gateway did not start: {err}");
+    *gateway_failed() = Some(gateway_failure(err));
 }
 
 /// Starts the gateway. When it cannot (port 5180 taken), the typed error is logged and kept, and
@@ -420,10 +437,7 @@ pub(crate) fn start_gateway() {
     tauri::async_runtime::spawn(async {
         match bind_gateway(GATEWAY_PORT).await {
             Ok(server) => server.run(Gateway, std::future::pending()).await,
-            Err(err) => {
-                eprintln!("original views: the gateway did not start: {err}");
-                *gateway_failed() = Some(gateway_failure(&err));
-            }
+            Err(err) => record_failure(&err),
         }
     });
 }
@@ -535,15 +549,46 @@ where
     Ok(Response::from_parts(parts, Either::Right(body)))
 }
 
+/// The headers that belong to one connection (RFC 9110 §7.6.1): the ones `Connection` names, then
+/// the standard set. Each leg of the gateway has its own connection and hyper writes its framing,
+/// so a message's `Transfer-Encoding` is dropped, and with it any `Content-Length` it overrides.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<String> = headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in &named {
+        headers.remove(name.as_str());
+    }
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        headers.remove(http::header::CONTENT_LENGTH);
+    }
+    for hop in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(hop);
+    }
+}
+
 /// Addresses the request to the viewer: its Host, and the gateway's own Origin/Referer turned into
 /// the viewer's, which its loopback checks require. Any other Origin passes unchanged and the
 /// viewer refuses it as before (`serve` already refuses an Origin that is not the gateway's).
 fn address_to_viewer(headers: &mut HeaderMap, port: u16) {
     let from = format!("http://127.0.0.1:{GATEWAY_PORT}");
     let to = format!("http://127.0.0.1:{port}");
-    for hop in ["connection", "keep-alive", "proxy-connection"] {
-        headers.remove(hop);
-    }
+    strip_hop_by_hop(headers);
     if let Ok(host) = HeaderValue::from_str(&format!("127.0.0.1:{port}")) {
         headers.insert(HOST, host);
     }
@@ -569,9 +614,8 @@ fn address_to_viewer(headers: &mut HeaderMap, port: u16) {
 /// Lets Sounding frame the viewer and keeps the browser from caching one repository's answers for
 /// another.
 fn shape_for_frame(headers: &mut HeaderMap) {
-    for gone in ["x-frame-options", "connection", "keep-alive"] {
-        headers.remove(gone);
-    }
+    strip_hop_by_hop(headers);
+    headers.remove("x-frame-options");
     let policies: Vec<String> = headers
         .get_all(CONTENT_SECURITY_POLICY)
         .iter()
@@ -685,7 +729,15 @@ mod tests {
                 "{err:?}"
             );
 
-            *gateway_failed() = Some(gateway_failure(&err));
+            /// Clears the process-wide failure whatever the test's outcome.
+            struct Cleared;
+            impl Drop for Cleared {
+                fn drop(&mut self) {
+                    *gateway_failed() = None;
+                }
+            }
+            let _cleared = Cleared;
+            record_failure(&err);
             let shown = unavailable().expect("the tab shows no failure");
             let shown = serde_json::to_value(&shown).unwrap();
             assert_eq!(shown["state"], "failed");
@@ -694,8 +746,44 @@ mod tests {
                 step.contains(&format!("El puerto {port} ya está en uso")),
                 "{step}"
             );
-            *gateway_failed() = None;
         });
+    }
+
+    /// Windows' exclusive listener answers WSAEACCES, which `serve` reports as `Bind`: the tab
+    /// still names the port as taken or reserved, not a generic failure.
+    #[test]
+    fn an_exclusively_held_port_is_named_in_the_tab() {
+        let err = serve::Error::Bind {
+            addr: ([127, 0, 0, 1], GATEWAY_PORT).into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let step = gateway_failure(&err);
+        assert!(
+            step.starts_with(&format!(
+                "El puerto {GATEWAY_PORT} está ocupado o reservado"
+            )),
+            "{step}"
+        );
+    }
+
+    #[test]
+    fn connection_scoped_headers_do_not_cross_the_gateway() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "connection",
+            HeaderValue::from_static("keep-alive, X-Secret"),
+        );
+        headers.insert("x-secret", HeaderValue::from_static("1"));
+        headers.insert("te", HeaderValue::from_static("trailers"));
+        headers.insert("trailer", HeaderValue::from_static("x-sum"));
+        headers.insert("upgrade", HeaderValue::from_static("websocket"));
+        headers.insert("proxy-authorization", HeaderValue::from_static("basic x"));
+        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        headers.insert("content-length", HeaderValue::from_static("5"));
+        headers.insert("accept", HeaderValue::from_static("*/*"));
+        strip_hop_by_hop(&mut headers);
+        let left: Vec<&str> = headers.keys().map(http::HeaderName::as_str).collect();
+        assert_eq!(left, ["accept"]);
     }
 
     /// The gateway's forwarding, against a real viewer stand-in: the request reaches it addressed
@@ -719,8 +807,12 @@ mod tests {
                 }
                 fn call(&mut self, request: Request<Incoming>) -> Self::Future {
                     Box::pin(async move {
+                        let hops: Vec<&str> = ["x-secret", "te", "upgrade", "proxy-authorization"]
+                            .into_iter()
+                            .filter(|name| request.headers().contains_key(*name))
+                            .collect();
                         let seen = format!(
-                            "{} {} host={:?} origin={:?} referer={:?} body=",
+                            "{} {} host={:?} origin={:?} referer={:?} hops={hops:?} body=",
                             request.method(),
                             request.uri(),
                             request.headers().get(HOST),
@@ -732,6 +824,8 @@ mod tests {
                             [seen.as_bytes(), &body].concat(),
                         )));
                         let headers = answer.headers_mut();
+                        headers.insert("connection", HeaderValue::from_static("x-hop"));
+                        headers.insert("x-hop", HeaderValue::from_static("1"));
                         headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
                         headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
                         headers.insert(
@@ -753,24 +847,38 @@ mod tests {
                 .header(HOST, format!("127.0.0.1:{GATEWAY_PORT}"))
                 .header(ORIGIN, format!("http://127.0.0.1:{GATEWAY_PORT}"))
                 .header(REFERER, format!("http://127.0.0.1:{GATEWAY_PORT}/?repo=1"))
+                .header("connection", "x-secret")
+                .header("x-secret", "1")
+                .header("te", "trailers")
+                .header("upgrade", "websocket")
+                .header("proxy-authorization", "basic x")
+                .header("transfer-encoding", "chunked")
                 .body(Full::new(Bytes::from_static(b"payload")))
                 .unwrap();
-            let answer = forward(request, port).await.unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(10), forward(request, port))
+                .await
+                .expect("the viewer answered in time")
+                .unwrap();
             assert_eq!(answer.status(), StatusCode::OK);
             assert!(!answer.headers().contains_key("x-frame-options"));
+            assert!(!answer.headers().contains_key("x-hop"));
             assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
             assert_eq!(
                 answer.headers()[CONTENT_SECURITY_POLICY],
                 format!("default-src 'self'; {FRAME_ANCESTORS}").as_str()
             );
-            let text = answer.into_body().collect().await.unwrap().to_bytes();
+            let text = tokio::time::timeout(Duration::from_secs(10), answer.into_body().collect())
+                .await
+                .expect("the body arrived in time")
+                .unwrap()
+                .to_bytes();
             let text = String::from_utf8_lossy(&text);
             assert_eq!(
                 text,
                 format!(
                     "POST /api/x?y=1 host=Some(\"127.0.0.1:{port}\") \
                  origin=Some(\"http://127.0.0.1:{port}\") \
-                 referer=Some(\"http://127.0.0.1:{port}/?repo=1\") body=payload"
+                 referer=Some(\"http://127.0.0.1:{port}/?repo=1\") hops=[] body=payload"
                 )
             );
         });
