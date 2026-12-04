@@ -412,16 +412,12 @@ pub fn start_kind(
             }
         };
         let b = repo.branch(&branch_name, &tip, true)?;
-        if repo
-            .find_branch(&format!("origin/{branch_name}"), BranchType::Remote)
-            .is_ok()
-        {
-            let mut cfg = repo.config()?;
-            cfg.set_str(&format!("branch.{branch_name}.remote"), "origin")?;
-            cfg.set_str(
-                &format!("branch.{branch_name}.merge"),
-                &format!("refs/heads/{branch_name}"),
-            )?;
+        // No upstream: a reopened worktree equal to its remote would read as finished at once (pushed and clean),
+        // and any `--finish` would take it away from the session that just opened it (BUG-120). The first
+        // `git push -u` sets it again.
+        let mut cfg = repo.config()?;
+        for key in ["remote", "merge"] {
+            let _ = cfg.remove(&format!("branch.{branch_name}.{key}")); // absent is fine
         }
         b
     } else {
@@ -1317,6 +1313,44 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_finished_worktree_a_process_holds_is_locked_and_does_not_close_the_repository() {
+        // BUG-121: motus's merged worktree was held by a process; `--finish` could not remove it and every new
+        // branch of the repository was refused because of it
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let base = scratch("held-open");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        pushed(&repo, "feat/one");
+        assert!(list(&repo).expect("list")[0].finished());
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(f.path.join("a.txt"))
+            .expect("hold");
+
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert!(acts.done.iter().all(|a| a.class != "worktree"), "{acts:#?}");
+        assert!(acts.refused.iter().any(|r| r.reason.contains("queda bloqueado")), "{acts:#?}");
+        assert!(f.path.join("a.txt").is_file(), "nothing deleted while held");
+        let status = repo.find_worktree(&f.name).expect("wt").is_locked().expect("lock");
+        assert_eq!(
+            status,
+            git2::WorktreeLockStatus::Locked(Some(crate::janitor::HELD_LOCK.to_owned()))
+        );
+        let v = consult(&repo, "two", "feat", None, &root).expect("consult");
+        assert_eq!(v.refusal, None, "the held one no longer closes the repository");
+
+        // freed: the next finish lifts Sounding's lock and removes it
+        drop(hold);
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert!(acts.done.iter().any(|a| a.class == "worktree"), "{acts:#?}");
+        assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn sounding_answers_whether_a_branch_may_be_made_and_makes_it_under_its_kind() {
         let base = scratch("consult");
@@ -1360,6 +1394,11 @@ mod tests {
         drop(wt);
         let work = tip_of(&repo, "feat/net", BranchType::Local);
         repo.reference("refs/remotes/origin/feat/net", work, true, "t").expect("ref");
+        // pushed with -u before the cut: the branch carries an upstream
+        let mut cfg = repo.config().expect("cfg");
+        cfg.set_str("branch.feat/net.remote", "origin").expect("cfg");
+        cfg.set_str("branch.feat/net.merge", "refs/heads/feat/net").expect("cfg");
+        drop(cfg);
         cut(&repo, &f);
 
         let v = consult(&repo, "net", "feat", None, &root).expect("consult");
@@ -1368,15 +1407,13 @@ mod tests {
         assert_eq!(again.branch.as_deref(), Some("feat/net"));
         assert!(again.path.join("n.txt").is_file(), "the branch's work is checked out");
         assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), work);
-        let cfg = repo.config().expect("cfg");
-        assert_eq!(cfg.get_string("branch.feat/net.remote").expect("remote"), "origin");
 
-        // held by a worktree now: not reopened twice (here the policy speaks first: the reopened worktree is pushed
-        // and clean, so it counts as finished)
+        // BUG-120: equal to its remote, the reopened worktree must not read as finished, or any `--finish` takes it
+        let open = list(&repo).expect("list");
+        assert!(open.iter().all(|f| !f.finished()), "{open:#?}");
+        // held by a worktree now: not reopened twice
         let twice = consult(&repo, "net", "feat", None, &root).expect("consult");
-        assert!(twice.refusal.is_some(), "{twice:#?}");
-        let held = reopen_tip(&repo, "feat/net", &list(&repo).expect("list"));
-        assert!(held.is_err_and(|w| w.contains("ya está abierta")));
+        assert!(twice.refusal.as_deref().is_some_and(|w| w.contains("ya está abierta")), "{twice:#?}");
         let _ = fs::remove_dir_all(base);
     }
 
