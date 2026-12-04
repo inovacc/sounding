@@ -45,7 +45,7 @@ const D: &str = "44444444-4444-4444-8444-444444444444";
 
 /// Four records: A in September, B in November, C in November with a later version D, and one with no event time.
 fn seeded() -> Store {
-    let mut s = Store::open(&scratch("seed")).unwrap();
+    let mut s = Store::open_with_key(&scratch("seed"), [7u8; 32]).unwrap();
     s.import(&record(A, "mail 1", "Kickoff of the mandate.", Some("2026-09-10T10:00:00Z"), "2026-12-01T00:00:00Z"), None)
         .unwrap();
     s.import(&record(B, "mail 2", "Scope agreed.", Some("2026-11-20T09:00:00Z"), "2026-12-01T00:00:00Z"), None).unwrap();
