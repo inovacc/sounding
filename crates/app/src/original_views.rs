@@ -464,6 +464,20 @@ impl Service<Request<Incoming>> for Gateway {
     }
 }
 
+/// Whether `copy` is still the selected repository: an answer read while the selection changed
+/// belongs to the previous repository and is not served.
+fn still_selected(copy: &Path) -> bool {
+    views().selected.as_deref() == Some(copy)
+}
+
+fn moved_on<B>() -> Response<Body<B>> {
+    local(
+        StatusCode::SERVICE_UNAVAILABLE,
+        TEXT,
+        "La selección cambió mientras se preparaba la respuesta.",
+    )
+}
+
 async fn answer(request: Request<Incoming>) -> Response<Body<Incoming>> {
     let (selected, upstream) = {
         let v = views();
@@ -487,6 +501,7 @@ async fn answer(request: Request<Incoming>) -> Response<Body<Incoming>> {
             return local(StatusCode::NOT_FOUND, TEXT, "");
         }
         return match tokio::fs::read(copy.join("graphify-out").join("graph.html")).await {
+            Ok(_) if !still_selected(&copy) => moved_on(),
             Ok(page) => local(StatusCode::OK, "text/html; charset=utf-8", page),
             Err(_) => local(
                 StatusCode::NOT_FOUND,
@@ -503,6 +518,7 @@ async fn answer(request: Request<Incoming>) -> Response<Body<Incoming>> {
         );
     };
     match forward(request, port).await {
+        Ok(_) if !still_selected(&copy) => moved_on(),
         Ok(answer) => answer,
         Err(err) => {
             eprintln!("original views: the CodeGraph viewer on port {port} did not answer: {err}");
@@ -764,6 +780,27 @@ mod tests {
                 "El puerto {GATEWAY_PORT} está ocupado o reservado"
             )),
             "{step}"
+        );
+    }
+
+    /// An answer read for one copy is not served once another copy is selected.
+    #[test]
+    fn an_answer_for_a_copy_no_longer_selected_is_not_served() {
+        struct Restored(Option<PathBuf>);
+        impl Drop for Restored {
+            fn drop(&mut self) {
+                views().selected = self.0.take();
+            }
+        }
+        let _restored = Restored(views().selected.take());
+        let (a, b) = (Path::new("copies/a"), Path::new("copies/b"));
+        views().selected = Some(a.to_owned());
+        assert!(still_selected(a));
+        views().selected = Some(b.to_owned());
+        assert!(!still_selected(a));
+        assert_eq!(
+            moved_on::<Incoming>().status(),
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
 
