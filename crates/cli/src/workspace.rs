@@ -1628,7 +1628,11 @@ mod tests {
         let forge = FakeForge::new(&remote, None, false);
         let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
         assert!(said.contains("no se pudo poner al día"), "{said}");
-        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        // origin/main holds the merged branch (BUG-115): the local branch goes, nothing of it is lost; the local
+        // main keeps its own commit for the person to settle
+        let r = git2::Repository::open(&dir).expect("open");
+        assert!(!has(&r, "feat/login"), "{said}");
+        assert!(r.revparse_single("main:local-only.txt").is_ok());
         let _ = fs::remove_dir_all(base);
     }
 
