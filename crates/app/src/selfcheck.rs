@@ -102,6 +102,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "plataforma:connectivity",
         "Lumi: conectividad con la plataforma",
     ),
+    (
+        "ventana:lumi_check_platform",
+        "Lumi: /doctor, conexión con la plataforma y diagnóstico",
+    ),
     ("ventana:lumi_configure_key", "Lumi: configurar la clave"),
     ("ventana:lumi_capture_screen", "Lumi: capturar la pantalla"),
     ("ventana:lumi_read_image", "Lumi: imagen pegada o soltada"),
@@ -1275,6 +1279,18 @@ pub(crate) async fn run(
                     Ok(()) => pass("HTTPS respondió HTTP 200 y status=ok; no valida la clave ni los modelos"),
                     Err(error) => fail(error.clone()),
                 },
+                "ventana:lumi_check_platform" => {
+                    let report = crate::lumi_check_platform().await;
+                    if report.ok {
+                        pass(format!("Conexión con la plataforma: {}", report.detail))
+                    } else {
+                        fail(format!(
+                            "{} (diagnóstico {})",
+                            report.detail,
+                            if report.diagnosis.is_some() { "adjunto" } else { "no disponible" }
+                        ))
+                    }
+                }
                 "ventana:lumi_read_image" => {
                     let file = std::env::temp_dir().join(format!("sounding-selfcheck-{}.png", std::process::id()));
                     let made = image::RgbImage::from_pixel(2, 2, image::Rgb([30, 120, 200])).save(&file);
