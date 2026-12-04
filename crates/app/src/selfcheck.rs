@@ -59,6 +59,16 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
     ("ventana:duplicates_report", "Organizar: copias repetidas"),
+    ("ventana:add_github_organization", "GitHub: agregar organización"),
+    ("ventana:attempt_r2_update", "Actualización"),
+    ("ventana:lumi_artifact_compare", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_create", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_export", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_patch", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_read", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_restore", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_update", "Lumi: artefactos"),
+    ("ventana:lumi_artifact_validate", "Lumi: artefactos"),
     ("ventana:organize_plan", "Organizar: plan"),
     ("ventana:organize_apply", "Organizar: aplicar"),
     ("ventana:organize_progress", "Organizar: barra de avance"),
@@ -197,6 +207,9 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("lumi:knowledge_map", "Lumi: herramienta propia"),
     ("lumi:knowledge_index", "Lumi: herramienta propia"),
     ("lumi:knowledge_search", "Lumi: herramienta propia"),
+    ("lumi:request_evidence", "Lumi: herramienta propia"),
+    ("lumi:github_add_organization", "Lumi: herramienta propia"),
+    ("lumi:check_coherence", "Lumi: herramienta propia"),
     ("cli:scan", "Línea de órdenes"),
     ("cli:repos", "Línea de órdenes"),
     ("cli:log", "Línea de órdenes"),
@@ -224,6 +237,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:plugin", "Línea de órdenes"),
     ("cli:setting", "Línea de órdenes"),
     ("cli:evidence", "Línea de órdenes"),
+    ("cli:app", "Línea de órdenes"),
+    ("cli:org", "Línea de órdenes"),
     ("cli:sessions", "Línea de órdenes"),
     ("cli:rescan", "Línea de órdenes"),
     ("cli:search", "Línea de órdenes"),
@@ -314,6 +329,20 @@ fn skipped(id: &str) -> Option<&'static str> {
         }
         "lumi:knowledge_index" => "envía rutas y firmas del código a la plataforma de IA",
         "lumi:knowledge_search" => "envía la consulta a la plataforma de IA",
+        "lumi:request_evidence" => "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos",
+        "lumi:check_coherence" => "escribe relaciones en el almacén de evidencias del usuario",
+        "lumi:github_add_organization" | "ventana:add_github_organization" => {
+            "agrega una organización de GitHub al índice y clona sus repositorios"
+        }
+        "ventana:attempt_r2_update" => "descarga e instala una actualización de Sounding",
+        "ventana:lumi_artifact_compare"
+        | "ventana:lumi_artifact_create"
+        | "ventana:lumi_artifact_export"
+        | "ventana:lumi_artifact_patch"
+        | "ventana:lumi_artifact_read"
+        | "ventana:lumi_artifact_restore"
+        | "ventana:lumi_artifact_update"
+        | "ventana:lumi_artifact_validate" => "opera sobre un artefacto concreto de Lumi, que el chequeo no tiene",
         _ => return None,
     })
 }
@@ -1403,7 +1432,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:evidence" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:evidence" | "cli:app" | "cli:org" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();

@@ -599,6 +599,25 @@ enum EvidenceCmd {
     },
     /// Every relation touching a node `<kind>:<key>`, marked evidence or inferred, with its records or its reason.
     Relations { node: String },
+    /// What the evidence says is missing between a mandate's requirements, Jira and the repositories (requirements
+    /// with no story, stories with no business evidence or no repository, contradictions), each with its records, and
+    /// the subtasks it proposes. Proposals are text: nothing is written to Jira.
+    Gaps,
+    /// Ask Motus for evidence: the request (`acquisition/1` JSON) goes to `motus mcp stdio` as `sounding`, the
+    /// records it kept are stored here, and Motus is told they were delivered. Sounding never drives the desktop.
+    Acquire {
+        /// The request's JSON file.
+        request: PathBuf,
+        /// The motus program (default: `motus` on the PATH).
+        #[arg(long, default_value = "motus")]
+        motus: PathBuf,
+        /// Motus's data folder (`MOTUS_HOME`), for a test run; by default Motus uses its own.
+        #[arg(long)]
+        motus_home: Option<PathBuf>,
+        /// Minutes to wait for the execution to end.
+        #[arg(long, default_value_t = 30)]
+        minutes: u64,
+    },
 }
 
 /// `<kind>:<key>`; the key may itself hold colons.
@@ -1227,6 +1246,64 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
                 println!("{}:{} {} {}:{}  ({basis})", r.from.kind, r.from.key, r.kind, r.to.kind, r.to.key);
             }
             println!("{} relaciones", rels.len());
+        }
+        EvidenceCmd::Gaps => {
+            let r = evidence::gaps::analyze(&store)?;
+            println!("{} requisitos, {} historias", r.requirements, r.issues);
+            for g in &r.gaps {
+                println!("- {}: {}  [registros: {}]", g.kind.label(), g.detail, g.evidence.join(", "));
+            }
+            println!("\nSubtareas propuestas (no se crea nada en Jira):");
+            for p in &r.proposals {
+                let parent = p.parent.as_ref().map_or_else(|| "sin padre".to_owned(), |n| n.key.clone());
+                println!("* [{}] {} (padre: {parent})", p.kind, p.objective);
+                println!("  por qué: {}", p.rationale);
+                if !p.evidence.is_empty() {
+                    println!("  registros: {}", p.evidence.join(", "));
+                }
+                for q in &p.questions {
+                    println!("  pregunta: {q}");
+                }
+            }
+            println!("{} huecos, {} propuestas", r.gaps.len(), r.proposals.len());
+        }
+        EvidenceCmd::Acquire { request, motus, motus_home, minutes } => {
+            let text = std::fs::read_to_string(&request).with_context(|| format!("reading {}", request.display()))?;
+            let request: serde_json::Value =
+                serde_json::from_str(&text).with_context(|| format!("{} no es JSON", request.display()))?;
+            evidence::acquire::check_request(&request)?;
+            let mut client = evidence::acquire::StdioMotus::start(
+                &motus,
+                motus_home.as_deref(),
+                std::time::Duration::from_secs(120),
+            )?;
+            let waiting = evidence::acquire::Waiting {
+                at_most: std::time::Duration::from_secs(minutes.saturating_mul(60)),
+                ..evidence::acquire::Waiting::default()
+            };
+            let out = evidence::acquire::acquire(&mut client, &mut store, &request, waiting)?;
+            println!(
+                "ejecución {}: {}; {} registros en Motus, {} guardados, {} ya estaban, {} rechazados",
+                out.execution_id.as_deref().unwrap_or("(ninguna)"),
+                out.status,
+                out.records_total,
+                out.stored,
+                out.duplicates,
+                out.refused.len()
+            );
+            for e in &out.errors {
+                println!("error de Motus: {e}");
+            }
+            for l in &out.limitations {
+                println!("limitación: {l}");
+            }
+            for r in &out.refused {
+                println!("rechazado: {r}");
+            }
+            println!(
+                "{}",
+                if out.delivered { "Motus borró su copia: entregado" } else { "Motus conserva su copia" }
+            );
         }
     }
     Ok(())

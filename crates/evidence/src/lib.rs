@@ -15,6 +15,11 @@
 //!   older one stays.
 //! - A record refused is kept in `rejections` with its reason, so a failed acquisition is never mistaken for none.
 
+pub mod acquire;
+pub mod coherence;
+pub mod gaps;
+pub mod seal;
+
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,8 +53,10 @@ CREATE TABLE IF NOT EXISTS evidence (
     supersedes      TEXT REFERENCES evidence(evidence_id),
     original_json   TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS evidence_same_item ON evidence(source, source_locator, content_sha256);
-CREATE INDEX IF NOT EXISTS evidence_by_locator ON evidence(source, source_locator, version);
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rejections (
     id            INTEGER PRIMARY KEY,
     received_at   INTEGER NOT NULL,
@@ -231,6 +238,8 @@ pub enum EvidenceError {
     Io(#[from] std::io::Error),
     #[error("rechazado: {0}")]
     Rejected(String),
+    #[error("cifrado de evidencias: {0}")]
+    Seal(String),
 }
 
 /// What an import did.
@@ -273,20 +282,70 @@ pub struct Store {
     conn: Connection,
     objects: PathBuf,
     validator: Validator,
+    seal: seal::Seal,
 }
 
 impl Store {
-    /// Opens (creating when missing) the store in `dir`: `dir\evidence.sqlite` and `dir\objects\`.
+    /// Opens (creating when missing) the store in `dir`: `dir\evidence.sqlite` and `dir\objects\`, sealed with the
+    /// store's key in the Windows Credential Manager. A new store, or one from before sealing, gets a new key there;
+    /// a sealed store whose key is gone is refused.
     pub fn open(dir: &Path) -> Result<Store, EvidenceError> {
-        std::fs::create_dir_all(dir)?;
-        let objects = dir.join("objects");
-        std::fs::create_dir_all(&objects)?;
+        let conn = Self::connect(dir)?;
+        let id = store_id(&conn)?;
+        let key = match seal::os_key(&id)? {
+            Some(k) => k,
+            None if !holds_sealed(&conn)? => {
+                let k = seal::new_key()?;
+                seal::keep_os_key(&id, &k)?;
+                k
+            }
+            None => {
+                return Err(EvidenceError::Seal(format!(
+                    "falta la clave de este almacén en el Credential Manager ({} / {id}): lo cifrado no se puede leer",
+                    seal::KEY_SERVICE
+                )));
+            }
+        };
+        Self::finish(dir, conn, key)
+    }
+
+    /// Opens the store in `dir` with `key` given by the caller instead of the Credential Manager (tests, or a key
+    /// recovered from elsewhere). A wrong key is refused at the first sealed value it cannot open.
+    pub fn open_with_key(dir: &Path, key: [u8; 32]) -> Result<Store, EvidenceError> {
+        let conn = Self::connect(dir)?;
+        store_id(&conn)?;
+        Self::finish(dir, conn, key)
+    }
+
+    fn connect(dir: &Path) -> Result<Connection, EvidenceError> {
+        std::fs::create_dir_all(dir.join("objects"))?;
         let conn = Connection::open(dir.join("evidence.sqlite"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_times(&conn)?;
-        Ok(Store { conn, objects, validator: record_validator() })
+        Ok(conn)
+    }
+
+    fn finish(dir: &Path, mut conn: Connection, key: [u8; 32]) -> Result<Store, EvidenceError> {
+        let seal = seal::Seal::new(key);
+        let objects = dir.join("objects");
+        migrate_seal(&mut conn, &seal, &objects)?;
+        Ok(Store { conn, objects, validator: record_validator(), seal })
+    }
+
+    fn reject(&self, reason: &str, record_json: &str) -> Result<(), EvidenceError> {
+        self.conn.execute(
+            "INSERT INTO rejections (received_at, reason, original_json) VALUES (?1, ?2, ?3)",
+            params![now_unix(), self.seal.seal_text(reason)?, self.seal.seal_text(record_json)?],
+        )?;
+        Ok(())
+    }
+
+    /// An artifact's bytes as stored (opened), by its object path (`aa/<sha>`).
+    pub fn object_bytes(&self, object: &str) -> Result<Vec<u8>, EvidenceError> {
+        let rel = inside(&self.objects, object).map_err(EvidenceError::Rejected)?;
+        self.seal.open_object(&std::fs::read(rel)?)
     }
 
     /// Validates one evidence record (`acquisition/1` JSON) and stores it. `handoff_dir` is the folder the acquirer
@@ -295,10 +354,7 @@ impl Store {
         match self.check(record_json, handoff_dir) {
             Ok(checked) => self.store(record_json, checked),
             Err(reason) => {
-                self.conn.execute(
-                    "INSERT INTO rejections (received_at, reason, original_json) VALUES (?1, ?2, ?3)",
-                    params![now_unix(), reason, record_json],
-                )?;
+                self.reject(&reason, record_json)?;
                 Err(EvidenceError::Rejected(reason))
             }
         }
@@ -322,7 +378,11 @@ impl Store {
                 sensitivity: r.get(7)?,
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut out: Vec<Summary> = rows.collect::<Result<_, _>>()?;
+        for s in &mut out {
+            s.source_locator = self.seal.open_text(&s.source_locator)?;
+        }
+        Ok(out)
     }
 
     /// The records inside `window`, oldest first; only the newest version of each item (superseded ones are history,
@@ -359,6 +419,10 @@ impl Store {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut items = items;
+        for i in &mut items {
+            i.summary.source_locator = self.seal.open_text(&i.summary.source_locator)?;
+        }
         let undated = match window.basis {
             Basis::Acquired => 0,
             Basis::Event => {
@@ -433,6 +497,72 @@ impl Store {
         Ok(id)
     }
 
+    /// Every relation in the store, with the records each rests on.
+    pub fn all_relations(&self) -> Result<Vec<Relation>, EvidenceError> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        let ends: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT DISTINCT from_kind, from_key FROM relations")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (kind, key) in ends {
+            for rel in self.relations_of(&Node { kind, key })? {
+                let id = (rel.from.clone(), rel.kind.clone(), rel.to.clone(), rel.origin.as_str());
+                if seen.insert(id) {
+                    out.push(rel);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The `related_entities` the newest version of each record names, as `(evidence_id, source, kind, value)`: what the
+    /// acquirer copied from the application (a Jira key on an email, a repository on a review).
+    pub fn related_entities(&self) -> Result<Vec<(String, String, String, String)>, EvidenceError> {
+        let rows: Vec<(String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source, original_json FROM evidence e
+                 WHERE NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, source, json) in rows {
+            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            for e in v["related_entities"].as_array().into_iter().flatten() {
+                if let (Some(k), Some(val)) = (e["kind"].as_str(), e["value"].as_str()) {
+                    out.push((id.clone(), source.clone(), k.to_owned(), val.to_owned()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The newest version of each text record as `(evidence_id, source, source_locator, text)`; artifacts have no text
+    /// and are left out.
+    pub fn texts(&self) -> Result<Vec<(String, String, String, String)>, EvidenceError> {
+        let rows: Vec<(String, String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source, source_locator, original_json FROM evidence e
+                 WHERE NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, source, locator, json) in rows {
+            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            if let Some(text) = v["content"]["text"].as_str() {
+                out.push((id, source, self.seal.open_text(&locator)?, text.to_owned()));
+            }
+        }
+        Ok(out)
+    }
+
     /// Every relation that touches `node`, in either direction, with the records it rests on.
     pub fn relations_of(&self, node: &Node) -> Result<Vec<Relation>, EvidenceError> {
         let mut stmt = self.conn.prepare(
@@ -468,17 +598,18 @@ impl Store {
 
     /// The record exactly as it was received.
     pub fn original(&self, evidence_id: &str) -> Result<Option<String>, EvidenceError> {
-        Ok(self
+        let stored: Option<String> = self
             .conn
             .query_row("SELECT original_json FROM evidence WHERE evidence_id = ?1", [evidence_id], |r| r.get(0))
-            .optional()?)
+            .optional()?;
+        stored.map(|s| self.seal.open_text(&s)).transpose()
     }
 
     /// How many records were refused, with their reasons, newest first.
     pub fn rejections(&self) -> Result<Vec<String>, EvidenceError> {
         let mut stmt = self.conn.prepare("SELECT reason FROM rejections ORDER BY id DESC")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        rows.iter().map(|s| self.seal.open_text(s)).collect()
     }
 
     /// Where an artifact with this hash is kept.
@@ -539,11 +670,15 @@ impl Store {
 
     fn store(&mut self, record_json: &str, c: Checked) -> Result<Imported, EvidenceError> {
         let objects = self.objects.clone();
+        let mac = self.seal.locator_mac(&c.source, &c.source_locator);
+        let sealed_locator = self.seal.seal_text(&c.source_locator)?;
+        let sealed_record = self.seal.seal_text(record_json)?;
+        let artifact_bytes = c.artifact.as_deref().map(|b| self.seal.seal_object(b)).transpose()?;
         let tx = self.conn.transaction()?;
         let same: Option<String> = tx
             .query_row(
-                "SELECT evidence_id FROM evidence WHERE source = ?1 AND source_locator = ?2 AND content_sha256 = ?3",
-                params![c.source, c.source_locator, c.content_sha256],
+                "SELECT evidence_id FROM evidence WHERE source = ?1 AND locator_mac = ?2 AND content_sha256 = ?3",
+                params![c.source, mac, c.content_sha256],
                 |r| r.get(0),
             )
             .optional()?;
@@ -557,17 +692,14 @@ impl Store {
         if taken {
             drop(tx);
             let reason = format!("evidence_id {} ya existe con otro contenido", c.evidence_id);
-            self.conn.execute(
-                "INSERT INTO rejections (received_at, reason, original_json) VALUES (?1, ?2, ?3)",
-                params![now_unix(), reason, record_json],
-            )?;
+            self.reject(&reason, record_json)?;
             return Err(EvidenceError::Rejected(reason));
         }
         let previous: Option<(String, i64)> = tx
             .query_row(
-                "SELECT evidence_id, version FROM evidence WHERE source = ?1 AND source_locator = ?2
+                "SELECT evidence_id, version FROM evidence WHERE source = ?1 AND locator_mac = ?2
                  ORDER BY version DESC LIMIT 1",
-                params![c.source, c.source_locator],
+                params![c.source, mac],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
@@ -575,7 +707,7 @@ impl Store {
             Some((_, v)) => v.checked_add(1).ok_or_else(|| EvidenceError::Rejected("demasiadas versiones".into()))?,
             None => 1,
         };
-        let artifact_object = match &c.artifact {
+        let artifact_object = match &artifact_bytes {
             Some(bytes) => Some(Self::put_object(&objects, &c.content_sha256, bytes)?),
             None => None,
         };
@@ -583,12 +715,12 @@ impl Store {
         tx.execute(
             "INSERT INTO evidence (evidence_id, source, source_locator, event_at, acquired_at, stored_at,
                  content_sha256, artifact_object, sensitivity, completeness, request_id, execution_id, version,
-                 supersedes, original_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 supersedes, original_json, locator_mac)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 c.evidence_id,
                 c.source,
-                c.source_locator,
+                sealed_locator,
                 c.event_at,
                 c.acquired_at,
                 now_unix(),
@@ -600,7 +732,8 @@ impl Store {
                 c.execution_id,
                 version,
                 supersedes,
-                record_json,
+                sealed_record,
+                mac,
             ],
         )?;
         // The schema asserts both formats, so both parse; a record that still does not is stored with no time.
@@ -616,7 +749,7 @@ impl Store {
         Ok(Imported::Stored { evidence_id: c.evidence_id, version, supersedes })
     }
 
-/// Writes the artifact under its hash (a temporary name, then a rename), unless the same bytes are there.
+/// Writes the artifact (already sealed) under the hash of its plain bytes (a temporary name, then a rename), unless the same bytes are there.
 fn put_object(objects: &Path, sha256: &str, bytes: &[u8]) -> Result<String, EvidenceError> {
         let path = objects.join(&sha256[..2]).join(sha256);
         if !path.exists() {
@@ -699,4 +832,88 @@ fn now_unix() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_secs()).ok())
         .unwrap_or(0)
+}
+
+/// The store's own random id (its key's account in the Credential Manager), made the first time.
+fn store_id(conn: &Connection) -> Result<String, EvidenceError> {
+    if let Some(id) =
+        conn.query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| r.get::<_, String>(0)).optional()?
+    {
+        return Ok(id);
+    }
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|e| EvidenceError::Seal(format!("sin azar: {e}")))?;
+    let id = seal::hex(&raw);
+    conn.execute("INSERT INTO meta (key, value) VALUES ('store_id', ?1)", [&id])?;
+    Ok(id)
+}
+
+/// Whether anything in the store is already sealed (then a missing key is an error, never a reason for a new one).
+fn holds_sealed(conn: &Connection) -> Result<bool, EvidenceError> {
+    Ok(conn
+        .prepare(
+            "SELECT 1 FROM evidence WHERE original_json LIKE 'enc1:%'
+             UNION ALL SELECT 1 FROM rejections WHERE original_json LIKE 'enc1:%' LIMIT 1",
+        )?
+        .exists([])?)
+}
+
+/// Seals what a store from before sealing kept in clear: each record's original and locator (with its keyed
+/// fingerprint), each refusal, each artifact file. Idempotent: a sealed value is left as it is. Lookups move from
+/// the locator to its fingerprint.
+fn migrate_seal(conn: &mut Connection, seal: &seal::Seal, objects: &Path) -> Result<(), EvidenceError> {
+    let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'locator_mac'")?.exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE evidence ADD COLUMN locator_mac TEXT")?;
+    }
+    let tx = conn.transaction()?;
+    let clear: Vec<(String, String, String, String)> = tx
+        .prepare("SELECT evidence_id, source, source_locator, original_json FROM evidence WHERE locator_mac IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, source, locator, original) in clear {
+        let locator = seal.open_text(&locator)?;
+        let original = seal.open_text(&original)?;
+        tx.execute(
+            "UPDATE evidence SET source_locator = ?2, original_json = ?3, locator_mac = ?4 WHERE evidence_id = ?1",
+            params![id, seal.seal_text(&locator)?, seal.seal_text(&original)?, seal.locator_mac(&source, &locator)],
+        )?;
+    }
+    let refused: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id, reason, original_json FROM rejections WHERE original_json NOT LIKE 'enc1:%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, reason, original) in refused {
+        tx.execute(
+            "UPDATE rejections SET reason = ?2, original_json = ?3 WHERE id = ?1",
+            params![id, seal.seal_text(&reason)?, seal.seal_text(&original)?],
+        )?;
+    }
+    tx.execute_batch(
+        "DROP INDEX IF EXISTS evidence_same_item;
+         DROP INDEX IF EXISTS evidence_by_locator;
+         CREATE UNIQUE INDEX IF NOT EXISTS evidence_same_item_mac ON evidence(source, locator_mac, content_sha256);
+         CREATE INDEX IF NOT EXISTS evidence_by_locator_mac ON evidence(source, locator_mac, version);",
+    )?;
+    tx.commit()?;
+    for shard in std::fs::read_dir(objects)? {
+        let shard = shard?.path();
+        if !shard.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&shard)? {
+            let path = file?.path();
+            if path.extension().is_some_and(|e| e == "tmp") {
+                continue;
+            }
+            let bytes = std::fs::read(&path)?;
+            if bytes.starts_with(seal::OBJECT_MAGIC) {
+                continue;
+            }
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, seal.seal_object(&bytes)?)?;
+            std::fs::rename(&tmp, &path)?;
+        }
+    }
+    Ok(())
 }

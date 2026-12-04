@@ -90,6 +90,20 @@ pub fn base_branch(repo: &Repository) -> String {
     base_choice(repo).0
 }
 
+/// Where the base stands for new work and for measuring a branch: `origin/<base>` when the remote branch is known,
+/// else the local `<base>`. A local base can be ahead of or behind its remote (commits nobody pushed, a fetch with no
+/// pull): a feature started there would carry those commits, and a count against it would be wrong (BUG-114,
+/// BUG-115).
+#[must_use]
+pub fn base_ref(repo: &Repository, base: &str) -> String {
+    let remote = format!("origin/{base}");
+    if repo.find_branch(&remote, BranchType::Remote).is_ok() {
+        remote
+    } else {
+        base.to_owned()
+    }
+}
+
 fn repo_name(repo: &Repository) -> String {
     repo.workdir()
         .and_then(|w| w.file_name())
@@ -259,6 +273,58 @@ pub struct Verdict {
     pub base: String,
     /// Why the branch may not be made now; `None` when it may.
     pub refusal: Option<String>,
+    /// The branch exists already (here or on the remote) and no worktree holds it: the feature is reopened on it,
+    /// not made anew. A feature cut with `--done` keeps its branch, and the work continues from it (B-39).
+    pub reopen: bool,
+}
+
+/// How an existing branch `branch` may be reopened: `Ok(None)` when it does not exist (a new branch is made),
+/// `Ok(Some(start))` with the commit the reopened branch stands on, `Err(why)` when it may not be reopened.
+/// The tip is the local branch or `origin/<branch>`, whichever holds the other; diverged ones are refused.
+fn reopen_tip(
+    repo: &Repository,
+    branch: &str,
+    features: &[Feature],
+) -> Result<Option<git2::Oid>, String> {
+    let tip = |b: Result<git2::Branch<'_>, git2::Error>| {
+        b.ok().and_then(|b| b.get().peel_to_commit().ok()).map(|c| c.id())
+    };
+    let local = tip(repo.find_branch(branch, BranchType::Local));
+    let remote = tip(repo.find_branch(&format!("origin/{branch}"), BranchType::Remote));
+    let start = match (local, remote) {
+        (None, None) => return Ok(None),
+        (Some(l), None) => l,
+        (None, Some(r)) => r,
+        (Some(l), Some(r)) if l == r => l,
+        (Some(l), Some(r)) => {
+            if repo.graph_descendant_of(r, l).unwrap_or(false) {
+                r
+            } else if repo.graph_descendant_of(l, r).unwrap_or(false) {
+                l
+            } else {
+                return Err(format!(
+                    "la rama {branch} y origin/{branch} se separaron: júntalas antes de reabrirla"
+                ));
+            }
+        }
+    };
+    if let Some(f) = features.iter().find(|f| f.branch.as_deref() == Some(branch)) {
+        return Err(format!(
+            "la rama {branch} ya está abierta en {}: sigue allí",
+            f.path.display()
+        ));
+    }
+    let held_by_main = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .is_some_and(|h| h == branch);
+    if held_by_main {
+        return Err(format!(
+            "la rama {branch} está en la copia principal del repositorio: sigue allí"
+        ));
+    }
+    Ok(Some(start))
 }
 
 /// Whether branch `<kind>/<name>` may be made in `repo` now, and what would be made. Nothing is changed.
@@ -285,22 +351,20 @@ pub fn consult(
     let branch = format!("{kind}/{name}");
     let worktree = format!("{}_{}_{name}", org_name(repo), repo_name(repo));
     let folder = root.join(&worktree);
-    let refusal = if let Some(why) = refusal(repo, &list(repo)?) {
+    let features = list(repo)?;
+    let existing = reopen_tip(repo, &branch, &features);
+    let reopen = matches!(existing, Ok(Some(_)));
+    let refusal = if let Some(why) = refusal(repo, &features) {
         Some(why)
-    } else if repo.find_branch(&branch, BranchType::Local).is_ok() {
+    } else if let Err(why) = existing {
+        Some(why)
+    } else if reopen && from.is_some() {
         Some(format!(
-            "la rama {branch} ya existe en este repositorio: sigue en ella o elige otro nombre"
-        ))
-    } else if repo
-        .find_branch(&format!("origin/{branch}"), BranchType::Remote)
-        .is_ok()
-    {
-        Some(format!(
-            "la rama {branch} ya existe en el remoto: sigue en ella o elige otro nombre"
+            "la rama {branch} ya existe: se reabre donde está, sin --from"
         ))
     } else if folder.exists() {
         Some(format!("la carpeta {} ya existe", folder.display()))
-    } else if repo.revparse_single(&base).is_err() {
+    } else if !reopen && repo.revparse_single(&base).is_err() {
         Some(format!("la base {base} no existe en este repositorio"))
     } else {
         None
@@ -311,6 +375,7 @@ pub fn consult(
         folder,
         base,
         refusal,
+        reopen,
     })
 }
 
@@ -329,19 +394,50 @@ pub fn start_kind(
     if let Some(why) = v.refusal {
         return Err(ProjectError::WorktreeRule(why));
     }
-    let (base, branch_name, wt_name, dir) = (v.base, v.branch, v.worktree, v.folder);
+    let (base, branch_name, wt_name, dir, reopen) =
+        (v.base, v.branch, v.worktree, v.folder, v.reopen);
     std::fs::create_dir_all(root).map_err(|source| ProjectError::Io {
         path: root.to_path_buf(),
         source,
     })?;
-    let tip = repo.revparse_single(&base)?.peel_to_commit()?;
-    let branch = repo.branch(&branch_name, &tip, false)?;
+    let had_local = repo.find_branch(&branch_name, BranchType::Local).is_ok();
+    let branch = if reopen {
+        // the existing branch, moved forward to the remote's tip when the remote holds more
+        let tip = match reopen_tip(repo, &branch_name, &list(repo)?) {
+            Ok(Some(t)) => repo.find_commit(t)?,
+            Ok(None) | Err(_) => {
+                return Err(ProjectError::WorktreeRule(format!(
+                    "la rama {branch_name} cambió mientras se reabría"
+                )))
+            }
+        };
+        let b = repo.branch(&branch_name, &tip, true)?;
+        if repo
+            .find_branch(&format!("origin/{branch_name}"), BranchType::Remote)
+            .is_ok()
+        {
+            let mut cfg = repo.config()?;
+            cfg.set_str(&format!("branch.{branch_name}.remote"), "origin")?;
+            cfg.set_str(
+                &format!("branch.{branch_name}.merge"),
+                &format!("refs/heads/{branch_name}"),
+            )?;
+        }
+        b
+    } else {
+        // The base as given with --from; the default base from its remote, never from a local base ahead of it.
+        let start_at = if from.is_some() { base } else { base_ref(repo, &base) };
+        let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
+        repo.branch(&branch_name, &tip, false)?
+    };
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
     if let Err(e) = repo.worktree(&wt_name, &dir, Some(&opts)) {
-        // leave nothing half made: the branch was made just now and holds nothing new
-        if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
-            let _ = b.delete();
+        // leave nothing half made: a branch made just now holds nothing new; a reopened one is kept
+        if !had_local {
+            if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
+                let _ = b.delete();
+            }
         }
         return Err(e.into());
     }
@@ -430,8 +526,45 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             "gen" => {
                 i > 0 && parts[i - 1] == "src-tauri" && (has("tauri.conf.json") || has("Tauri.toml"))
             }
-            _ => false,
+            // Vite's default output folder, beside a Vite config
+            "dist" if !vite_configs(&beside).is_empty() => true,
+            _ => vite_out_dir(&beside, &parts[i..].join("/")),
         }
+    })
+}
+
+/// The Vite config files in `dir`: `vite.config.<ext>` and `vite.<name>.config.<ext>`.
+fn vite_configs(dir: &Path) -> Vec<PathBuf> {
+    const EXTS: [&str; 5] = ["ts", "js", "mjs", "mts", "cjs"];
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("vite.")
+                        && n.rsplit_once('.').is_some_and(|(stem, ext)| EXTS.contains(&ext) && stem.ends_with(".config"))
+                })
+        })
+        .collect()
+}
+
+/// Whether a Vite config in `dir` names `rel` (a folder under `dir`) as its `outDir`, quoted on the `outDir` line, so
+/// `vite build` with that config writes it again (casement's `src-tauri/watchers-dist`).
+fn vite_out_dir(dir: &Path, rel: &str) -> bool {
+    if rel.is_empty() {
+        return false;
+    }
+    let quoted: Vec<String> = ['"', '\'', '`']
+        .iter()
+        .flat_map(|q| [format!("{q}{rel}{q}"), format!("{q}./{rel}{q}")])
+        .collect();
+    vite_configs(dir).iter().any(|f| {
+        std::fs::read_to_string(f).is_ok_and(|text| {
+            text.lines().any(|l| l.contains("outDir") && quoted.iter().any(|q| l.contains(q.as_str())))
+        })
     })
 }
 
@@ -599,16 +732,22 @@ fn preserve_analytics_and_clean_build_outputs(
     Ok(())
 }
 
-/// How the branch `name` stands against `base`: whether the base holds its tip, and how many commits it has beyond.
+/// How the branch `name` stands against `base`: whether the base holds its tip (locally or on the remote), and how many
+/// commits it has beyond the base on the remote ([`base_ref`]).
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
+    let local_holds = |t: git2::Oid| {
+        repo.revparse_single(base)
+            .and_then(|o| o.peel_to_commit())
+            .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
+    };
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(base).and_then(|o| o.peel_to_commit()),
+        repo.revparse_single(&base_ref(repo, base)).and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false) || local_holds(t.id());
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
@@ -968,7 +1107,7 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
             out.kept.push(format!(
                 "la rama {b} tiene {} commits que {} no tiene: se queda",
                 f.ahead,
-                base_branch(repo)
+                base_ref(repo, &base_branch(repo))
             ));
         }
     }
@@ -1081,6 +1220,47 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    #[test]
+    fn a_feature_starts_from_the_remote_base_not_from_a_local_base_ahead_of_it() {
+        let base = scratch("from-origin");
+        let (dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t").expect("ref");
+        commit(&repo, &dir, "local.txt", "nobody pushed this\n");
+        let local = repo.head().expect("head").peel_to_commit().expect("c").id();
+        assert_ne!(local, published);
+
+        let f = start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = |b: &str| repo.find_branch(b, BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
+        assert_eq!(tip("fix/one"), published, "the local-only commit is not carried");
+        assert_eq!(base_ref(&repo, "main"), "origin/main");
+
+        // one commit of the feature: one ahead of origin/main, whatever the local main holds
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f.txt", "feature\n");
+        let (merged, ahead) = against_base(&repo, "fix/one", "main");
+        assert!(!merged);
+        assert_eq!(ahead, 1, "counted against origin/main");
+
+        // --from is taken as given
+        let g = start_kind(&repo, "two", "fix", Some("main"), &base.join("wts")).expect("start");
+        assert_eq!(tip("fix/two"), local);
+        drop((wt, g));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn without_a_remote_base_the_local_one_is_used() {
+        let base = scratch("no-origin");
+        let (_dir, repo) = main_repo(&base);
+        assert_eq!(base_ref(&repo, "main"), "main");
+        let head = repo.head().expect("head").peel_to_commit().expect("c").id();
+        start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = repo.find_branch("fix/one", BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
+        assert_eq!(tip, head);
+        let _ = fs::remove_dir_all(base);
+    }
+
     /// Gives the worktree's branch a remote branch at its tip, as a push would.
     fn pushed(repo: &Repository, branch: &str) {
         let tip = repo
@@ -1149,10 +1329,102 @@ mod tests {
         let f = start_kind(&repo, "login", "fix", None, &root).expect("start");
         assert_eq!(f.branch.as_deref(), Some("fix/login"));
         let again = consult(&repo, "login", "fix", None, &root).expect("consult");
-        assert!(again.refusal.is_some_and(|w| w.contains("ya existe")));
+        assert!(again.refusal.is_some_and(|w| w.contains("ya está abierta")));
         assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
         let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
         assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Cuts a feature as `--done` leaves it: the folder and its record gone, the branch kept.
+    fn cut(repo: &Repository, f: &Feature) {
+        let mut o = git2::WorktreePruneOptions::new();
+        o.valid(true).working_tree(true);
+        repo.find_worktree(&f.name).expect("wt").prune(Some(&mut o)).expect("prune");
+        let _ = fs::remove_dir_all(&f.path);
+    }
+
+    fn tip_of(repo: &Repository, branch: &str, kind: BranchType) -> git2::Oid {
+        repo.find_branch(branch, kind).expect("b").get().peel_to_commit().expect("c").id()
+    }
+
+    #[test]
+    fn a_cut_feature_is_reopened_on_its_branch_with_its_commits() {
+        // BUG-119: a feature cut with --done kept its branch, and `feature <name>` refused it as existing
+        let base = scratch("reopen");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start_kind(&repo, "net", "feat", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "n.txt", "work\n");
+        drop(wt);
+        let work = tip_of(&repo, "feat/net", BranchType::Local);
+        repo.reference("refs/remotes/origin/feat/net", work, true, "t").expect("ref");
+        cut(&repo, &f);
+
+        let v = consult(&repo, "net", "feat", None, &root).expect("consult");
+        assert_eq!((v.reopen, v.refusal.as_deref()), (true, None), "{v:#?}");
+        let again = start_kind(&repo, "net", "feat", None, &root).expect("reopen");
+        assert_eq!(again.branch.as_deref(), Some("feat/net"));
+        assert!(again.path.join("n.txt").is_file(), "the branch's work is checked out");
+        assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), work);
+        let cfg = repo.config().expect("cfg");
+        assert_eq!(cfg.get_string("branch.feat/net.remote").expect("remote"), "origin");
+
+        // held by a worktree now: not reopened twice (here the policy speaks first: the reopened worktree is pushed
+        // and clean, so it counts as finished)
+        let twice = consult(&repo, "net", "feat", None, &root).expect("consult");
+        assert!(twice.refusal.is_some(), "{twice:#?}");
+        let held = reopen_tip(&repo, "feat/net", &list(&repo).expect("list"));
+        assert!(held.is_err_and(|w| w.contains("ya está abierta")));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_branch_only_on_the_remote_is_reopened_at_the_remote_tip() {
+        let base = scratch("reopen-remote");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start_kind(&repo, "net", "feat", None, &root).expect("start");
+        let first = tip_of(&repo, "feat/net", BranchType::Local);
+        cut(&repo, &f);
+        // the remote moved on (pushed from elsewhere); the local branch is behind it
+        commit(&repo, &dir, "later.txt", "later\n");
+        let later = repo.head().expect("h").peel_to_commit().expect("c");
+        assert!(repo.graph_descendant_of(later.id(), first).expect("graph"));
+        repo.reference("refs/remotes/origin/feat/net", later.id(), true, "t").expect("ref");
+        let reopened = start_kind(&repo, "net", "feat", None, &root).expect("reopen");
+        assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), later.id(), "moved to the remote tip");
+        cut(&repo, &reopened);
+
+        // no local branch at all: made from origin/<branch>
+        repo.find_branch("feat/net", BranchType::Local).expect("b").delete().expect("del");
+        let v = consult(&repo, "net", "feat", None, &root).expect("consult");
+        assert!(v.reopen && v.refusal.is_none(), "{v:#?}");
+        start_kind(&repo, "net", "feat", None, &root).expect("reopen from remote");
+        assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), later.id());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_diverged_branch_or_one_asked_with_from_is_not_reopened() {
+        let base = scratch("reopen-refused");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start_kind(&repo, "net", "feat", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "local.txt", "local\n");
+        drop(wt);
+        cut(&repo, &f);
+        let v = consult(&repo, "net", "feat", Some("main"), &root).expect("consult");
+        assert!(v.refusal.is_some_and(|w| w.contains("sin --from")));
+        // the remote holds a commit the local branch lacks, and the local one a commit the remote lacks
+        commit(&repo, &dir, "other.txt", "other\n");
+        let other = repo.head().expect("h").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/feat/net", other, true, "t").expect("ref");
+        let v = consult(&repo, "net", "feat", None, &root).expect("consult");
+        assert!(!v.reopen && v.refusal.as_deref().is_some_and(|w| w.contains("se separaron")), "{v:#?}");
+        assert!(start_kind(&repo, "net", "feat", None, &root).is_err());
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1401,6 +1673,28 @@ mod tests {
         assert!(!rebuildable(&root, "gen/"), "gen is not beside a src-tauri");
         touch(&root, "t3/tauri.conf.json");
         assert!(!rebuildable(&root, "t3/gen/"), "the marker is not in a src-tauri");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vite_outputs_are_rebuildable_by_its_config() {
+        // casement's shape, 2026-12-04: vite.config.ts with the default dist/, vite.watchers.config.ts writing
+        // src-tauri/watchers-dist
+        let root = scratch("vite");
+        assert!(!rebuildable(&root, "dist/"), "no vite config");
+        fs::write(root.join("vite.config.ts"), "export default defineConfig({ plugins: [] });\n").expect("w");
+        assert!(rebuildable(&root, "dist/"));
+        assert!(!rebuildable(&root, "src-tauri/watchers-dist/"), "no config names it");
+        fs::write(
+            root.join("vite.watchers.config.ts"),
+            "  build: {\n    outDir: fileURLToPath(new URL(\"src-tauri/watchers-dist\", import.meta.url)),\n  },\n",
+        )
+        .expect("w");
+        assert!(rebuildable(&root, "src-tauri/watchers-dist/"));
+        assert!(!rebuildable(&root, "src-tauri/other-dist/"), "only the folder the config names");
+        assert!(!rebuildable(&root, "src-tauri/"), "not the folder that holds it");
+        fs::write(root.join("vite.notes.txt"), "outDir: \"notes\"\n").expect("w");
+        assert!(!rebuildable(&root, "notes/"), "a file that is not a vite config");
         let _ = fs::remove_dir_all(root);
     }
 

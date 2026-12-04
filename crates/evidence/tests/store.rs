@@ -60,7 +60,7 @@ fn the_vendored_contract_matches_its_checksums() {
 
 #[test]
 fn every_valid_text_case_is_stored_and_every_invalid_case_is_refused_and_recorded() {
-    let mut store = Store::open(&scratch("cases")).unwrap();
+    let mut store = Store::open_with_key(&scratch("cases"), [7u8; 32]).unwrap();
     let dir = contract().join("cases").join("evidence-record");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
@@ -95,7 +95,7 @@ fn every_valid_text_case_is_stored_and_every_invalid_case_is_refused_and_recorde
 
 #[test]
 fn the_record_is_kept_exactly_as_it_arrived() {
-    let mut store = Store::open(&scratch("original")).unwrap();
+    let mut store = Store::open_with_key(&scratch("original"), [7u8; 32]).unwrap();
     let json = case("valid-text-complete.json");
     let Ok(Imported::Stored { evidence_id, .. }) = store.import(&json, None) else { panic!("stored") };
     assert_eq!(store.original(&evidence_id).unwrap().as_deref(), Some(json.as_str()));
@@ -103,7 +103,7 @@ fn the_record_is_kept_exactly_as_it_arrived() {
 
 #[test]
 fn the_same_item_seen_again_is_not_stored_twice() {
-    let mut store = Store::open(&scratch("dup")).unwrap();
+    let mut store = Store::open_with_key(&scratch("dup"), [7u8; 32]).unwrap();
     let first = text_record("11111111-1111-4111-8111-111111111111", "Decision A.");
     let again = text_record("22222222-2222-4222-8222-222222222222", "Decision A.");
     let Ok(Imported::Stored { evidence_id, .. }) = store.import(&first, None) else { panic!("stored") };
@@ -113,7 +113,7 @@ fn the_same_item_seen_again_is_not_stored_twice() {
 
 #[test]
 fn a_changed_item_is_a_new_version_and_the_old_one_stays() {
-    let mut store = Store::open(&scratch("version")).unwrap();
+    let mut store = Store::open_with_key(&scratch("version"), [7u8; 32]).unwrap();
     let v1 = text_record("11111111-1111-4111-8111-111111111111", "The window starts on 2027-04-01.");
     let v2 = text_record("22222222-2222-4222-8222-222222222222", "The window starts on 2027-06-01.");
     store.import(&v1, None).unwrap();
@@ -132,7 +132,7 @@ fn a_changed_item_is_a_new_version_and_the_old_one_stays() {
 
 #[test]
 fn a_text_whose_hash_does_not_match_is_refused() {
-    let mut store = Store::open(&scratch("hash")).unwrap();
+    let mut store = Store::open_with_key(&scratch("hash"), [7u8; 32]).unwrap();
     let mut v: Value = serde_json::from_str(&text_record("11111111-1111-4111-8111-111111111111", "x")).unwrap();
     v["content"]["text"] = json!("y");
     let err = store.import(&v.to_string(), None).unwrap_err();
@@ -142,7 +142,7 @@ fn a_text_whose_hash_does_not_match_is_refused() {
 
 #[test]
 fn the_same_id_with_other_content_is_refused() {
-    let mut store = Store::open(&scratch("id")).unwrap();
+    let mut store = Store::open_with_key(&scratch("id"), [7u8; 32]).unwrap();
     store.import(&text_record("11111111-1111-4111-8111-111111111111", "one"), None).unwrap();
     let mut other: Value = serde_json::from_str(&text_record("11111111-1111-4111-8111-111111111111", "two")).unwrap();
     other["source_locator"] = json!("another thread");
@@ -165,11 +165,13 @@ fn an_artifact_is_copied_once_under_its_hash() {
     let bytes = b"\x89PNG fixture bytes".to_vec();
     std::fs::create_dir_all(handoff.join("out")).unwrap();
     std::fs::write(handoff.join("out").join("0001.png"), &bytes).unwrap();
-    let mut store = Store::open(&scratch("artifact")).unwrap();
+    let mut store = Store::open_with_key(&scratch("artifact"), [7u8; 32]).unwrap();
     let result = store.import(&artifact_record("out/0001.png", &bytes, bytes.len()), Some(&handoff)).unwrap();
     assert!(matches!(result, Imported::Stored { .. }), "{result:?}");
-    let kept = store.object_path(&hex(&bytes));
-    assert_eq!(std::fs::read(kept).unwrap(), bytes, "the stored object is the artifact's bytes");
+    let h = hex(&bytes);
+    assert_eq!(store.object_bytes(&format!("{}/{h}", &h[..2])).unwrap(), bytes, "the stored object opens to the artifact's bytes");
+    let on_disk = std::fs::read(store.object_path(&h)).unwrap();
+    assert!(!on_disk.windows(4).any(|w| w == b"PNG "), "the file on disk is sealed");
 }
 
 #[test]
@@ -177,7 +179,7 @@ fn an_artifact_outside_the_handoff_folder_is_never_read() {
     let handoff = scratch("escape");
     let outside = handoff.parent().unwrap().join(format!("{}-outside.png", handoff.file_name().unwrap().to_string_lossy()));
     std::fs::write(&outside, b"secret").unwrap();
-    let mut store = Store::open(&scratch("escape-store")).unwrap();
+    let mut store = Store::open_with_key(&scratch("escape-store"), [7u8; 32]).unwrap();
     let relative = format!("../{}", outside.file_name().unwrap().to_string_lossy());
     let err = store.import(&artifact_record(&relative, b"secret", 6), Some(&handoff)).unwrap_err();
     assert!(matches!(err, EvidenceError::Rejected(ref r) if r.contains("sale de la carpeta")), "{err}");
@@ -188,7 +190,7 @@ fn an_artifact_outside_the_handoff_folder_is_never_read() {
 fn an_artifact_of_another_size_is_refused() {
     let handoff = scratch("size");
     std::fs::write(handoff.join("a.png"), b"12345").unwrap();
-    let mut store = Store::open(&scratch("size-store")).unwrap();
+    let mut store = Store::open_with_key(&scratch("size-store"), [7u8; 32]).unwrap();
     let err = store.import(&artifact_record("a.png", b"12345", 6), Some(&handoff)).unwrap_err();
     assert!(matches!(err, EvidenceError::Rejected(ref r) if r.contains("mide 5 bytes")), "{err}");
 }
@@ -197,9 +199,9 @@ fn an_artifact_of_another_size_is_refused() {
 fn the_store_survives_a_reopen() {
     let dir = scratch("reopen");
     {
-        let mut store = Store::open(&dir).unwrap();
+        let mut store = Store::open_with_key(&dir, [7u8; 32]).unwrap();
         store.import(&case("valid-text-complete.json"), None).unwrap();
     }
-    let store = Store::open(&dir).unwrap();
+    let store = Store::open_with_key(&dir, [7u8; 32]).unwrap();
     assert_eq!(store.list().unwrap().len(), 1);
 }
