@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:019 (RFC 3339) 2026-11-30T21:27:10Z -->
+<!-- rev:020 (RFC 3339) 2026-12-04T21:28:10Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -37,6 +37,12 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 ## Boundaries
 
+- **Sounding keeps the repositories clean, remote and local: a hard rule (operator, 2026-12-04).** Only the default
+  branch stays on the remote and no work is lost. Pull requests, remote branches, local branches, worktrees and base
+  checkouts are inventoried and cleaned through Sounding's own commands (`janitor`, `janitor --remote`, `worktrees`,
+  `feature --done`), never by hand with `gh` or `git`: that is the official way. Where a command is missing, the work
+  done by hand is a row in [`docs/BACKLOG.md`](docs/BACKLOG.md) (B-51) and the gap is closed in Sounding, not repeated.
+  A fork never gets a pull request (it would open against its upstream); its own work is kept as a tag.
 - **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
   analyses; tests run on throwaway copies.
   **Organizar** (`sounding apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
