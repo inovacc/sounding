@@ -5,6 +5,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { SettingsIcon } from "./icons";
 import { PinSettings } from "./PinSettings";
+import { RepositoryFoldersSettings } from "./RepositoryFoldersSettings";
 
 const HOUR = 60 * 60 * 1000;
 const NEXT_CHECKS = 6;
@@ -164,6 +165,7 @@ export function UpdateCenter() {
                     }}>Vista previa del changelog</button>
                   )}
                 </div>
+                <RepositoryFoldersSettings />
                 <PinSettings />
               </div>
             ) : (

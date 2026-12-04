@@ -1,7 +1,7 @@
 // Organizar (docs/ORGANIZE.md): per project, the canonical copy and each other copy with its verdict and
-// reasons; the repositories no project could take and the nested ones are listed apart. Below it, Almanac as a source and the plan with its Aplicar button (OrganizePlan.tsx).
+// reasons; the repositories no project could take and the nested ones are listed apart. Below it, the plan with its Aplicar button (OrganizePlan.tsx).
 import type { ReactNode } from "react";
-import { AlmanacSource, PlanSection } from "./OrganizePlan";
+import { PlanSection } from "./OrganizePlan";
 import { verdictLabel, type DuplicatesReport, type OrganizeCopy, type OrganizeProject, type Verdict } from "./organize";
 
 const KIND: Record<Verdict, "success" | "warning" | "neutral"> = { redundante: "success", aporta: "warning", desconocido: "neutral" };
@@ -54,7 +54,7 @@ function ProjectBlock({ p }: { p: OrganizeProject }) {
   );
 }
 
-export function OrganizeView({ report, error, onClose, onIndexed }: { report: DuplicatesReport | null; error: string | null; onClose: () => void; onIndexed: () => void }) {
+export function OrganizeView({ report, error, onClose }: { report: DuplicatesReport | null; error: string | null; onClose: () => void }) {
   return (
     <div className="results" aria-label="Organizar">
       <div className="results-head">
@@ -91,7 +91,6 @@ export function OrganizeView({ report, error, onClose, onIndexed }: { report: Du
           ))}
         </>
       )}
-      <AlmanacSource onIndexed={onIndexed} />
       <PlanSection />
     </div>
   );

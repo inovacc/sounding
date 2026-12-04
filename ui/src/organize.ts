@@ -130,12 +130,3 @@ export function itemName(i: PlanItem): string {
   return i.org && i.repo ? `${i.org}/${i.repo}` : i.key;
 }
 
-export interface AlmanacAnswer {
-  error?: string;
-  drive?: string;
-  found?: number;
-  indexed?: number;
-  unreadable_recorded?: number;
-  failed?: number;
-  already_in_index?: number;
-}

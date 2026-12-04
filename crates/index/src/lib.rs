@@ -322,6 +322,9 @@ pub const SETTING_OWNER_WITHOUT_ORIGIN: &str = "owner_without_origin";
 pub const SETTING_CLIENT_NAMES: &str = "client_names";
 /// The folder that is the one place of every repository, `<destination>\<org>\<repo>` ([`Index::setting`]).
 pub const SETTING_DESTINATION: &str = "destination";
+/// The folder of the repositories in use, `<workspace>\<org>\<repo>` (`B:\platform`); a copy there is the canonical one
+/// before any other ([`Index::setting`]).
+pub const SETTING_WORKSPACE: &str = "workspace";
 /// The harness sessions the person keeps, as JSON ([`Index::setting`]): name, folder, harness and arguments of each.
 pub const SETTING_SESSIONS: &str = "sessions";
 
@@ -1731,6 +1734,19 @@ impl Index {
         Ok(())
     }
 
+    /// [`Self::set_setting`] for several keys at once: all of them are written, or none.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error, and then nothing is written.
+    pub fn set_settings(&self, pairs: &[(&str, &str)]) -> Result<(), IndexError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (key, value) in pairs {
+            self.set_setting(key, value)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The file this index lives in; `None` in memory.
     pub fn path(&self) -> Option<String> {
         self.conn
@@ -1911,6 +1927,22 @@ mod tests {
             stashes: Vec::new(),
             linked_worktree: false,
         }
+    }
+
+    #[test]
+    fn several_settings_are_written_together_or_not_at_all() -> Result<(), IndexError> {
+        let idx = Index::open_in_memory()?;
+        idx.set_settings(&[(SETTING_DESTINATION, r"D:\repos"), (SETTING_WORKSPACE, r"B:\platform")])?;
+        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
+        assert_eq!(idx.setting(SETTING_WORKSPACE)?.as_deref(), Some(r"B:\platform"));
+        // The second write fails (a trigger refuses it): the first one is rolled back with it.
+        idx.conn.execute_batch(
+            "CREATE TEMP TRIGGER refuse_insert BEFORE INSERT ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;
+             CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )?;
+        assert!(idx.set_settings(&[(SETTING_DESTINATION, r"E:\other"), (SETTING_WORKSPACE, r"E:\work")]).is_err());
+        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
+        Ok(())
     }
 
     #[test]

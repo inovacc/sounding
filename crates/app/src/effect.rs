@@ -49,9 +49,6 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     // Organizar slice 1. add_folder discovers and indexes the repositories under a folder with the code `sounding
     // scan` runs: it reads them without modifying them and writes only Sounding's own index.
     ("add_folder", Effect::ReadOnly),
-    // Same class as add_folder: the repositories come from Almanac's index instead of a walk, and only Sounding's own
-    // index is written.
-    ("add_from_almanac", Effect::ReadOnly),
     ("duplicates_report", Effect::ReadOnly),
     ("repository_states", Effect::ReadOnly),
     // Organizar slice 2: the plan reads the index and the destination and writes nothing.
@@ -268,7 +265,6 @@ mod tests {
     fn the_organizar_tools_are_read_only_so_a_session_needs_no_pin_for_them() {
         for tool in [
             "add_folder",
-            "add_from_almanac",
             "duplicates_report",
             "repository_states",
             "organize_plan",

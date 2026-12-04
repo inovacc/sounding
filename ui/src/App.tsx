@@ -1,7 +1,7 @@
 // The workbench screen of Figma frame "D-coder · Workbench · History"
 // (IG1gDRsAOOHHhyanW2ObUj, node 273:2), backed by the local index and git.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, errorText, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
+import { api, errorText, REPOSITORY_FOLDERS_SAVED, type CommitDiff, type CommitInfo, type FileEntry, type WorktreeDiff, type RepositoryRow, type GitHubRemoteRow, type ScanReport, type SearchResult, type GateStatus } from "./api";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
 import { setGroupsCollapsed } from "./repoGroupState";
@@ -417,6 +417,8 @@ export function App() {
     };
   }, [repoView, repos]);
 
+  // For listeners set up once, which must call the latest loadRepos.
+  const loadReposRef = useRef<(() => Promise<unknown>) | null>(null);
   const loadRepos = useCallback(() => {
     // the own organizations are read with the list, so a home set by Lumi shows on the next refresh
     void api.organizeHomes().then(
@@ -432,6 +434,7 @@ export function App() {
       (e) => setReposError(errorText(e)),
     );
   }, []);
+  loadReposRef.current = loadRepos;
 
   useEffect(() => {
     api.indexLocation().then(setIndexPath, () => {});
@@ -492,14 +495,17 @@ export function App() {
       setSuggestion(null);
       if (r.found > 0) {
         // Organizar: does the folder hold projects with more than one copy? Read-only; a failure here never blocks the scan.
+        const mine = ++reportReads.current;
         try {
           const report = await api.duplicatesReport();
-          setOrganizeReport(report);
-          setOrganizeError(null);
+          if (mine === reportReads.current) {
+            setOrganizeReport(report);
+            setOrganizeError(null);
+          }
           const count = projectsUnder(report, picked).length;
           if (count > 0) setSuggestion({ folder: picked, count });
         } catch (e) {
-          setOrganizeError(errorText(e));
+          if (mine === reportReads.current) setOrganizeError(errorText(e));
         }
       }
       return summary.text;
@@ -534,26 +540,46 @@ export function App() {
     }
   }, [scanPath]);
 
+  // Each read of the report takes a number; only the latest one's answer is shown.
+  const reportReads = useRef(0);
   const openOrganize = useCallback(async () => {
     setOrganizeOpen(true);
+    const mine = ++reportReads.current;
     try {
-      setOrganizeReport(await api.duplicatesReport());
+      const report = await api.duplicatesReport();
+      if (mine !== reportReads.current) return;
+      setOrganizeReport(report);
       setOrganizeError(null);
     } catch (e) {
-      setOrganizeError(errorText(e));
+      if (mine === reportReads.current) setOrganizeError(errorText(e));
     }
   }, []);
 
-  /** After Organizar added repositories to the index (Almanac): the list and the duplicates report are read again. */
-  const refreshAfterIndexing = useCallback(async () => {
-    await loadRepos();
-    try {
-      setOrganizeReport(await api.duplicatesReport());
-      setOrganizeError(null);
-    } catch (e) {
-      setOrganizeError(errorText(e));
-    }
-  }, [loadRepos]);
+  // The folders saved in Configuración decide which copy is canonical: the report is read again, open or not.
+  useEffect(() => {
+    // The old report is dropped at once, and only the answer to the latest save is shown (Codex review of PR #34,
+    // pass 24): a failed or late read never leaves a copy labelled canonical by folders that are no longer saved.
+    let live = true;
+    const onSaved = () => {
+      const mine = ++reportReads.current;
+      setOrganizeReport(null);
+      // The repository list groups by the organizations' homes too: it is read again with them (Codex review of PR #34,
+      // pass 45).
+      void loadReposRef.current?.();
+      void api.duplicatesReport().then((report) => {
+        if (!live || mine !== reportReads.current) return;
+        setOrganizeReport(report);
+        setOrganizeError(null);
+      }).catch((e) => {
+        if (live && mine === reportReads.current) setOrganizeError(errorText(e));
+      });
+    };
+    window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    return () => {
+      live = false;
+      window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
+    };
+  }, []);
 
   const runSearch = useCallback(() => {
     const q = query.trim();
@@ -1064,7 +1090,7 @@ export function App() {
 
         <main className="workbench">
           {organizeOpen ? (
-            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} onIndexed={refreshAfterIndexing} />
+            <OrganizeView report={organizeReport} error={organizeError} onClose={() => setOrganizeOpen(false)} />
           ) : (
             <>
               {suggestion && (

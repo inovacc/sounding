@@ -4,7 +4,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use domain::origin::{OriginKey, normalize_origin};
 use domain::{RefInfo, RefKind};
@@ -65,6 +65,22 @@ pub fn group_min<E>(
     rows: &[RepositoryRow],
     generated_at: String,
     min_copies: usize,
+    load: impl FnMut(&RepositoryRow) -> Result<History, E>,
+) -> Result<Report, E> {
+    group_preferring(rows, generated_at, min_copies, &[], load)
+}
+
+/// [`group_min`] where a copy under one of `prefer` (the person's folders of repositories, the working one first)
+/// is the canonical copy before any other: the operator, 2026-12-03, saw a copy in Downloads named canonical while
+/// the folders where repositories live were set. Among copies under the same preferred folder, or under none, R-9.
+///
+/// # Errors
+/// Whatever `load` fails with.
+pub fn group_preferring<E>(
+    rows: &[RepositoryRow],
+    generated_at: String,
+    min_copies: usize,
+    prefer: &[PathBuf],
     mut load: impl FnMut(&RepositoryRow) -> Result<History, E>,
 ) -> Result<Report, E> {
     let roots_by_id: HashMap<i64, &str> = rows.iter().map(|r| (r.id, r.root.as_str())).collect();
@@ -162,7 +178,7 @@ pub fn group_min<E>(
                 .map(|e| load(e.row))
                 .collect::<Result<Vec<_>, E>>()?
         };
-        projects.push(project(key, &entries, &histories));
+        projects.push(project(key, &entries, &histories, prefer));
     }
 
     Ok(Report {
@@ -258,11 +274,12 @@ impl<'a> View<'a> {
 }
 
 /// R-9: the copy that reaches the most commits, then the newest HEAD, then the shortest path.
-fn canonical_index(views: &[View<'_>]) -> usize {
+fn canonical_index(views: &[View<'_>], prefer: &[PathBuf]) -> usize {
     (0..views.len())
         .min_by_key(|&i| {
             let v = &views[i];
             (
+                preferred_rank(&v.entry.row.root, prefer),
                 Reverse(v.reach()),
                 Reverse(v.head_time()),
                 v.entry.row.root.len(),
@@ -272,13 +289,33 @@ fn canonical_index(views: &[View<'_>]) -> usize {
         .unwrap_or(0)
 }
 
-fn project(key: String, entries: &[&Entry], histories: &[History]) -> Project {
+/// The position of the first folder of `prefer` that holds `root`, or `prefer.len()` for none; Windows paths compare
+/// without case, with either slash and with repeated separators collapsed.
+fn preferred_rank(root: &str, prefer: &[PathBuf]) -> usize {
+    let norm = |s: &str| {
+        s.split(['\\', '/'])
+            .filter(|step| !step.is_empty())
+            .collect::<Vec<_>>()
+            .join("\\")
+            .to_lowercase()
+    };
+    let root = norm(root);
+    prefer
+        .iter()
+        .position(|folder| {
+            let folder = norm(&folder.to_string_lossy());
+            !folder.is_empty() && (root == folder || root.starts_with(&format!("{folder}\\")))
+        })
+        .unwrap_or(prefer.len())
+}
+
+fn project(key: String, entries: &[&Entry], histories: &[History], prefer: &[PathBuf]) -> Project {
     let views: Vec<View<'_>> = entries
         .iter()
         .zip(histories)
         .map(|(entry, history)| View::new(entry, history))
         .collect();
-    let canonical = canonical_index(&views);
+    let canonical = canonical_index(&views, prefer);
     let canon = &views[canonical];
 
     // What the canonical copy is known to hold: its indexed commits and every branch tip and HEAD it has.
@@ -810,6 +847,37 @@ mod tests {
             "C:/b/x",
             "then the shortest path"
         );
+    }
+
+    #[test]
+    fn a_copy_under_a_folder_of_repositories_is_canonical_before_a_fuller_one_elsewhere() {
+        let rows = [
+            row(1, "C:/Users/u/Downloads/omni", Some(ORIGIN), Some("c5"), Some("c1")),
+            row(2, r"D:\repos\org\omni", Some(ORIGIN), Some("c2"), Some("c1")),
+        ];
+        let histories = || {
+            vec![
+                (1, hist(chain(&["c1", "c2", "c3", "c4", "c5"], 10), &[("main", "c5")])),
+                (2, hist(chain(&["c1", "c2"], 10), &[("main", "c2")])),
+            ]
+        };
+        assert_eq!(
+            the_project(&run(&rows, histories())).canonical,
+            "C:/Users/u/Downloads/omni",
+            "without folders, R-9: the copy that reaches most"
+        );
+        let prefer = [PathBuf::from(r"B:\platform"), PathBuf::from("d:/repos/")];
+        let map: HashMap<i64, History> = histories().into_iter().collect();
+        let report = group_preferring(&rows, "2026-12-03T00:00:00Z".to_owned(), 2, &prefer, |r| {
+            map.get(&r.id).cloned().ok_or(format!("no history for {}", r.root))
+        })
+        .expect("group");
+        assert_eq!(the_project(&report).canonical, r"D:\repos\org\omni");
+        assert_eq!(preferred_rank(r"b:\Platform\a\b", &prefer), 0, "the working folder first, any case");
+        assert_eq!(preferred_rank(r"D:\repos2\x", &prefer), 2, "a sibling with the same prefix is not inside");
+        assert_eq!(preferred_rank(r"D:\repos", &prefer), 1, "the folder itself");
+        let doubled = [PathBuf::from(r"D:\work\\repos")];
+        assert_eq!(preferred_rank(r"D:\work\repos\org\repo", &doubled), 0, "a repeated separator");
     }
 
     #[test]

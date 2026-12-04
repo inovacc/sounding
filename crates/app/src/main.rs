@@ -156,6 +156,235 @@ fn repository_destination(state: State<'_, AppState>) -> Result<Option<String>, 
     with_index(&state, |idx| idx.setting(index::SETTING_DESTINATION))
 }
 
+/// The person's two folders of repositories: where every repository lives (`<carpeta>\<org>\<repo>`, Organizar's
+/// destination) and where the repositories in use live (`B:\platform`). A copy under either is the canonical one.
+#[derive(Serialize)]
+struct RepositoryFolders {
+    repositories: Option<String>,
+    workspace: Option<String>,
+}
+
+#[tauri::command]
+fn repository_folders(state: State<'_, AppState>) -> Result<RepositoryFolders, String> {
+    with_index(&state, |idx| {
+        Ok(RepositoryFolders {
+            repositories: idx.setting(index::SETTING_DESTINATION)?,
+            workspace: idx.setting(index::SETTING_WORKSPACE)?,
+        })
+    })
+}
+
+/// The same folder however it is written: either slash, repeated separators, any case, no trailing separator. Built
+/// from `Path::components`, which collapses separators; `.` and `..` are refused before this is compared.
+fn folder_key(folder: &str) -> String {
+    std::path::Path::new(&folder.replace('/', "\\"))
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::RootDir))
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\\")
+}
+
+/// A folder written in the one plain form Windows resolves to itself: a drive letter, `:`, a separator, and steps
+/// that are not empty-of-name, do not end in `.` or a space (Windows drops those: `project.` is `project`, and `.`
+/// and `..` are steps), with no `\\?\` or UNC prefix. Organizar compares paths as written, so any other spelling of
+/// a folder could hide where it really is (Codex review of PR #34: `..`, `.`, `\\`, `project.`, `\\?\`).
+fn plain_windows_folder(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+        && folder[3..]
+            .split(['\\', '/'])
+            .filter(|step| !step.is_empty())
+            .all(|step| !step.ends_with('.') && !step.ends_with(' '))
+}
+
+/// Each non-empty folder is in the plain form of [`plain_windows_folder`], and the two are not the same folder. The
+/// folder of every repository is where Organizar writes, so it may not be, or be inside, a repository the index reads
+/// (`indexed_roots`); the working folder is only read, and may itself be a repository (B:\platform is one), but a
+/// working folder inside a repository is not created there: it must already exist (`exists`).
+///
+/// Answers both folders in the one spelling that is saved: drive letter upper-case, `\` between steps, no repeated or
+/// trailing separator; so the plan's own check and the canonical-copy preference compare the same string.
+fn check_repository_folders(
+    repositories: &str,
+    workspace: &str,
+    indexed_roots: &[String],
+    exists: impl Fn(&str) -> bool,
+) -> Result<(String, String), String> {
+    let mut plain = Vec::new();
+    for folder in [repositories, workspace] {
+        if folder.is_empty() {
+            plain.push(String::new());
+            continue;
+        }
+        if !plain_windows_folder(folder) {
+            return Err(format!(
+                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, como D:\\repos, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
+            ));
+        }
+        let steps: Vec<&str> = folder[3..].split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+        plain.push(format!("{}:\\{}", folder[..1].to_ascii_uppercase(), steps.join("\\")));
+    }
+    let (repositories, workspace) = (plain[0].clone(), plain[1].clone());
+    if !repositories.is_empty() && folder_key(&repositories) == folder_key(&workspace) {
+        return Err("Las dos carpetas deben ser distintas.".to_owned());
+    }
+    let inside = |folder: &str| {
+        let key = folder_key(folder);
+        indexed_roots
+            .iter()
+            .find(|root| {
+                let root = folder_key(root);
+                key == root || key.starts_with(&format!("{root}\\"))
+            })
+            .cloned()
+    };
+    if !repositories.is_empty()
+        && let Some(root) = inside(&repositories)
+    {
+        return Err(format!(
+            "{repositories} está dentro del repositorio indexado {root}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
+        ));
+    }
+    if !workspace.is_empty()
+        && !exists(&workspace)
+        && let Some(root) = inside(&workspace)
+    {
+        return Err(format!(
+            "{workspace} no existe y está dentro del repositorio indexado {root}: Sounding no crea carpetas dentro de un repositorio."
+        ));
+    }
+    Ok((repositories, workspace))
+}
+
+/// `folder` as the disk resolves it: its deepest existing ancestor canonicalized (junctions and links followed), the
+/// missing steps after it appended, in the plain `D:\…` form (no `\\?\`). `None` when no ancestor can be resolved.
+fn real_folder(folder: &str) -> Option<String> {
+    let path = std::path::Path::new(folder);
+    let mut rest = Vec::new();
+    let mut at = Some(path);
+    while let Some(p) = at {
+        if let Ok(real) = std::fs::canonicalize(p) {
+            let mut real = real.to_string_lossy().into_owned();
+            if let Some(plain) = real.strip_prefix(r"\\?\") {
+                real = plain.to_owned();
+            }
+            for step in rest.iter().rev() {
+                real = format!("{}\\{step}", real.trim_end_matches('\\'));
+            }
+            return Some(real);
+        }
+        rest.push(p.file_name()?.to_string_lossy().into_owned());
+        at = p.parent();
+    }
+    None
+}
+
+/// The nearest folder at or above `folder` that is a Git tree: it holds a `.git` (a repository or a worktree), or it
+/// is a bare repository (`HEAD`, `objects`, `refs`), whether indexed or not.
+/// `None` for an empty `folder`.
+fn git_tree_holding(folder: &str) -> Option<String> {
+    if folder.is_empty() {
+        return None;
+    }
+    std::path::Path::new(folder)
+        .ancestors()
+        .find(|a| a.join(".git").exists() || (a.join("HEAD").is_file() && a.join("objects").is_dir() && a.join("refs").is_dir()))
+        .map(|a| a.to_string_lossy().into_owned())
+}
+
+/// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
+/// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.
+#[tauri::command]
+fn set_repository_folders(
+    state: State<'_, AppState>,
+    repositories: String,
+    workspace: String,
+) -> Result<RepositoryFolders, String> {
+    let (repositories, workspace) = (repositories.trim(), workspace.trim());
+    let roots = with_index(&state, |idx| {
+        Ok(idx.repositories()?.into_iter().map(|r| r.root).collect::<Vec<_>>())
+    })?;
+    let (repositories, workspace) =
+        check_repository_folders(repositories, workspace, &roots, |f| std::path::Path::new(f).is_dir())?;
+    // The same check on the folders as the disk resolves them: a junction or a link on the way (`D:\alias` pointing at
+    // an indexed repository) would otherwise slip past the comparison of spellings (Codex review of PR #34).
+    let real_roots: Vec<String> = roots.iter().filter_map(|r| real_folder(r)).collect();
+    let real = |f: &str| if f.is_empty() { String::new() } else { real_folder(f).unwrap_or_else(|| f.to_owned()) };
+    // What is saved is the resolved folder, so Organizar's canonical-copy preference and the plan compare the folder the
+    // index scanned, not a junction's name for it.
+    let (repositories, workspace) =
+        check_repository_folders(&real(&repositories), &real(&workspace), &real_roots, |f| {
+            std::path::Path::new(f).is_dir()
+        })?;
+    // A Git tree the index does not hold yet is still a repository: the folder of every repository is never in one, and
+    // the working folder is not created in one (it may itself be one) (Codex review of PR #34).
+    if let Some(tree) = git_tree_holding(&repositories) {
+        return Err(format!(
+            "{repositories} está dentro del repositorio {tree}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
+        ));
+    }
+    if !workspace.is_empty() && !std::path::Path::new(&workspace).is_dir() {
+        if let Some(tree) = git_tree_holding(&workspace) {
+            return Err(format!(
+                "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
+            ));
+        }
+    }
+    // Both are valid before either is created, so a refused save leaves nothing behind: a path that exists and is not a
+    // folder is refused here, and a creation that still fails says which folder the save did create (Codex review of
+    // PR #34, pass 27).
+    for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
+        let path = std::path::Path::new(folder.as_str());
+        if path.exists() && !path.is_dir() {
+            return Err(format!("{folder} existe y no es una carpeta."));
+        }
+    }
+    // What a creation may leave is the first missing folder of its path and what is below it (`create_dir_all` can stop
+    // partway), so that is what a failure names (Codex review of PR #34, pass 28).
+    let first_missing = |folder: &str| {
+        std::path::Path::new(folder)
+            .ancestors()
+            .take_while(|a| !a.exists())
+            .last()
+            .map(|a| a.to_string_lossy().into_owned())
+    };
+    let mut touched: Vec<String> = Vec::new();
+    for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
+        let top = first_missing(folder);
+        let result = std::fs::create_dir_all(folder);
+        touched.extend(top.filter(|t| std::path::Path::new(t).exists()).map(|t| {
+            if folder_key(&t) == folder_key(folder) { t } else { format!("{t} (hasta {folder})") }
+        }));
+        if let Err(e) = result {
+            let left = if touched.is_empty() {
+                String::new()
+            } else {
+                format!(" Pueden haber quedado carpetas nuevas en {}.", touched.join(" y "))
+            };
+            return Err(format!("No se pudo crear {folder}: {e}.{left} No se guardó ninguna carpeta."));
+        }
+    }
+    // Both folders in one transaction, and the answer is what was written: no read after the write can fail and leave
+    // the window unsure which folders are saved (Codex review of PR #34, pass 23).
+    with_index(&state, |idx| {
+        idx.set_settings(&[(index::SETTING_DESTINATION, &repositories), (index::SETTING_WORKSPACE, &workspace)])
+    })
+    .map_err(|e| {
+        let left = if touched.is_empty() {
+            String::new()
+        } else {
+            format!(" Se crearon {}.", touched.join(" y "))
+        };
+        format!("No se guardaron las carpetas: {e}.{left}")
+    })?;
+    let saved = |f: String| (!f.is_empty()).then_some(f);
+    Ok(RepositoryFolders { repositories: saved(repositories), workspace: saved(workspace) })
+}
+
 #[tauri::command]
 fn add_github_organization(
     state: State<'_, AppState>,
@@ -180,6 +409,95 @@ fn upload_rows(state: State<'_, AppState>, limit: i64) -> Result<Vec<index::Uplo
 #[tauri::command]
 fn organize_homes(state: State<'_, AppState>) -> Result<Vec<(String, String)>, String> {
     with_index(&state, Index::homes)
+}
+
+/// One organization of the index for Configuración: how many indexed repositories have it in their origin, and the
+/// root it lives under when it has its own (`None`: the folder of every repository).
+#[derive(Debug, Clone, serde::Serialize)]
+struct OrganizationArea {
+    org: String,
+    repositories: usize,
+    home: Option<String>,
+}
+
+/// Every organization the index's origins name, with its home (operator, 2026-12-03: «mueve esta organización para la
+/// otra área»).
+fn organization_areas_of(idx: &Index) -> Result<Vec<OrganizationArea>, String> {
+    let homes = idx.homes().map_err(|e| report(&e))?;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in idx.repositories().map_err(|e| report(&e))? {
+        // The organization as Organizar reads it, from the origin URL itself (Codex review of PR #34, pass 42).
+        let org = row
+            .origin
+            .as_deref()
+            .and_then(organize::normalize_origin)
+            .map(|o| o.org)
+            .filter(|o| !o.is_empty());
+        if let Some(org) = org.as_deref() {
+            *counts.entry(org.to_owned()).or_default() += 1;
+        }
+    }
+    Ok(counts
+        .into_iter()
+        .map(|(org, repositories)| OrganizationArea {
+            home: homes.iter().find(|(o, _)| o.eq_ignore_ascii_case(&org)).map(|(_, r)| r.clone()),
+            org,
+            repositories,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn organization_areas(state: State<'_, AppState>) -> Result<Vec<OrganizationArea>, String> {
+    with_index(&state, |idx| Ok(organization_areas_of(idx)))?
+}
+
+/// Puts `org` in one of the two saved folders: the working folder makes it its home; the folder of every repository
+/// (or an empty `root`) removes its home. Any other root is refused here (Lumi's `organize_set_home` still takes one).
+/// Only where Organizar plans it changes: nothing moves until Aplicar.
+#[tauri::command]
+fn set_organization_area(
+    state: State<'_, AppState>,
+    org: String,
+    root: String,
+) -> Result<Vec<OrganizationArea>, String> {
+    let (org, root) = (org.trim().to_lowercase(), root.trim().to_owned());
+    if org.is_empty() {
+        return Err("Falta la organización.".to_owned());
+    }
+    with_index(&state, |idx| {
+        let workspace = idx.setting(index::SETTING_WORKSPACE)?.unwrap_or_default();
+        let destination = idx.setting(index::SETTING_DESTINATION)?.unwrap_or_default();
+        let home = if root.is_empty() || (!destination.is_empty() && folder_key(&root) == folder_key(&destination)) {
+            String::new()
+        } else if !workspace.is_empty() && folder_key(&root) == folder_key(&workspace) {
+            // A home is where Organizar writes: the working folder may itself be a repository (B:\platform is one),
+            // but not sit inside another one, indexed or not (Codex review of PR #34, pass 15).
+            let key = folder_key(&workspace);
+            let inside_indexed = idx.repositories()?.into_iter().find(|r| {
+                let root = folder_key(&r.root);
+                key.starts_with(&format!("{root}\\"))
+            });
+            let inside_tree = std::path::Path::new(&workspace)
+                .parent()
+                .and_then(|p| git_tree_holding(&p.to_string_lossy()));
+            // The folder itself may hold a working tree (`.git`), never be a bare repository: its root is Git's own data.
+            let w = std::path::Path::new(&workspace);
+            if !w.join(".git").exists() && w.join("HEAD").is_file() && w.join("objects").is_dir() && w.join("refs").is_dir() {
+                return Ok(Err(format!("{workspace} es un repositorio sin árbol de trabajo (bare): Organizar no escribe dentro de él.")));
+            }
+            if let Some(tree) = inside_indexed.map(|r| r.root).or(inside_tree) {
+                return Ok(Err(format!(
+                    "{workspace} está dentro del repositorio {tree}: Organizar escribiría ahí. Elige como carpeta de trabajo una que no esté dentro de otro repositorio."
+                )));
+            }
+            workspace
+        } else {
+            return Ok(Err(format!("{root} no es ninguna de las dos carpetas guardadas en Configuración.")));
+        };
+        idx.set_homes(&home, &[org.clone()])?;
+        Ok(organization_areas_of(idx))
+    })?
 }
 
 #[tauri::command]
@@ -606,25 +924,6 @@ async fn organize_progress(state: State<'_, AppState>) -> Result<organize::Progr
     })
     .await
     .map_err(|e| report(&e))?
-}
-
-/// Indexes the repositories Almanac lists on `drive` (what `sounding scan --from-almanac` runs). Progress goes out as
-/// `organize-almanac` events `{ done, total }`. An `error` in the answer says why nothing was added, for instance that
-/// `almanac` is not on the PATH.
-#[tauri::command]
-async fn almanac_add(app: AppHandle, drive: String) -> Result<serde_json::Value, String> {
-    let handle = app;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        organize_tools::add_from_almanac(&state.index, &drive, &mut |done, total| {
-            let _ = handle.emit(
-                "organize-almanac",
-                serde_json::json!({ "done": done, "total": total }),
-            );
-        })
-    })
-    .await
-    .map_err(|e| report(&e))
 }
 
 /// Reads the given indexed repositories again; an empty list means all of them.
@@ -1637,6 +1936,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             index_location,
             repository_destination,
+            repository_folders,
+            set_repository_folders,
+            organization_areas,
+            set_organization_area,
             add_github_organization,
             upload_rows,
             pin::gate_status,
@@ -1663,7 +1966,6 @@ fn main() {
             organize_apply,
             organize_progress,
             activity,
-            almanac_add,
             rescan_repositories,
             remove_repository,
             lumi_status,
@@ -1752,6 +2054,91 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod repository_folder_tests {
+    fn check(repositories: &str, workspace: &str) -> Result<(String, String), String> {
+        let indexed = [r"B:\platform".to_owned(), "D:/src/project".to_owned()];
+        super::check_repository_folders(repositories, workspace, &indexed, |f| {
+            [r"B:\platform", r"B:\platform\existing"].contains(&f)
+        })
+    }
+
+    #[test]
+    fn a_missing_folder_resolves_through_its_deepest_existing_ancestor() {
+        let base = std::env::temp_dir();
+        let real_base = super::real_folder(&base.to_string_lossy()).expect("the temp folder resolves");
+        assert!(!real_base.starts_with(r"\\?\"), "plain form: {real_base}");
+        let missing = base.join("sounding-not-there").join("deeper");
+        assert_eq!(
+            super::real_folder(&missing.to_string_lossy()),
+            Some(format!("{}\\sounding-not-there\\deeper", real_base.trim_end_matches('\\')))
+        );
+    }
+
+    #[test]
+    fn a_folder_in_a_git_tree_is_found_whether_indexed_or_not() {
+        let tree = std::env::temp_dir().join(format!("sounding-git-tree-{}", std::process::id()));
+        std::fs::create_dir_all(tree.join(".git")).unwrap();
+        let bare = tree.with_extension("git");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main
+").unwrap();
+        let in_bare = super::git_tree_holding(&bare.join("imports").to_string_lossy());
+        std::fs::remove_dir_all(&bare).unwrap();
+        assert_eq!(in_bare, Some(bare.to_string_lossy().into_owned()), "a bare repository");
+        let inside = tree.join("imports").join("deeper");
+        let found = super::git_tree_holding(&inside.to_string_lossy());
+        let outside = super::git_tree_holding(&tree.parent().unwrap().to_string_lossy());
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(found, Some(tree.to_string_lossy().into_owned()));
+        assert_eq!(super::git_tree_holding(""), None);
+        assert_ne!(outside, Some(tree.to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn the_folders_are_saved_in_one_spelling() {
+        assert_eq!(
+            check(r"d:/work\\repos/", r"b:\platform").unwrap(),
+            (r"D:\work\repos".to_owned(), r"B:\platform".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_working_folder_inside_a_repository_is_not_created() {
+        assert!(check("", r"B:\platform\new-folder").is_err(), "missing, inside B:\\platform");
+        assert!(check("", r"B:\platform\existing").is_ok(), "already there");
+        assert!(check("", r"E:\work").is_ok(), "outside any repository, it may be created");
+    }
+
+    #[test]
+    fn the_two_folders_are_absolute_without_dot_steps_and_distinct() {
+        assert!(check(r"D:\repos", r"B:\platform").is_ok(), "the working folder may be a repository");
+        assert!(check("", "").is_ok(), "both cleared");
+        assert!(check(r"D:\repos", "").is_ok(), "one cleared");
+        assert!(check("repos", "").is_err(), "relative");
+        assert!(check(r"D:\repos\..\src\project", "").is_err(), "a .. step");
+        assert!(check(r"D:\repos\.", "").is_err(), "a . step");
+        assert!(check(r"D:\repos", "d:/repos/").is_err(), "the same folder written two ways");
+        assert!(check(r"D:\repos", r"D:\repos2").is_ok(), "a sibling with the same prefix");
+    }
+
+    #[test]
+    fn the_folder_of_every_repository_is_outside_any_indexed_repository() {
+        assert!(check(r"d:\src\project\imports", "").is_err(), "inside an indexed repository");
+        assert!(check(r"D:\src\project", "").is_err(), "an indexed repository itself");
+        assert!(check(r"B:\platform\repos", "").is_err(), "inside the working repository");
+        assert!(check(r"D:\src\project2", "").is_ok(), "a sibling with the same prefix");
+        assert!(check(r"D:\src\\project\imports", "").is_err(), "a repeated separator");
+        assert!(check(r"D:\\repos", r"D:\repos").is_err(), "the same folder with a repeated separator");
+        assert!(check(r"D:\src\project.\imports", "").is_err(), "a trailing period Windows drops");
+        assert!(check(r"D:\src\project \imports", "").is_err(), "a trailing space Windows drops");
+        assert!(check(r"\\?\D:\src\project\imports", "").is_err(), "an extended-length prefix");
+        assert!(check(r"\\server\share\repos", "").is_err(), "a network share");
+        assert!(check(r"D:\repos\.config\x", "").is_ok(), "a step that starts with a period");
+    }
 }
 
 #[cfg(test)]

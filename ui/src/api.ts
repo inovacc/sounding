@@ -2,7 +2,7 @@
 // mirror the serde output of the Rust types field for field.
 import { invoke } from "@tauri-apps/api/core";
 import type { LumiContentBlock } from "panel";
-import type { AlmanacAnswer, ApplyOutcome, DuplicatesReport, OrganizePlan } from "./organize";
+import type { ApplyOutcome, DuplicatesReport, OrganizePlan } from "./organize";
 
 /** One Organizar apply run (or part `I/N` of a parallel one), from whichever process started it. */
 export type OrganizeRun = {
@@ -54,6 +54,34 @@ export interface RepositoryRow {
 }
 
 /** A request that left for the platform, as its upload row keeps it: sizes, a digest and codes, never the body. */
+/** The two folders of repositories (Configuración): every repository, and the ones in use. */
+export interface RepositoryFolders {
+  repositories: string | null;
+  workspace: string | null;
+}
+
+/** One organization of the index and the root it lives under (null: the folder of every repository). */
+export interface OrganizationArea {
+  org: string;
+  repositories: number;
+  home: string | null;
+}
+
+/** The window event Configuración sends after saving the folders; its detail is the saved [`RepositoryFolders`]. */
+export const REPOSITORY_FOLDERS_SAVED = "sounding:repository-folders-saved";
+/** Sent with `true` when Configuración starts saving folders or an area, and `false` when it ends: Organizar computes and
+ *  applies nothing in between. */
+export const REPOSITORY_FOLDERS_SAVING = "sounding:repository-folders-saving";
+/** Whether a save is running now, for a view opened while it runs. Set only by [`announceFolderSave`]. */
+export const folderSaveState = { active: false, running: 0 };
+/** Marks one folder or area save as started or ended, and tells every open view whether any is still running: a
+ *  count, so the end of one save never clears the mark of another (Codex review of PR #34, pass 39). */
+export function announceFolderSave(started: boolean) {
+  folderSaveState.running = Math.max(0, folderSaveState.running + (started ? 1 : -1));
+  folderSaveState.active = folderSaveState.running > 0;
+  window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVING, { detail: folderSaveState.active }));
+}
+
 export interface UploadRow {
   id: number;
   at: number;
@@ -392,6 +420,11 @@ export interface ScanReport {
 export const api = {
   indexLocation: () => invoke<string>("index_location"),
   repositoryDestination: () => invoke<string | null>("repository_destination"),
+  repositoryFolders: () => invoke<RepositoryFolders>("repository_folders"),
+  organizationAreas: () => invoke<OrganizationArea[]>("organization_areas"),
+  setOrganizationArea: (org: string, root: string) => invoke<OrganizationArea[]>("set_organization_area", { org, root }),
+  setRepositoryFolders: (repositories: string, workspace: string) =>
+    invoke<RepositoryFolders>("set_repository_folders", { repositories, workspace }),
   uploadRows: (limit: number) => invoke<UploadRow[]>("upload_rows", { limit }),
   gateStatus: () => invoke<GateStatus>("gate_status"),
   gateOpenEnrollment: () => invoke<GateStatus>("gate_open_enrollment"),
@@ -457,7 +490,6 @@ export const api = {
   organizeApply: (dest: string) => invoke<ApplyOutcome>("organize_apply", { dest }),
   organizeProgress: () => invoke<OrganizeProgress>("organize_progress"),
   activity: () => invoke<Activity[]>("activity"),
-  almanacAdd: (drive: string) => invoke<AlmanacAnswer>("almanac_add", { drive }),
   rescan: (repoIds: number[]) => invoke<ScanReport>("rescan_repositories", { repoIds }),
   removeRepository: (repoId: number) => invoke<boolean>("remove_repository", { repoId }),
 };
