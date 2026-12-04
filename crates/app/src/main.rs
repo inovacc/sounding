@@ -334,9 +334,29 @@ fn set_repository_folders(
             ));
         }
     }
-    // Both are valid before either is created, so a refused save leaves nothing behind.
+    // Both are valid before either is created, so a refused save leaves nothing behind: a path that exists and is not a
+    // folder is refused here, and a creation that still fails says which folder the save did create (Codex review of
+    // PR #34, pass 27).
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
-        std::fs::create_dir_all(folder).map_err(|e| format!("No se pudo crear {folder}: {e}"))?;
+        let path = std::path::Path::new(folder.as_str());
+        if path.exists() && !path.is_dir() {
+            return Err(format!("{folder} existe y no es una carpeta."));
+        }
+    }
+    let mut created: Vec<&str> = Vec::new();
+    for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
+        let new = !std::path::Path::new(folder.as_str()).exists();
+        if let Err(e) = std::fs::create_dir_all(folder) {
+            let left = if created.is_empty() {
+                String::new()
+            } else {
+                format!(" Se creó, vacía, {}; no se guardó ninguna carpeta.", created.join(" y "))
+            };
+            return Err(format!("No se pudo crear {folder}: {e}.{left}"));
+        }
+        if new {
+            created.push(folder);
+        }
     }
     // Both folders in one transaction, and the answer is what was written: no read after the write can fail and leave
     // the window unsure which folders are saved (Codex review of PR #34, pass 23).
