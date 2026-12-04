@@ -56,7 +56,172 @@ CREATE TABLE IF NOT EXISTS rejections (
     reason        TEXT NOT NULL,
     original_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS relations (
+    id           INTEGER PRIMARY KEY,
+    from_kind    TEXT NOT NULL,
+    from_key     TEXT NOT NULL,
+    kind         TEXT NOT NULL CHECK (kind IN ('originates_from', 'documents', 'implements', 'contradicts',
+                     'depends_on', 'affects', 'validates', 'supersedes', 'blocks', 'has_evidence')),
+    to_kind      TEXT NOT NULL,
+    to_key       TEXT NOT NULL,
+    origin       TEXT NOT NULL CHECK (origin IN ('evidence', 'inferred')),
+    rationale    TEXT,
+    created_at   INTEGER NOT NULL,
+    UNIQUE (from_kind, from_key, kind, to_kind, to_key, origin)
+);
+CREATE TABLE IF NOT EXISTS relation_support (
+    relation_id  INTEGER NOT NULL REFERENCES relations(id),
+    evidence_id  TEXT NOT NULL REFERENCES evidence(evidence_id),
+    PRIMARY KEY (relation_id, evidence_id)
+);
+CREATE INDEX IF NOT EXISTS relations_from ON relations(from_kind, from_key);
+CREATE INDEX IF NOT EXISTS relations_to ON relations(to_kind, to_key);
 ";
+
+/// The relations of the organizational knowledge model (directive §3).
+pub const RELATION_KINDS: [&str; 10] = [
+    "originates_from",
+    "documents",
+    "implements",
+    "contradicts",
+    "depends_on",
+    "affects",
+    "validates",
+    "supersedes",
+    "blocks",
+    "has_evidence",
+];
+
+/// Whether a relation was established by a stored record, or inferred and justified apart (directive §3: the two
+/// must always be told apart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Evidence,
+    Inferred,
+}
+
+impl Origin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Origin::Evidence => "evidence",
+            Origin::Inferred => "inferred",
+        }
+    }
+}
+
+/// One end of a relation: an entity (`jira_issue`, `repository`, `person`, `project`, `document`, `meeting`, …) or
+/// a stored record (`evidence`, keyed by its id).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Node {
+    pub kind: String,
+    pub key: String,
+}
+
+impl Node {
+    pub fn new(kind: &str, key: &str) -> Node {
+        Node { kind: kind.to_owned(), key: key.to_owned() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Relation {
+    pub from: Node,
+    pub kind: String,
+    pub to: Node,
+    pub origin: Origin,
+    pub rationale: Option<String>,
+    /// The records the relation rests on.
+    pub support: Vec<String>,
+}
+
+/// Which time a window bounds (directive §4: event time and acquisition time are kept apart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// When the thing happened (`event_at`).
+    Event,
+    /// When it was captured (`acquired_at`).
+    Acquired,
+}
+
+/// A closed time window in UTC seconds, `from <= t <= to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub from: i64,
+    pub to: i64,
+    pub basis: Basis,
+}
+
+impl Window {
+    /// The last `seconds` up to `now`.
+    pub fn last(seconds: i64, now: i64, basis: Basis) -> Result<Window, EvidenceError> {
+        let from = now
+            .checked_sub(seconds)
+            .ok_or_else(|| EvidenceError::Rejected("ventana fuera de rango".into()))?;
+        Window::between(from, now, basis)
+    }
+
+    pub fn between(from: i64, to: i64, basis: Basis) -> Result<Window, EvidenceError> {
+        if from > to {
+            return Err(EvidenceError::Rejected("la ventana empieza después de terminar".into()));
+        }
+        Ok(Window { from, to, basis })
+    }
+
+    /// `24h`, `7d`, `30d` (any count of `h` or `d`) back from `now`, or `<from>..<to>` with RFC 3339 instants or
+    /// dates (`2026-09-01..2026-12-04`; a date alone is its whole UTC day).
+    pub fn parse(spec: &str, now: i64, basis: Basis) -> Result<Window, EvidenceError> {
+        let bad = || EvidenceError::Rejected(format!("ventana «{spec}»: usa 24h, 7d, 30d o <desde>..<hasta>"));
+        let spec = spec.trim();
+        if let Some((a, b)) = spec.split_once("..") {
+            let from = instant(a.trim(), false).ok_or_else(bad)?;
+            let to = instant(b.trim(), true).ok_or_else(bad)?;
+            return Window::between(from, to, basis);
+        }
+        let (count, per) = if let Some(c) = spec.strip_suffix('h') {
+            (c, 3600)
+        } else if let Some(c) = spec.strip_suffix('d') {
+            (c, 86_400)
+        } else {
+            return Err(bad());
+        };
+        let count: i64 = count.parse().map_err(|_| bad())?;
+        if count <= 0 {
+            return Err(bad());
+        }
+        let seconds = count.checked_mul(per).ok_or_else(bad)?;
+        Window::last(seconds, now, basis)
+    }
+}
+
+/// UTC seconds of an RFC 3339 instant, or of a date's first (or, with `end`, last) second.
+fn instant(text: &str, end: bool) -> Option<i64> {
+    if let Ok(ts) = text.parse::<jiff::Timestamp>() {
+        return Some(ts.as_second());
+    }
+    let date: jiff::civil::Date = text.parse().ok()?;
+    let start = date.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_second();
+    if end { start.checked_add(86_399) } else { Some(start) }
+}
+
+/// The records of a window, in time order, and how many records had no event time when the window bounds events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timeline {
+    pub items: Vec<TimelineItem>,
+    /// Records with no `event_at`: they cannot be placed on an event timeline and are counted, not hidden.
+    pub undated: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineItem {
+    /// The time the window bounds (event or acquisition), UTC seconds.
+    pub at: i64,
+    pub summary: Summary,
+}
+
+/// Seconds since the Unix epoch, now.
+pub fn now() -> i64 {
+    now_unix()
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EvidenceError {
@@ -64,7 +229,7 @@ pub enum EvidenceError {
     Db(#[from] rusqlite::Error),
     #[error("carpeta de evidencias: {0}")]
     Io(#[from] std::io::Error),
-    #[error("registro rechazado: {0}")]
+    #[error("rechazado: {0}")]
     Rejected(String),
 }
 
@@ -120,6 +285,7 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_times(&conn)?;
         Ok(Store { conn, objects, validator: record_validator() })
     }
 
@@ -157,6 +323,147 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The records inside `window`, oldest first; only the newest version of each item (superseded ones are history,
+    /// read with [`Store::original`]). A record with no event time is counted in `undated`, not placed.
+    pub fn timeline(&self, window: Window, source: Option<&str>) -> Result<Timeline, EvidenceError> {
+        let column = match window.basis {
+            Basis::Event => "event_unix",
+            Basis::Acquired => "acquired_unix",
+        };
+        let latest = "NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)";
+        let by_source = "(?3 IS NULL OR e.source = ?3)";
+        let sql = format!(
+            "SELECT {column}, evidence_id, source, source_locator, event_at, acquired_at, version, completeness,
+                    sensitivity
+             FROM evidence e
+             WHERE {column} BETWEEN ?1 AND ?2 AND {latest} AND {by_source}
+             ORDER BY {column}, evidence_id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let items = stmt
+            .query_map(params![window.from, window.to, source], |r| {
+                Ok(TimelineItem {
+                    at: r.get(0)?,
+                    summary: Summary {
+                        evidence_id: r.get(1)?,
+                        source: r.get(2)?,
+                        source_locator: r.get(3)?,
+                        event_at: r.get(4)?,
+                        acquired_at: r.get(5)?,
+                        version: r.get(6)?,
+                        completeness: r.get(7)?,
+                        sensitivity: r.get(8)?,
+                    },
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let undated = match window.basis {
+            Basis::Acquired => 0,
+            Basis::Event => {
+                let n: i64 = self.conn.query_row(
+                    &format!("SELECT COUNT(*) FROM evidence e WHERE event_unix IS NULL AND {latest} AND {by_source}"),
+                    params![0, 0, source],
+                    |r| r.get(0),
+                )?;
+                usize::try_from(n).unwrap_or(0)
+            }
+        };
+        Ok(Timeline { items, undated })
+    }
+
+    /// Records a relation. One that rests on records (`Origin::Evidence`) needs at least one stored record; one that
+    /// is inferred needs its rationale. The same relation recorded again adds its new support and changes nothing
+    /// else. Returns the relation's id.
+    pub fn relate(
+        &mut self,
+        from: &Node,
+        kind: &str,
+        to: &Node,
+        origin: Origin,
+        rationale: Option<&str>,
+        support: &[&str],
+    ) -> Result<i64, EvidenceError> {
+        let refuse = |m: String| Err(EvidenceError::Rejected(m));
+        if !RELATION_KINDS.contains(&kind) {
+            return refuse(format!("relación «{kind}» desconocida; las que hay: {}", RELATION_KINDS.join(", ")));
+        }
+        for n in [from, to] {
+            if n.kind.trim().is_empty() || n.key.trim().is_empty() {
+                return refuse("cada extremo necesita tipo y clave".into());
+            }
+        }
+        match origin {
+            Origin::Evidence if support.is_empty() => {
+                return refuse("una relación por evidencia necesita al menos un registro que la sostenga".into());
+            }
+            Origin::Inferred if rationale.is_none_or(|r| r.trim().is_empty()) => {
+                return refuse("una relación inferida necesita su justificación".into());
+            }
+            _ => {}
+        }
+        let tx = self.conn.transaction()?;
+        for id in support {
+            let known: bool =
+                tx.query_row("SELECT 1 FROM evidence WHERE evidence_id = ?1", [id], |_| Ok(true)).optional()?.is_some();
+            if !known {
+                return refuse(format!("el registro {id} no está en el almacén"));
+            }
+        }
+        tx.execute(
+            "INSERT INTO relations (from_kind, from_key, kind, to_kind, to_key, origin, rationale, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (from_kind, from_key, kind, to_kind, to_key, origin) DO NOTHING",
+            params![from.kind, from.key, kind, to.kind, to.key, origin.as_str(), rationale, now_unix()],
+        )?;
+        let id: i64 = tx.query_row(
+            "SELECT id FROM relations WHERE from_kind = ?1 AND from_key = ?2 AND kind = ?3 AND to_kind = ?4
+                 AND to_key = ?5 AND origin = ?6",
+            params![from.kind, from.key, kind, to.kind, to.key, origin.as_str()],
+            |r| r.get(0),
+        )?;
+        for evidence_id in support {
+            tx.execute(
+                "INSERT OR IGNORE INTO relation_support (relation_id, evidence_id) VALUES (?1, ?2)",
+                params![id, evidence_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Every relation that touches `node`, in either direction, with the records it rests on.
+    pub fn relations_of(&self, node: &Node) -> Result<Vec<Relation>, EvidenceError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, from_kind, from_key, kind, to_kind, to_key, origin, rationale FROM relations
+             WHERE (from_kind = ?1 AND from_key = ?2) OR (to_kind = ?1 AND to_key = ?2)
+             ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![node.kind, node.key], |r| {
+                let origin: String = r.get(6)?;
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Relation {
+                        from: Node { kind: r.get(1)?, key: r.get(2)? },
+                        kind: r.get(3)?,
+                        to: Node { kind: r.get(4)?, key: r.get(5)? },
+                        origin: if origin == "inferred" { Origin::Inferred } else { Origin::Evidence },
+                        rationale: r.get(7)?,
+                        support: Vec::new(),
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut support =
+            self.conn.prepare("SELECT evidence_id FROM relation_support WHERE relation_id = ?1 ORDER BY evidence_id")?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (id, mut rel) in rows {
+            rel.support = support.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            out.push(rel);
+        }
+        Ok(out)
     }
 
     /// The record exactly as it was received.
@@ -296,6 +603,15 @@ impl Store {
                 record_json,
             ],
         )?;
+        // The schema asserts both formats, so both parse; a record that still does not is stored with no time.
+        tx.execute(
+            "UPDATE evidence SET event_unix = ?2, acquired_unix = ?3 WHERE evidence_id = ?1",
+            params![
+                c.evidence_id,
+                c.event_at.as_deref().and_then(|e| instant(e, false)),
+                instant(&c.acquired_at, false).unwrap_or(0)
+            ],
+        )?;
         tx.commit()?;
         Ok(Imported::Stored { evidence_id: c.evidence_id, version, supersedes })
     }
@@ -326,6 +642,31 @@ struct Checked {
     request_id: String,
     execution_id: String,
     artifact: Option<Vec<u8>>,
+}
+
+/// A store made before the time columns existed gets them, filled from the records' own times.
+fn migrate_times(conn: &Connection) -> Result<(), EvidenceError> {
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'event_unix'")?
+        .exists([])?;
+    if has {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE evidence ADD COLUMN event_unix INTEGER;
+         ALTER TABLE evidence ADD COLUMN acquired_unix INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    let rows: Vec<(String, Option<String>, String)> = conn
+        .prepare("SELECT evidence_id, event_at, acquired_at FROM evidence")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, event, acquired) in rows {
+        conn.execute(
+            "UPDATE evidence SET event_unix = ?2, acquired_unix = ?3 WHERE evidence_id = ?1",
+            params![id, event.as_deref().and_then(|e| instant(e, false)), instant(&acquired, false).unwrap_or(0)],
+        )?;
+    }
+    Ok(())
 }
 
 /// The validator of `evidence-record.v1`, formats asserted, no network.
