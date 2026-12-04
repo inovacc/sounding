@@ -553,6 +553,10 @@ where
 /// the standard set. Each leg of the gateway has its own connection and hyper writes its framing,
 /// so a message's `Transfer-Encoding` is dropped, and with it any `Content-Length` it overrides.
 fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    // First, while `Transfer-Encoding` is still there whatever `Connection` names.
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        headers.remove(http::header::CONTENT_LENGTH);
+    }
     let named: Vec<String> = headers
         .get_all(http::header::CONNECTION)
         .iter()
@@ -563,9 +567,6 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
         .collect();
     for name in &named {
         headers.remove(name.as_str());
-    }
-    if headers.contains_key(http::header::TRANSFER_ENCODING) {
-        headers.remove(http::header::CONTENT_LENGTH);
     }
     for hop in [
         "connection",
@@ -784,6 +785,14 @@ mod tests {
         strip_hop_by_hop(&mut headers);
         let left: Vec<&str> = headers.keys().map(http::HeaderName::as_str).collect();
         assert_eq!(left, ["accept"]);
+
+        // `Connection` naming `Transfer-Encoding` must not save the `Content-Length` it overrides.
+        let mut headers = HeaderMap::new();
+        headers.insert("connection", HeaderValue::from_static("transfer-encoding"));
+        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        headers.insert("content-length", HeaderValue::from_static("5"));
+        strip_hop_by_hop(&mut headers);
+        assert!(headers.is_empty(), "{headers:?}");
     }
 
     /// The gateway's forwarding, against a real viewer stand-in: the request reaches it addressed
