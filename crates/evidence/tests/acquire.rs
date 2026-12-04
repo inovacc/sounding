@@ -2,6 +2,8 @@
 //! `{action, status, code, acquisition}`, refusal codes `requester_unnamed`, `request_id_reused`, `field_not_allowed`,
 //! `operation_unknown`, and `motus_operation` paging with `records_from` / `records_limit`.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -1,6 +1,8 @@
 //! Directive §6 and §10 on the fictional Mastercard fixture: mandate-to-Jira traceability, Jira-to-repository
 //! placement, contradiction detection, and justified subtasks, from records imported through the contract.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 
 use evidence::gaps::{analyze, GapKind};

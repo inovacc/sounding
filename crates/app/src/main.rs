@@ -16,11 +16,11 @@ mod effect;
 mod effort;
 mod evidence_tools;
 mod github;
-mod http;
 mod kb;
 mod knowledge;
 mod lumi;
 mod move_review;
+mod net_config;
 mod organize_tools;
 mod organize_view;
 mod original_views;
@@ -328,12 +328,13 @@ fn set_repository_folders(
             "{repositories} está dentro del repositorio {tree}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
         ));
     }
-    if !workspace.is_empty() && !std::path::Path::new(&workspace).is_dir() {
-        if let Some(tree) = git_tree_holding(&workspace) {
-            return Err(format!(
-                "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
-            ));
-        }
+    if !workspace.is_empty()
+        && !std::path::Path::new(&workspace).is_dir()
+        && let Some(tree) = git_tree_holding(&workspace)
+    {
+        return Err(format!(
+            "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
+        ));
     }
     // Both are valid before either is created, so a refused save leaves nothing behind: a path that exists and is not a
     // folder is refused here, and a creation that still fails says which folder the save did create (Codex review of
@@ -496,7 +497,7 @@ fn set_organization_area(
         } else {
             return Ok(Err(format!("{root} no es ninguna de las dos carpetas guardadas en Configuración.")));
         };
-        idx.set_homes(&home, &[org.clone()])?;
+        idx.set_homes(&home, std::slice::from_ref(&org))?;
         Ok(organization_areas_of(idx))
     })?
 }
@@ -1577,6 +1578,13 @@ fn lumi_key_session_only() -> bool {
     lumi::session_only()
 }
 
+/// `/doctor`: the platform's health check, and on a failure `net`'s redacted diagnosis of the same address. Sends no
+/// key, prompt or repository data.
+#[tauri::command]
+async fn lumi_check_platform() -> lumi::PlatformReport {
+    lumi::platform_report().await
+}
+
 /// Saves Lumi's API key directly in the Windows Credential Manager.
 #[tauri::command]
 async fn lumi_save_key(api_key: String) -> Result<(), String> {
@@ -1971,6 +1979,7 @@ fn main() {
             remove_repository,
             lumi_status,
             lumi_key_session_only,
+            lumi_check_platform,
             lumi_save_key,
             lumi_configure_key,
             lumi_capture_screen,

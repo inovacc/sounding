@@ -1,6 +1,8 @@
 //! Directive §2, encryption at rest: what a record says is not readable in the store's files, a store opened with
 //! another key reads nothing, and a store from before sealing is sealed in place with nothing lost.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 
 use evidence::{EvidenceError, Imported, Store};

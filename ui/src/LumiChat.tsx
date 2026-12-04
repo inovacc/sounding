@@ -2,7 +2,7 @@
 // operator's AI platform with a summary of the chosen repository; the conversation lives in this panel
 // only, and "Nueva conversación" (a new key from App) starts an empty one. An image (a screen
 // capture, a dropped or a pasted file) rides with the next question only and is never kept.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -33,6 +33,25 @@ async function copyMessage(turn: LumiTurn): Promise<void> {
     }
   }
   await navigator.clipboard.writeText(sections.join("\n\n"));
+}
+
+/** A command's text shown whole, scrolling in its own box, with a button that copies it (the /doctor diagnosis).
+ *  Proven in the live WebView on 2026-12-04 before it was written: a `pre` appended to a `.lumi-note` read
+ *  256 px high with its own scroll, and `navigator.clipboard.writeText` copied the 346 characters. */
+function NoteBlock({ text }: { text: string }) {
+  const [copied, setCopied] = useState<"" | "ok" | "failed">("");
+  return (
+    <>
+      <pre className="lumi-note-block t-code">{text}</pre>
+      <button
+        type="button"
+        className="btn btn-sm t-button-sm"
+        onClick={() => navigator.clipboard.writeText(text).then(() => setCopied("ok"), () => setCopied("failed"))}
+      >
+        {copied === "ok" ? "Diagnóstico copiado" : copied === "failed" ? "No se pudo copiar" : "Copiar diagnóstico"}
+      </button>
+    </>
+  );
 }
 
 /** Conversations saved before 2026-11-13 carry "contexto actualizado" lines; they are dropped when read back. */
@@ -189,6 +208,16 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     }
     if (name === "new") return onNewConversation ? onNewConversation() : setTurns([]);
     if (name === "setup") { setShowSetup(true); return; }
+    if (name === "doctor") {
+      try {
+        const r = await api.lumiCheckPlatform();
+        const rows: NoteRow[] = [{ command: "/doctor", line: `Conexión con la plataforma: ${r.detail}` }];
+        if (r.diagnosis) rows.push({ command: "", line: "Diagnóstico sin claves; incluye direcciones IP y la configuración del proxy de este equipo, revísalo antes de compartirlo:", block: r.diagnosis });
+        return note(rows);
+      } catch (e) {
+        return note([{ command: "/doctor", line: `No se pudo comprobar la conexión: ${errorText(e)}` }]);
+      }
+    }
     if (onSlashCommand) {
       const output = await onSlashCommand(name, args);
       if (output) note(output.split("\n").map((line, index) => ({ command: index === 0 ? `/${name}` : "", line })));
@@ -399,10 +428,14 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
           <div key={`note-${i}`} className="lumi-note" role="note">
             <span className="t-label muted">Sounding</span>
             {rows.map((r, j) => (
-              <div key={j} className="lumi-note-row t-body-sm">
-                {r.command && <code className="t-code">{r.command}</code>}
-                <span className="muted">{r.line}</span>
-              </div>
+              <Fragment key={j}>
+                <div className="lumi-note-row t-body-sm">
+                  {r.command && <code className="t-code">{r.command}</code>}
+                  <span className="muted">{r.line}</span>
+                </div>
+                {/* keyed by its text: a note shifted into this position by the ten-note cap starts with its own copy state */}
+                {r.block && <NoteBlock key={r.block} text={r.block} />}
+              </Fragment>
             ))}
           </div>
         ))}

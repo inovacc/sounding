@@ -23,9 +23,11 @@ tasks:
       - cargo fmt --all --check
 
   lint:
-    desc: Clippy over the workspace, warnings as errors
+    desc: Clippy over the workspace, warnings as errors; net's consumer rules (shared/net/lint) refuse hand-built HTTP clients. Cargo flags after --, e.g. `task lint -- --keep-going`
+    env:
+      CLIPPY_CONF_DIR: '{{.ROOT_DIR}}/shared/net/lint'
     cmds:
-      - cargo clippy --workspace --all-targets --offline -j {{.JOBS}} -- -D warnings
+      - cargo clippy --workspace --all-targets --offline -j {{.JOBS}} {{.CLI_ARGS}} -- -D warnings
 
   test:
     desc: Tests of the workspace; narrow with `task test -- -p cli sessions`

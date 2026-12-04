@@ -102,6 +102,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "plataforma:connectivity",
         "Lumi: conectividad con la plataforma",
     ),
+    (
+        "ventana:lumi_check_platform",
+        "Lumi: /doctor, conexión con la plataforma y diagnóstico",
+    ),
     ("ventana:lumi_configure_key", "Lumi: configurar la clave"),
     ("ventana:lumi_capture_screen", "Lumi: capturar la pantalla"),
     ("ventana:lumi_read_image", "Lumi: imagen pegada o soltada"),
@@ -919,7 +923,9 @@ pub(crate) async fn run(
     progress: impl Fn(usize, usize, &str),
 ) -> String {
     let began = Instant::now();
-    let platform_connectivity = crate::lumi::check_platform_connectivity().await;
+    let platform_connectivity = crate::lumi::check_platform_connectivity()
+        .await
+        .map_err(|why| why.detail());
     let state = || app.state::<AppState>();
     let offset = crate::agents::UTC_OFFSET.load(Ordering::Relaxed);
     let rows = match crate::list_repositories(state()) {
@@ -1036,7 +1042,7 @@ pub(crate) async fn run(
                         (Outcome::Skip, "hay repositorios con el mismo nombre; el comando requiere uno único".to_owned())
                     } else {
                         let shown = crate::list_worktrees(state(), name);
-                        let expected = project::worktree::main_repository(Path::new(&root)).and_then(|repo| project::worktree::list(&repo).map_err(Into::into));
+                        let expected = project::worktree::main_repository(Path::new(&root)).and_then(|repo| project::worktree::list(&repo));
                         match (shown, expected) {
                             (Ok(text), Ok(worktrees)) => match serde_json::from_str::<Value>(&text) {
                                 Ok(v) if v.as_array().is_some_and(|a| a.len() == worktrees.len()) => pass(format!("{} worktrees, mismos que Git", worktrees.len())),
@@ -1273,6 +1279,18 @@ pub(crate) async fn run(
                     Ok(()) => pass("HTTPS respondió HTTP 200 y status=ok; no valida la clave ni los modelos"),
                     Err(error) => fail(error.clone()),
                 },
+                "ventana:lumi_check_platform" => {
+                    let report = crate::lumi_check_platform().await;
+                    if report.ok {
+                        pass(format!("Conexión con la plataforma: {}", report.detail))
+                    } else {
+                        fail(format!(
+                            "{} (diagnóstico {})",
+                            report.detail,
+                            if report.diagnosis.is_some() { "adjunto" } else { "no disponible" }
+                        ))
+                    }
+                }
                 "ventana:lumi_read_image" => {
                     let file = std::env::temp_dir().join(format!("sounding-selfcheck-{}.png", std::process::id()));
                     let made = image::RgbImage::from_pixel(2, 2, image::Rgb([30, 120, 200])).save(&file);

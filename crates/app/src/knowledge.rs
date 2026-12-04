@@ -341,8 +341,7 @@ pub(crate) fn index_embeddings(
         ));
     }
     let (api_key, org_id) = api_credentials()?;
-    let client = platform_client(60)?;
-    let database = ensure_vector_database(&client, &api_key, &org_id)?;
+    let database = ensure_vector_database(&api_key, &org_id)?;
     let namespace = repository_namespace(app, repo_id)?;
     let sync_head = format!("{namespace}:{}", graph.head);
     let document_id = format!("sounding-{namespace}-{}", graph.head);
@@ -379,11 +378,7 @@ pub(crate) fn index_embeddings(
         .collect();
     let mut ingested = 0usize;
     for batch in documents.chunks(VECTOR_BATCH) {
-        let request = client
-            .post(format!("{API_URL}/v1/vector/ingest"))
-            .bearer_auth(&api_key)
-            .header("X-Organization-Id", &org_id)
-            .header("X-Operation-Id", crate::lumi::operation_id());
+        let request = platform_request(http::Method::POST, "/v1/vector/ingest", &api_key, &org_id)?;
         let response = platform_send(
             request,
             "/v1/vector/ingest",
@@ -424,7 +419,7 @@ pub(crate) fn index_embeddings(
             .map_err(|e| e.to_string())?;
     }
     let cleanup_pending =
-        delete_old_repository_vectors(&client, &api_key, &org_id, &old_vector_ids).is_err();
+        delete_old_repository_vectors(&api_key, &org_id, &old_vector_ids).is_err();
     if !cleanup_pending {
         app.state::<crate::AppState>()
             .index
@@ -491,13 +486,8 @@ pub(crate) fn semantic_search(
         (graph, head, namespace)
     };
     let (api_key, org_id) = api_credentials()?;
-    let client = platform_client(60)?;
     let document_id = format!("sounding-{namespace}-{}", graph.head);
-    let request = client
-        .post(format!("{API_URL}/v1/vector/query"))
-        .bearer_auth(&api_key)
-        .header("X-Organization-Id", &org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id());
+    let request = platform_request(http::Method::POST, "/v1/vector/query", &api_key, &org_id)?;
     let response = platform_send(
         request,
         "/v1/vector/query",
@@ -602,31 +592,45 @@ fn namespace_for_root(root: &str) -> String {
 /// `request` with `body` (carrying `kinds` of data) under an upload row ([`crate::audit`]); `failure` names a network
 /// failure.
 fn platform_send(
-    request: reqwest::blocking::RequestBuilder,
+    request: http::Request<net::Body>,
     route: &str,
     body: Option<&Value>,
     kinds: &[&str],
     failure: &str,
 ) -> Result<crate::audit::Reply, String> {
-    crate::audit::send(request, route, "", body, kinds).map_err(|e| e.or(failure))
+    crate::audit::send(
+        request,
+        crate::net_config::total(crate::net_config::EMBEDDINGS_TOTAL),
+        route,
+        "",
+        body,
+        kinds,
+    )
+    .map_err(|e| e.or(failure))
 }
 
-fn platform_client(timeout_seconds: u64) -> Result<reqwest::blocking::Client, String> {
-    crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(timeout_seconds)))
-        .map_err(|_| "No se pudo preparar la conexión con api.inovacc.dev.".to_owned())
-}
-
-fn ensure_vector_database(
-    client: &reqwest::blocking::Client,
+/// A request of `method` to `path` on the platform with the credential, the organization and a fresh operation id.
+fn platform_request(
+    method: http::Method,
+    path: &str,
     api_key: &str,
     org_id: &str,
-) -> Result<Value, String> {
-    let list_url = format!("{API_URL}/v1/vector/databases");
-    let request = client
-        .get(&list_url)
-        .bearer_auth(api_key)
-        .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id());
+) -> Result<http::Request<net::Body>, String> {
+    let operation = crate::lumi::operation_id();
+    crate::net_config::request(
+        method,
+        &format!("{API_URL}{path}"),
+        api_key,
+        &[
+            ("X-Organization-Id", org_id),
+            ("X-Operation-Id", &operation),
+        ],
+    )
+    .map_err(|_| "No se pudo preparar la conexión con api.inovacc.dev.".to_owned())
+}
+
+fn ensure_vector_database(api_key: &str, org_id: &str) -> Result<Value, String> {
+    let request = platform_request(http::Method::GET, "/v1/vector/databases", api_key, org_id)?;
     let response = platform_send(
         request,
         "/v1/vector/databases",
@@ -655,11 +659,7 @@ fn ensure_vector_database(
         return Ok(database.clone());
     }
 
-    let request = client
-        .get(format!("{API_URL}/v1/vector/profiles"))
-        .bearer_auth(api_key)
-        .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id());
+    let request = platform_request(http::Method::GET, "/v1/vector/profiles", api_key, org_id)?;
     let response = platform_send(
         request,
         "/v1/vector/profiles",
@@ -686,11 +686,7 @@ fn ensure_vector_database(
             "La plataforma no ofrece un perfil multilingual activo para crear la base vectorial."
                 .to_owned()
         })?;
-    let request = client
-        .post(&list_url)
-        .bearer_auth(api_key)
-        .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id());
+    let request = platform_request(http::Method::POST, "/v1/vector/databases", api_key, org_id)?;
     let response = platform_send(
         request,
         "/v1/vector/databases",
@@ -699,7 +695,7 @@ fn ensure_vector_database(
         "No se pudo crear la base vectorial en la plataforma.",
     )?;
     if response.status == 409 {
-        return ensure_vector_database(client, api_key, org_id);
+        return ensure_vector_database(api_key, org_id);
     }
     if !response.ok() {
         return Err(format!(
@@ -748,17 +744,12 @@ fn supports_multilingual(capabilities: &Value) -> bool {
 }
 
 fn delete_old_repository_vectors(
-    client: &reqwest::blocking::Client,
     api_key: &str,
     org_id: &str,
     vector_ids: &[String],
 ) -> Result<(), String> {
     for batch in vector_ids.chunks(VECTOR_BATCH) {
-        let request = client
-            .post(format!("{API_URL}/v1/vector/delete"))
-            .bearer_auth(api_key)
-            .header("X-Organization-Id", org_id)
-            .header("X-Operation-Id", crate::lumi::operation_id());
+        let request = platform_request(http::Method::POST, "/v1/vector/delete", api_key, org_id)?;
         let response = platform_send(
             request,
             "/v1/vector/delete",
@@ -779,14 +770,14 @@ fn delete_old_repository_vectors(
 // Retained for old local databases until the next schema cleanup; new vectors use the platform store.
 #[allow(dead_code)]
 fn embedding_route(api_key: &str, org_id: &str) -> Result<String, String> {
-    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(30)))
+    let client = crate::net_config::blocking()
         .map_err(|_| "No se pudo preparar la conexión con la plataforma de IA.".to_owned())?;
+    let request = platform_request(http::Method::GET, "/v1/models", api_key, org_id)?;
     let response = client
-        .get(format!("{API_URL}/v1/models"))
-        .bearer_auth(api_key)
-        .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .send()
+        .send(
+            request,
+            crate::net_config::total(crate::net_config::MODELS_TOTAL),
+        )
         .map_err(|_| "No se pudo consultar las rutas de embeddings de la plataforma.".to_owned())?;
     if !response.status().is_success() {
         return Err(format!(
@@ -795,8 +786,10 @@ fn embedding_route(api_key: &str, org_id: &str) -> Result<String, String> {
         ));
     }
     let body: Value = response
-        .json()
-        .map_err(|_| "La plataforma devolvió una lista de modelos ilegible.".to_owned())?;
+        .bytes()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "La plataforma devolvió una lista de modelos ilegible.".to_owned())?;
     let routes: Vec<&str> = body["data"]
         .as_array()
         .into_iter()
@@ -832,16 +825,19 @@ fn request_embeddings(
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(60)))
+    let client = crate::net_config::blocking()
         .map_err(|_| "No se pudo preparar la conexión con la plataforma de IA.".to_owned())?;
+    let request = crate::net_config::with_json(
+        platform_request(http::Method::POST, "/v1/embeddings", api_key, org_id)?,
+        serde_json::json!({ "model": model, "input": inputs })
+            .to_string()
+            .into_bytes(),
+    );
     let response = client
-        .post(format!("{API_URL}/v1/embeddings"))
-        .bearer_auth(api_key)
-        .header("Content-Type", "application/json")
-        .header("X-Organization-Id", org_id)
-        .header("X-Operation-Id", crate::lumi::operation_id())
-        .json(&serde_json::json!({ "model": model, "input": inputs }))
-        .send()
+        .send(
+            request,
+            crate::net_config::total(crate::net_config::EMBEDDINGS_TOTAL),
+        )
         .map_err(|_| "No se pudo pedir embeddings a la plataforma.".to_owned())?;
     if !response.status().is_success() {
         return Err(format!(
@@ -850,8 +846,10 @@ fn request_embeddings(
         ));
     }
     let body: Value = response
-        .json()
-        .map_err(|_| "La plataforma devolvió embeddings ilegibles.".to_owned())?;
+        .bytes()
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| "La plataforma devolvió embeddings ilegibles.".to_owned())?;
     let mut vectors: Vec<Option<Vec<f32>>> = vec![None; inputs.len()];
     for item in body["data"]
         .as_array()

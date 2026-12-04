@@ -35,7 +35,6 @@ clap = { version = "4", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "rustls-tls-native-roots"] }
 keyring = { version = "3", features = ["windows-native"] }
 base64 = "0.23"
 tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
@@ -50,6 +49,12 @@ codegraph = { path = "shared/codegraph" }
 # Lumi's gate credential core (spec/19): github.com/inovacc-shared/gate, submodule at crates/inovacc/gate.
 gate = { path = "shared/gate", features = ["os-keyring"] }
 update = { path = "shared/update" }
+# The HTTP client every first-party call goes through: github.com/inovacc-shared/net, submodule at shared/net (pinned
+# commit; update it deliberately). testkit is its test CA and scripted HTTPS server, for tests only.
+net = { path = "shared/net/crates/net" }
+testkit = { path = "shared/net/crates/testkit" }
+http = "1"
+url = "2"
 
 # Argon2id at the gate's cost (64 MiB, t = 3) takes seconds per hash unoptimized; a dev build hashes as a release one.
 [profile.dev.package.argon2]

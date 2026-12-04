@@ -25,7 +25,6 @@ const SERVICE: &str = "sounding";
 /// The service the key was saved under before the rename. Deprecated: read until 2026-11-26.
 const LEGACY_SERVICE: &str = "d-coder";
 const USER: &str = "ai.inovacc.dev";
-const PLATFORM_HEALTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 /// The most earlier messages sent with a question, and the most code points of each (Lumi spec R-02.25).
 const MAX_HISTORY: usize = crate::agent_chat::HISTORY_MESSAGES;
 const MAX_HISTORY_CHARS: usize = crate::agent_chat::HISTORY_CHARS;
@@ -113,42 +112,132 @@ pub(crate) fn configured() -> bool {
     credential().is_ok()
 }
 
+/// Why the platform's health check failed.
+#[derive(Debug)]
+pub(crate) enum PlatformCheck {
+    /// No answer: the named network failure.
+    Net(net::Error),
+    /// A non-2xx answer.
+    Status(u16),
+    /// An answer whose body is unreadable or does not say `"status": "ok"`; the text says which.
+    BadBody(&'static str),
+}
+
+impl PlatformCheck {
+    /// The person's sentence for the failure. It names no address, header or key.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self::Net(error) => net_detail(error.kind(), error.tls_issuer()),
+            Self::Status(code) => format!("El endpoint de salud respondió HTTP {code}."),
+            Self::BadBody(text) => (*text).to_owned(),
+        }
+    }
+}
+
+const UNREADABLE_HEALTH: &str = "El endpoint de salud devolvió una respuesta ilegible.";
+const HEALTH_NOT_OK: &str = "El endpoint de salud no informó estado «ok».";
+
+/// The sentence of a network failure of the health check, by its kind.
+fn net_detail(kind: net::Kind, issuer: Option<&str>) -> String {
+    match kind {
+        net::Kind::Tls(_) => format!(
+            "El certificado de la plataforma no es de confianza (emisor: {}).",
+            issuer.map_or("desconocido", issuer_name)
+        ),
+        net::Kind::Timeout(_) => "La plataforma no respondió en 8 segundos.".to_owned(),
+        net::Kind::Dns(_) => "No se pudo resolver el nombre de la plataforma.".to_owned(),
+        net::Kind::Proxy(_) => "El proxy del equipo rechazó la conexión.".to_owned(),
+        _ => "No se pudo establecer conexión HTTPS con la plataforma.".to_owned(),
+    }
+}
+
+/// The common name of an issuer's distinguished name (`CN=net testkit CA` gives `net testkit CA`); the whole name
+/// when it has none.
+fn issuer_name(dn: &str) -> &str {
+    dn.rsplit(", ")
+        .find_map(|part| part.strip_prefix("CN="))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(dn)
+}
+
+/// The health endpoint. In a debug build `SOUNDING_DEBUG_PLATFORM_URL` replaces the platform's base, to point the
+/// check at a test server; a release build ignores it, and so does a debug build when the value is not a URL.
+pub(crate) fn health_uri() -> http::Uri {
+    #[cfg(debug_assertions)]
+    if let Ok(base) = std::env::var("SOUNDING_DEBUG_PLATFORM_URL")
+        && let Ok(uri) = format!("{}/v1/health", base.trim().trim_end_matches('/')).parse()
+    {
+        return uri;
+    }
+    http::Uri::from_static(HEALTH_URL)
+}
+
+const HEALTH_URL: &str = "https://api.inovacc.dev/ai/v1/health";
+
 /// Checks the public AI API liveness endpoint without sending a key, prompt, or repository data.
 /// This confirms HTTPS reachability and that the API worker answers; it does not validate a key,
 /// provider credentials, model availability, or downstream services.
-pub(crate) async fn check_platform_connectivity() -> Result<(), String> {
-    let client = crate::http::client(|b| {
-        b.timeout(PLATFORM_HEALTH_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-    })
-    .map_err(|_| "No se pudo preparar la conexión HTTPS a la plataforma.".to_owned())?;
+pub(crate) async fn check_platform_connectivity() -> Result<(), PlatformCheck> {
+    let client = crate::net_config::client().map_err(PlatformCheck::Net)?;
+    check_platform(&client, health_uri()).await
+}
+
+async fn check_platform(client: &net::Client, uri: http::Uri) -> Result<(), PlatformCheck> {
+    let mut request = http::Request::new(net::Body::empty());
+    *request.uri_mut() = uri;
     let response = client
-        .get(format!("{BASE_URL}/v1/health"))
-        .send()
+        .send(
+            request,
+            crate::net_config::total(crate::net_config::HEALTH_TOTAL),
+        )
         .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                "La plataforma no respondió en 8 segundos.".to_owned()
-            } else {
-                "No se pudo establecer conexión HTTPS con la plataforma.".to_owned()
-            }
-        })?;
-
+        .map_err(PlatformCheck::Net)?;
     if !response.status().is_success() {
-        return Err(format!(
-            "El endpoint de salud respondió HTTP {}.",
-            response.status().as_u16()
-        ));
+        return Err(PlatformCheck::Status(response.status().as_u16()));
     }
-
-    let body = response
-        .json::<Value>()
-        .await
-        .map_err(|_| "El endpoint de salud devolvió una respuesta ilegible.".to_owned())?;
+    // A body that stops coming is the network's failure (a timeout says so), not an unreadable answer.
+    let bytes = response.bytes().await.map_err(PlatformCheck::Net)?;
+    let body = serde_json::from_slice::<Value>(&bytes)
+        .map_err(|_| PlatformCheck::BadBody(UNREADABLE_HEALTH))?;
     if body.get("status").and_then(Value::as_str) != Some("ok") {
-        return Err("El endpoint de salud no informó estado «ok».".to_owned());
+        return Err(PlatformCheck::BadBody(HEALTH_NOT_OK));
     }
     Ok(())
+}
+
+/// What `/doctor` shows: the health check's sentence and, on a failure, `net`'s diagnosis of the same address.
+#[derive(Debug, Serialize)]
+pub(crate) struct PlatformReport {
+    pub(crate) ok: bool,
+    pub(crate) detail: String,
+    /// `net::diagnose`'s redacted report, on a failure only.
+    pub(crate) diagnosis: Option<String>,
+}
+
+/// Runs the health check and, when it fails, `net`'s diagnosis of the same endpoint.
+pub(crate) async fn platform_report() -> PlatformReport {
+    match check_platform_connectivity().await {
+        Ok(()) => PlatformReport {
+            ok: true,
+            detail: "Disponible".to_owned(),
+            diagnosis: None,
+        },
+        Err(why) => {
+            let diagnosis = match url::Url::parse(&health_uri().to_string()) {
+                Ok(url) => Some(
+                    net::diagnose(&url, &crate::net_config::config())
+                        .await
+                        .redacted_text(),
+                ),
+                Err(_) => None,
+            };
+            PlatformReport {
+                ok: false,
+                detail: why.detail(),
+                diagnosis,
+            }
+        }
+    }
 }
 
 /// Saves Lumi's API key to the current Windows Credential Manager entry.
@@ -355,25 +444,25 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
     // First that the platform answers at all, without the key: a machine that cannot reach it is told so, and
     // the key never leaves.
     if let Err(why) = tauri::async_runtime::block_on(check_platform_connectivity()) {
-        record_incident("platform_unreachable", &why);
+        record_incident("platform_unreachable", &why.detail());
         return SetupResult::NoConnection;
     }
-    let client = match crate::http::blocking(|b| {
-        b.timeout(std::time::Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-    }) {
-        Ok(client) => client,
+    let operation = operation_id();
+    let request = match crate::net_config::request(
+        http::Method::POST,
+        &format!("{BASE_URL}/v1/chat/completions"),
+        &key.0,
+        &[("X-Operation-Id", &operation)],
+    ) {
+        Ok(request) => request,
         Err(_) => {
-            record_incident("key_check_client", "the HTTPS client could not be built");
+            record_incident("key_check_client", "the HTTPS request could not be built");
             return SetupResult::Unreachable;
         }
     };
-    let request = client
-        .post(format!("{BASE_URL}/v1/chat/completions"))
-        .bearer_auth(&key.0)
-        .header("X-Operation-Id", operation_id());
     let response = crate::audit::send(
         request,
+        crate::net_config::total(crate::net_config::KEY_CHECK_TOTAL),
         "/v1/chat/completions",
         "",
         Some(&serde_json::json!({ "messages": [] })),
@@ -1473,21 +1562,30 @@ fn post(
     kinds: &[&str],
 ) -> Result<serde_json::Value, String> {
     let key = credential()?;
-    let client = crate::http::blocking(|b| b.timeout(std::time::Duration::from_secs(180)))
-        .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
-    let request = client
-        .post(format!("{BASE_URL}{path}"))
-        .bearer_auth(&key)
-        .header("X-Operation-Id", operation_id());
-    let response =
-        crate::audit::send(request, path, model, Some(body), kinds).map_err(|e| match e {
-            crate::audit::Failure::Timeout => {
-                "La plataforma de IA tardó demasiado en responder.".to_owned()
-            }
-            e => e.or("No se pudo conectar con la plataforma de IA (api.inovacc.dev)."),
-        })?;
+    let operation = operation_id();
+    let request = crate::net_config::request(
+        http::Method::POST,
+        &format!("{BASE_URL}{path}"),
+        &key,
+        &[("X-Operation-Id", &operation)],
+    )
+    .map_err(|_| "No se pudo preparar la conexión.".to_owned())?;
+    let response = crate::audit::send(
+        request,
+        crate::net_config::total(crate::net_config::CHAT_TOTAL),
+        path,
+        model,
+        Some(body),
+        kinds,
+    )
+    .map_err(|e| match e {
+        crate::audit::Failure::Timeout => {
+            "La plataforma de IA tardó demasiado en responder.".to_owned()
+        }
+        e => e.or("No se pudo conectar con la plataforma de IA (api.inovacc.dev)."),
+    })?;
     let status =
-        reqwest::StatusCode::from_u16(response.status).unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
+        http::StatusCode::from_u16(response.status).unwrap_or(http::StatusCode::BAD_GATEWAY);
     if !status.is_success() {
         if status.as_u16() == 401 {
             // a key the platform no longer takes must not stay as the session's
@@ -1530,6 +1628,150 @@ fn post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // One test per arm of the kind -> sentence mapping of the health check (net-implementation-prompt 7.5).
+
+    #[test]
+    fn a_tls_failure_names_the_issuer() {
+        assert_eq!(
+            net_detail(
+                net::Kind::Tls(net::TlsKind::UnknownIssuer),
+                Some("C=US, O=Example, CN=Example Root")
+            ),
+            "El certificado de la plataforma no es de confianza (emisor: Example Root)."
+        );
+        assert_eq!(
+            net_detail(net::Kind::Tls(net::TlsKind::Other), None),
+            "El certificado de la plataforma no es de confianza (emisor: desconocido)."
+        );
+        assert_eq!(issuer_name("O=No common name"), "O=No common name");
+    }
+
+    #[test]
+    fn a_timeout_says_eight_seconds() {
+        assert_eq!(
+            net_detail(net::Kind::Timeout(net::TimeoutKind::Total), None),
+            "La plataforma no respondió en 8 segundos."
+        );
+    }
+
+    #[test]
+    fn a_dns_failure_says_the_name_was_not_resolved() {
+        assert_eq!(
+            net_detail(net::Kind::Dns(net::DnsKind::Unclassified), None),
+            "No se pudo resolver el nombre de la plataforma."
+        );
+    }
+
+    #[test]
+    fn a_proxy_failure_names_the_proxy() {
+        assert_eq!(
+            net_detail(net::Kind::Proxy(net::ProxyKind::Refused), None),
+            "El proxy del equipo rechazó la conexión."
+        );
+    }
+
+    #[test]
+    fn any_other_failure_says_no_https_connection() {
+        assert_eq!(
+            net_detail(net::Kind::Connect, None),
+            "No se pudo establecer conexión HTTPS con la plataforma."
+        );
+    }
+
+    #[test]
+    fn status_and_body_keep_their_sentences() {
+        assert_eq!(
+            PlatformCheck::Status(503).detail(),
+            "El endpoint de salud respondió HTTP 503."
+        );
+        assert_eq!(
+            PlatformCheck::BadBody(UNREADABLE_HEALTH).detail(),
+            "El endpoint de salud devolvió una respuesta ilegible."
+        );
+        assert_eq!(
+            PlatformCheck::BadBody(HEALTH_NOT_OK).detail(),
+            "El endpoint de salud no informó estado «ok»."
+        );
+    }
+
+    #[test]
+    fn the_health_url_is_the_platform_base() {
+        assert_eq!(HEALTH_URL, format!("{BASE_URL}/v1/health"));
+    }
+
+    fn checked(client: &net::Client, server: &testkit::TestServer) -> Result<(), PlatformCheck> {
+        let uri = server.url("/v1/health").parse().expect("uri");
+        tauri::async_runtime::block_on(check_platform(client, uri))
+    }
+
+    fn trusting(ca: &testkit::TestCa) -> net::Client {
+        crate::net_config::config()
+            .trust(net::TrustProfile::PrivateCa(vec![ca.cert_der()]))
+            .build()
+            .expect("client")
+    }
+
+    #[test]
+    fn an_untrusted_platform_certificate_is_named_with_its_issuer() {
+        let ca = testkit::TestCa::generate();
+        let server = testkit::TestServer::https(&ca, testkit::Leaf::Valid, testkit::Script::ok());
+        let client = crate::net_config::client().expect("client");
+        let detail = checked(&client, &server).expect_err("untrusted").detail();
+        assert_eq!(
+            detail,
+            format!(
+                "El certificado de la plataforma no es de confianza (emisor: {}).",
+                testkit::CA_COMMON_NAME
+            )
+        );
+    }
+
+    #[test]
+    fn the_health_answer_is_read() {
+        let ca = testkit::TestCa::generate();
+        let client = trusting(&ca);
+        let ok = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().body(br#"{"status":"ok"}"#),
+        );
+        assert!(checked(&client, &ok).is_ok());
+        let down = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().status(503),
+        );
+        assert!(matches!(
+            checked(&client, &down),
+            Err(PlatformCheck::Status(503))
+        ));
+        let degraded = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().body(br#"{"status":"degraded"}"#),
+        );
+        assert!(matches!(
+            checked(&client, &degraded),
+            Err(PlatformCheck::BadBody(HEALTH_NOT_OK))
+        ));
+        let garbled = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().body(b"<html>"),
+        );
+        assert!(matches!(
+            checked(&client, &garbled),
+            Err(PlatformCheck::BadBody(UNREADABLE_HEALTH))
+        ));
+        // A body cut short is the network's failure, named by its kind, not an unreadable answer.
+        let cut = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().body(br#"{"sta"#).declared_length(64),
+        );
+        assert!(matches!(checked(&client, &cut), Err(PlatformCheck::Net(_))));
+    }
 
     fn turn(role: &str, content: &str) -> Turn {
         Turn {
