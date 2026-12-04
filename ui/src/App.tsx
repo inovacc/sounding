@@ -651,14 +651,15 @@ export function App() {
     if (name === "links") {
       type Link = { name: string; instance: string | null; active: boolean; paired: boolean; waiting: boolean };
       try {
-        const rows = await invoke<Link[]>("lumi_links");
-        if (rows.length === 0) return "No hay otras instancias de Lumi en este equipo ni agentes vinculados.";
+        const { rows, unreadable } = await invoke<{ rows: Link[]; unreadable: number }>("lumi_links");
+        const skipped = unreadable > 0 ? [`${unreadable} entrada(s) del registro no se pudieron leer.`] : [];
+        if (rows.length === 0) return ["No hay otras instancias de Lumi en este equipo ni agentes vinculados.", ...skipped].join("\n");
         const line = (l: Link) => [
           l.name,
           l.active ? "activo" : "no activo",
           l.paired ? "vinculado" : l.waiting ? "pide emparejarse: el código está en el panel" : "sin vincular",
         ].join(" · ");
-        return rows.map(line).join("\n");
+        return [...rows.map(line), ...skipped].join("\n");
       } catch (e) {
         return `No se pudo leer el registro de instancias: ${errorText(e)}`;
       }

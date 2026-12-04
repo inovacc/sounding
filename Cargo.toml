@@ -49,6 +49,9 @@ codegraph = { path = "shared/codegraph" }
 # Lumi's gate credential core (spec/19): github.com/inovacc-shared/gate, submodule at crates/inovacc/gate.
 gate = { path = "shared/gate", features = ["os-keyring"] }
 update = { path = "shared/update" }
+# Lumi to Lumi (spec/14): the registry entry, pairing and the peer link. github.com/inovacc-shared/peers, submodule at
+# shared/peers (pinned commit; update it deliberately).
+peers = { path = "shared/peers" }
 # The HTTP client every first-party call goes through: github.com/inovacc-shared/net, submodule at shared/net (pinned
 # commit; update it deliberately). testkit is its test CA and scripted HTTPS server, for tests only.
 net = { path = "shared/net/crates/net" }

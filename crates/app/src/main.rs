@@ -1475,9 +1475,9 @@ fn agent_peers() -> Vec<pairing::Peer> {
 /// `/links` (operator, 2026-12-04): the Lumi instances of this machine, whether each answers now, and the agents
 /// paired with Sounding or waiting to pair.
 #[tauri::command]
-async fn lumi_links(state: State<'_, AppState>) -> Result<Vec<agents::Link>, String> {
+async fn lumi_links(state: State<'_, AppState>) -> Result<agents::Links, String> {
     let own = agents::instance_id(&index_dir(&state)?);
-    Ok(agents::links(&own).await)
+    Ok(agents::links(&own))
 }
 
 /// The person forgets a paired agent: it must pair again with a new code.
