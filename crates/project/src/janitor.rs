@@ -1104,11 +1104,7 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
         if !f.finished() {
             continue;
         }
-        let unlocked = repo
-            .find_worktree(&f.name)
-            .and_then(|w| w.is_locked())
-            .is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
-        if !unlocked {
+        if !may_take(&repo, &f.name) {
             out.refuse(&label, "bloqueado");
             continue;
         }
@@ -1129,13 +1125,7 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
             continue;
         };
         let field = format!("{branch}@{}", f.path.display());
-        match log_then_remove(&repo, &f, tip, &field, now) {
-            Ok(()) => out.done.push(Act {
-                class: "worktree".to_owned(),
-                what: field,
-            }),
-            Err(why) => out.refuse(&label, why),
-        }
+        remove_finished(&repo, &f, tip, field, &label, now, &mut out);
     }
     Ok(out)
 }
@@ -1156,18 +1146,14 @@ pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectEr
     }
     let mut out = Acts::default();
     if !f.finished() { out.refuse(&label, "el worktree no está terminado; no se quitó"); return Ok(out); }
-    let unlocked = repo.find_worktree(&f.name).and_then(|w| w.is_locked()).is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
-    if !unlocked { out.refuse(&label, "bloqueado"); return Ok(out); }
+    if !may_take(&repo, &f.name) { out.refuse(&label, "bloqueado"); return Ok(out); }
     if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) { out.refuse(&label, why); return Ok(out); }
     if let Some(why) = crate::worktree::keep_reason(&f) { out.refuse(&label, why); return Ok(out); }
     let Some((branch, tip)) = f.branch.as_deref().and_then(|b| tip_of(&repo, b).map(|t| (b, t))) else {
         out.refuse(&label, "sin rama con commits"); return Ok(out);
     };
     let field = format!("{branch}@{}", f.path.display());
-    match log_then_remove(&repo, &f, tip, &field, now) {
-        Ok(()) => out.done.push(Act { class: "worktree".to_owned(), what: field }),
-        Err(why) => out.refuse(&label, why),
-    }
+    remove_finished(&repo, &f, tip, field, &label, now, &mut out);
     Ok(out)
 }
 
@@ -1185,10 +1171,21 @@ fn log_then_remove(
     field: &str,
     now: i64,
 ) -> Result<(), String> {
+    removal(repo, f, tip, field, now).map_err(|(why, _)| why)
+}
+
+/// [`log_then_remove`], also saying whether the folder was held by another process (nothing in it deleted).
+fn removal(
+    repo: &Repository,
+    f: &crate::worktree::Feature,
+    tip: Oid,
+    field: &str,
+    now: i64,
+) -> Result<(), (String, bool)> {
     let common = repo.commondir();
     let tip = tip.to_string();
     write_log(common, now, &tip, "worktree", field)
-        .map_err(|e| format!("no se pudo anotar en el registro: {e}"))?;
+        .map_err(|e| (format!("no se pudo anotar en el registro: {e}"), false))?;
     match crate::worktree::remove_checkout(repo, f) {
         Ok(()) => Ok(()),
         Err(
@@ -1196,14 +1193,76 @@ fn log_then_remove(
             | ProjectError::WorktreeKept(_)
             | ProjectError::Held { .. }),
         ) => {
+            let held = matches!(e, ProjectError::Held { .. });
             match write_log(common, now, &tip, "worktree-refused", field) {
-                Ok(()) => Err(e.to_string()),
-                Err(log) => Err(format!(
-                    "{e} (el registro guarda la línea «worktree» de este acto y no se pudo anotar que no se hizo: {log})"
+                Ok(()) => Err((e.to_string(), held)),
+                Err(log) => Err((
+                    format!(
+                        "{e} (el registro guarda la línea «worktree» de este acto y no se pudo anotar que no se hizo: {log})"
+                    ),
+                    held,
                 )),
             }
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err((e.to_string(), false)),
+    }
+}
+
+/// The lock reason Sounding writes on a finished worktree whose folder another process holds. A worktree locked
+/// with it does not close the repository to a new one ([`crate::worktree`]'s rule counts only unlocked ones), and
+/// [`finish`] tries its removal again each time, unlocking it once the folder is free (BUG-121).
+pub const HELD_LOCK: &str =
+    "sounding: otro proceso tiene la carpeta; se quita en el próximo --finish cuando se libere";
+
+/// Whether the worktree `name` may be taken by `finish`: unlocked, or locked by Sounding itself with [`HELD_LOCK`].
+/// `false` for any other lock. Nothing is changed.
+fn may_take(repo: &Repository, name: &str) -> bool {
+    repo.find_worktree(name)
+        .and_then(|w| w.is_locked())
+        .is_ok_and(|s| match s {
+            git2::WorktreeLockStatus::Unlocked => true,
+            git2::WorktreeLockStatus::Locked(r) => r.as_deref() == Some(HELD_LOCK),
+        })
+}
+
+/// Removes a finished worktree for [`finish`] and [`finish_named`]: the act done, or refused with its reason; a
+/// folder held by another process is locked with [`HELD_LOCK`] so it no longer blocks a new worktree.
+fn remove_finished(
+    repo: &Repository,
+    f: &crate::worktree::Feature,
+    tip: Oid,
+    field: String,
+    label: &str,
+    now: i64,
+    out: &mut Acts,
+) {
+    // Sounding's own lock from an earlier held attempt is lifted for this one; any other lock was refused before
+    if let Ok(wt) = repo.find_worktree(&f.name) {
+        if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+            if let Err(e) = wt.unlock() {
+                out.refuse(label, format!("no se pudo quitar el bloqueo de Sounding: {e}"));
+                return;
+            }
+        }
+    }
+    match removal(repo, f, tip, &field, now) {
+        Ok(()) => out.done.push(Act {
+            class: "worktree".to_owned(),
+            what: field,
+        }),
+        Err((why, true)) => {
+            let locked = repo
+                .find_worktree(&f.name)
+                .and_then(|w| w.lock(Some(HELD_LOCK)));
+            match locked {
+                Ok(()) => out.refuse(
+                    label,
+                    format!("{why}; queda bloqueado y ya no impide abrir otro: se quita en el próximo --finish cuando se libere"),
+                ),
+                Err(e) => out.refuse(label, format!("{why}; tampoco se pudo bloquear: {e}")),
+            }
+        }
+        Err((why, false)) => out.refuse(label, why),
     }
 }
 
