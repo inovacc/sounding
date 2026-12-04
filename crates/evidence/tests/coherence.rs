@@ -1,6 +1,8 @@
 //! What a person said in Google Chat checked against Jira and the code: keys read from text, Jira's own records,
 //! a real git repository's commits and branches, and the per-issue verdict.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
