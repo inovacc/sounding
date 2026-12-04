@@ -194,7 +194,7 @@ export function PlanSection() {
         <button className="btn btn-sm t-button-sm" type="button" onClick={compute} disabled={!idle || dest.trim() === ""}>
           {planning ? "Calculando…" : "Calcular plan"}
         </button>
-        <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === "" || !plan || planDest !== dest}>
+        <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === "" || !plan || planDest !== dest || !!plan.refused}>
           {applyingHere ? "Aplicando…" : "Aplicar"}
         </button>
         <span className="t-body-sm muted">Aplicar se habilita con el plan de este destino calculado y lo calcula de nuevo al escribir: no sobrescribe nada y nunca escribe en las copias de origen.</span>
