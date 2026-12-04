@@ -55,6 +55,12 @@ peers = { path = "shared/peers" }
 # The HTTP client every first-party call goes through: github.com/inovacc-shared/net, submodule at shared/net (pinned
 # commit; update it deliberately). testkit is its test CA and scripted HTTPS server, for tests only.
 net = { path = "shared/net/crates/net" }
+serve = { path = "shared/net/crates/serve" }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+tower-service = "0.3"
 testkit = { path = "shared/net/crates/testkit" }
 http = "1"
 url = "2"
