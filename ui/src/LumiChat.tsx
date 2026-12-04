@@ -212,7 +212,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
       try {
         const r = await api.lumiCheckPlatform();
         const rows: NoteRow[] = [{ command: "/doctor", line: `Conexión con la plataforma: ${r.detail}` }];
-        if (r.diagnosis) rows.push({ command: "", line: "Diagnóstico (sin claves ni datos):", block: r.diagnosis });
+        if (r.diagnosis) rows.push({ command: "", line: "Diagnóstico sin claves; incluye direcciones IP y la configuración del proxy de este equipo, revísalo antes de compartirlo:", block: r.diagnosis });
         return note(rows);
       } catch (e) {
         return note([{ command: "/doctor", line: `No se pudo comprobar la conexión: ${errorText(e)}` }]);
@@ -433,7 +433,8 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
                   {r.command && <code className="t-code">{r.command}</code>}
                   <span className="muted">{r.line}</span>
                 </div>
-                {r.block && <NoteBlock text={r.block} />}
+                {/* keyed by its text: a note shifted into this position by the ten-note cap starts with its own copy state */}
+                {r.block && <NoteBlock key={r.block} text={r.block} />}
               </Fragment>
             ))}
           </div>

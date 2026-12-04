@@ -378,8 +378,7 @@ pub(crate) fn index_embeddings(
         .collect();
     let mut ingested = 0usize;
     for batch in documents.chunks(VECTOR_BATCH) {
-        let request =
-            platform_request(http::Method::POST, "/v1/vector/ingest", &api_key, &org_id)?;
+        let request = platform_request(http::Method::POST, "/v1/vector/ingest", &api_key, &org_id)?;
         let response = platform_send(
             request,
             "/v1/vector/ingest",
@@ -622,7 +621,10 @@ fn platform_request(
         method,
         &format!("{API_URL}{path}"),
         api_key,
-        &[("X-Organization-Id", org_id), ("X-Operation-Id", &operation)],
+        &[
+            ("X-Organization-Id", org_id),
+            ("X-Operation-Id", &operation),
+        ],
     )
     .map_err(|_| "No se pudo preparar la conexión con api.inovacc.dev.".to_owned())
 }

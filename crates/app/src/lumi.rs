@@ -195,12 +195,10 @@ async fn check_platform(client: &net::Client, uri: http::Uri) -> Result<(), Plat
     if !response.status().is_success() {
         return Err(PlatformCheck::Status(response.status().as_u16()));
     }
-    let body = response
-        .bytes()
-        .await
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .ok_or(PlatformCheck::BadBody(UNREADABLE_HEALTH))?;
+    // A body that stops coming is the network's failure (a timeout says so), not an unreadable answer.
+    let bytes = response.bytes().await.map_err(PlatformCheck::Net)?;
+    let body = serde_json::from_slice::<Value>(&bytes)
+        .map_err(|_| PlatformCheck::BadBody(UNREADABLE_HEALTH))?;
     if body.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(PlatformCheck::BadBody(HEALTH_NOT_OK));
     }
@@ -1717,8 +1715,7 @@ mod tests {
     #[test]
     fn an_untrusted_platform_certificate_is_named_with_its_issuer() {
         let ca = testkit::TestCa::generate();
-        let server =
-            testkit::TestServer::https(&ca, testkit::Leaf::Valid, testkit::Script::ok());
+        let server = testkit::TestServer::https(&ca, testkit::Leaf::Valid, testkit::Script::ok());
         let client = crate::net_config::client().expect("client");
         let detail = checked(&client, &server).expect_err("untrusted").detail();
         assert_eq!(
@@ -1767,6 +1764,13 @@ mod tests {
             checked(&client, &garbled),
             Err(PlatformCheck::BadBody(UNREADABLE_HEALTH))
         ));
+        // A body cut short is the network's failure, named by its kind, not an unreadable answer.
+        let cut = testkit::TestServer::https(
+            &ca,
+            testkit::Leaf::Valid,
+            testkit::Script::ok().body(br#"{"sta"#).declared_length(64),
+        );
+        assert!(matches!(checked(&client, &cut), Err(PlatformCheck::Net(_))));
     }
 
     fn turn(role: &str, content: &str) -> Turn {

@@ -84,10 +84,7 @@ pub(crate) fn send(
     // A client that cannot be built sends nothing; no row is committed for it.
     let client = crate::net_config::blocking().map_err(|_| Failure::Unreachable)?;
     // kept to tell Lumi which key the platform refused; never logged
-    let authorization = request
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .cloned();
+    let authorization = request.headers().get(http::header::AUTHORIZATION).cloned();
     let reply = send_with(index, &client, request, options, route, model, body, kinds);
     if let (Ok(reply), Some(authorization)) = (&reply, &authorization)
         && reply.status == 401
@@ -390,10 +387,19 @@ mod tests {
 
     #[test]
     fn an_answer_that_does_not_come_is_a_timeout() {
-        // Accepts the connection and never answers.
+        // Reads the request's head, then never answers: the request was sent and the answer does not come.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!("http://{}/v1/test", listener.local_addr().expect("addr"));
-        let server = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        let server = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).expect("read") == 1 {
+                head.push(byte[0]);
+            }
+            (head, stream)
+        });
         let path = temp_index("timeout");
         let client = crate::net_config::blocking().expect("HTTP client");
         let sent = send_with(
@@ -412,7 +418,11 @@ mod tests {
             .uploads(10)
             .expect("rows");
         assert_eq!(rows[0].outcome.as_deref(), Some("timeout"));
-        drop(server.join());
+        let (head, _stream) = server.join().expect("server thread");
+        assert!(
+            head.starts_with(b"POST /v1/test HTTP/1.1\r\n"),
+            "the server did not receive the request"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

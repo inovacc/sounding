@@ -98,10 +98,9 @@ pub(crate) fn with_json(
     bytes: Vec<u8>,
 ) -> http::Request<net::Body> {
     let (mut parts, _) = request.into_parts();
-    parts.headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
+    parts
+        .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     http::Request::from_parts(parts, net::Body::from(bytes))
 }
 
@@ -125,6 +124,35 @@ mod tests {
         let request = with_json(request, b"{}".to_vec());
         assert_eq!(request.headers()[CONTENT_TYPE], "application/json");
         assert!(request.headers().get(AUTHORIZATION).is_some());
+    }
+
+    #[test]
+    fn the_json_body_is_the_bytes_given() {
+        let ca = testkit::TestCa::generate();
+        let server = testkit::TestServer::https(&ca, testkit::Leaf::Valid, testkit::Script::ok());
+        let client = config()
+            .trust(net::TrustProfile::PrivateCa(vec![ca.cert_der()]))
+            .build_blocking()
+            .expect("client");
+        let body = br#"{"input":["uma frase"]}"#;
+        let request = request(
+            http::Method::POST,
+            &server.url("/v1/embeddings"),
+            "k-1",
+            &[],
+        )
+        .expect("request");
+        client
+            .send(with_json(request, body.to_vec()), total(HEALTH_TOTAL))
+            .expect("sent");
+        let received = server.requests();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].line, "POST /v1/embeddings HTTP/1.1");
+        assert_eq!(received[0].header("content-type"), Some("application/json"));
+        assert_eq!(
+            received[0].header("content-length"),
+            Some(body.len().to_string().as_str())
+        );
     }
 
     #[test]
