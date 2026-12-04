@@ -116,6 +116,49 @@ impl Origin {
     }
 }
 
+/// A stored Jira record read as the issue it is: see [`Store::jira_items`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JiraItem {
+    pub evidence_id: String,
+    /// `INV-80`.
+    pub key: String,
+    /// The issue type the locator states (`Epic`, `História`, `Story`), when it states one.
+    pub kind: Option<String>,
+    /// The record's `project_context` (`INV`).
+    pub project: Option<String>,
+    /// The `repository` values in its `related_entities`.
+    pub repositories: Vec<String>,
+}
+
+impl JiraItem {
+    /// An epic: placed through its stories, never on a repository of its own.
+    #[must_use]
+    pub fn is_epic(&self) -> bool {
+        self.kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("epic") || k.eq_ignore_ascii_case("épico"))
+    }
+}
+
+/// A Jira issue key: an upper-case project key (a letter, then letters, digits or `_`), `-`, and a number with no
+/// leading zero. `INV-80` is one; `CA-01` (a criterion's numbering) is not, nor is `inv-80`.
+#[must_use]
+pub fn is_issue_key(s: &str) -> bool {
+    let Some((project, number)) = s.split_once('-') else {
+        return false;
+    };
+    let mut p = project.chars();
+    p.next().is_some_and(|c| c.is_ascii_uppercase())
+        && p.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The project key of an issue key (`INV` of `INV-80`).
+#[must_use]
+pub fn issue_project(key: &str) -> Option<&str> {
+    key.split_once('-').map(|(p, _)| p)
+}
+
 /// One end of a relation: an entity (`jira_issue`, `repository`, `person`, `project`, `document`, `meeting`, …) or
 /// a stored record (`evidence`, keyed by its id).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -537,6 +580,50 @@ impl Store {
                     out.push((id.clone(), source.clone(), k.to_owned(), val.to_owned()));
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// The Jira records themselves, newest version of each: the issue each one is (the key and the type in parentheses
+    /// that open its `source_locator`, `INV-80 (História) …`), its `project_context`, and the repositories it names.
+    /// A record whose locator does not open with a key is left out.
+    pub fn jira_items(&self) -> Result<Vec<JiraItem>, EvidenceError> {
+        let rows: Vec<(String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source_locator, original_json FROM evidence e
+                 WHERE source = 'jira'
+                   AND NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, sealed_locator, json) in rows {
+            let locator = self.seal.open_text(&sealed_locator)?;
+            let Some(key) = locator.split_whitespace().next().filter(|k| is_issue_key(k)) else {
+                continue;
+            };
+            let kind = locator[key.len()..]
+                .trim_start()
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(')'))
+                .map(|(t, _)| t.to_owned());
+            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            let repositories = v["related_entities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["kind"] == "repository")
+                .filter_map(|e| e["value"].as_str().map(str::to_owned))
+                .collect();
+            out.push(JiraItem {
+                evidence_id: id,
+                key: key.to_owned(),
+                kind,
+                project: v["project_context"].as_str().map(str::to_owned),
+                repositories,
+            });
         }
         Ok(out)
     }

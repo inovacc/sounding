@@ -87,10 +87,29 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
             }
         }
     }
+    // the Jira records are issues themselves: their own key, type and repositories (BUG-124)
+    let items = store.jira_items()?;
+    let projects: BTreeSet<String> = items
+        .iter()
+        .flat_map(|i| [i.project.clone(), crate::issue_project(&i.key).map(str::to_owned)])
+        .flatten()
+        .collect();
+    let epics: BTreeSet<Node> = items.iter().filter(|i| i.is_epic()).map(|i| Node::new("jira_issue", &i.key)).collect();
+    let placed_by_record: BTreeSet<Node> =
+        items.iter().filter(|i| !i.repositories.is_empty()).map(|i| Node::new("jira_issue", &i.key)).collect();
+    for i in &items {
+        issues.insert(Node::new("jira_issue", &i.key));
+    }
+    // a value an acquirer calls a Jira key is one only when it has a key's shape and, once the store holds Jira records,
+    // belongs to one of their projects: `CA-01` (a criterion) and `PSR-18` (a PHP standard) in a description are not
+    let is_issue = |value: &str| {
+        crate::is_issue_key(value)
+            && (projects.is_empty() || crate::issue_project(value).is_some_and(|p| projects.contains(p)))
+    };
     // records that name an issue; only a record from outside Jira (an email, a meeting) is business evidence for it
     let mut naming: BTreeMap<Node, Vec<String>> = BTreeMap::new();
     for (id, source, kind, value) in &named {
-        if kind == "jira_issue" {
+        if kind == "jira_issue" && is_issue(value) {
             let n = Node::new(kind, value);
             issues.insert(n.clone());
             if source != "jira" {
@@ -168,12 +187,15 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
                 questions: vec![format!("¿Qué decisión o requisito originó {}?", issue.key)],
             });
         }
-        let placed = touching(&rels, issue).any(|r| {
-            (r.from.kind == "repository" && r.to == *issue && r.kind == "implements")
-                || (r.from == *issue && r.to.kind == "repository" && r.kind == "affects")
-        });
-        // an epic (another issue originates from it) is placed through its stories
-        let is_epic = rels.iter().any(|r| r.to == *issue && r.from.kind == "jira_issue" && r.kind == "originates_from");
+        // placed by a relation, or by its own Jira record naming the repository
+        let placed = placed_by_record.contains(issue)
+            || touching(&rels, issue).any(|r| {
+                (r.from.kind == "repository" && r.to == *issue && r.kind == "implements")
+                    || (r.from == *issue && r.to.kind == "repository" && r.kind == "affects")
+            });
+        // an epic (its record says so, or another issue originates from it) is placed through its stories
+        let is_epic = epics.contains(issue)
+            || rels.iter().any(|r| r.to == *issue && r.from.kind == "jira_issue" && r.kind == "originates_from");
         if !placed && !is_epic {
             let mut evidence = support(touching(&rels, issue));
             evidence.extend(naming.get(issue).cloned().unwrap_or_default());
