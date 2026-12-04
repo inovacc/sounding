@@ -1,0 +1,27 @@
+# Identity and integrity of the internalized launcher source (docs/UPSTREAM_SOURCE.md at the
+# monorepo root). `shim.c` is the tiny Windows launcher scoop-better-shimexe replaced Scoop's C#
+# shim with; almanac installs it under the Unix names `almanac fs` answers (BL-133).
+
+[upstream]
+name = "scoop-better-shimexe"
+canonical_url = "https://github.com/71/scoop-better-shimexe"
+commit = "bd14d36a7fd8af7bf8790dd409745e98567ae223"
+license = "MIT OR Unlicense"
+license_files = ["LICENSE-MIT", "LICENSE-UNLICENSE"]
+submodules = []
+lfs = false
+
+[import]
+imported_at = "2026-10-30T14:40:00Z"
+# Taken from the sibling product's vendored copy, which carries the one local change below;
+# the upstream clone at B:\scoop-better-shimexe (same commit) was diffed against it.
+imported_from = "apps/gitc/src/installer/ (shim.c, shim_amd64.exe, shim_arm64.exe)"
+# The upstream file as cloned, before the local change (`sha256sum shim.c` at the commit).
+upstream_shim_c_sha256_prefix = "4418bc4485f55e20b"
+included_paths = ["shim.c"]
+
+[artifacts]
+# Built out of band from shim.c with `zig cc` (gitc's `task shims`), never by cargo; embedded
+# with include_bytes!. Sizes as committed.
+shim_amd64_exe_bytes = 76800
+shim_arm64_exe_bytes = 19456
