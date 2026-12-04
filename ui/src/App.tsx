@@ -417,6 +417,8 @@ export function App() {
     };
   }, [repoView, repos]);
 
+  // For listeners set up once, which must call the latest loadRepos.
+  const loadReposRef = useRef<(() => Promise<unknown>) | null>(null);
   const loadRepos = useCallback(() => {
     // the own organizations are read with the list, so a home set by Lumi shows on the next refresh
     void api.organizeHomes().then(
@@ -432,6 +434,7 @@ export function App() {
       (e) => setReposError(errorText(e)),
     );
   }, []);
+  loadReposRef.current = loadRepos;
 
   useEffect(() => {
     api.indexLocation().then(setIndexPath, () => {});
@@ -560,6 +563,9 @@ export function App() {
     const onSaved = () => {
       const mine = ++reportReads.current;
       setOrganizeReport(null);
+      // The repository list groups by the organizations' homes too: it is read again with them (Codex review of PR #34,
+      // pass 45).
+      void loadReposRef.current?.();
       void api.duplicatesReport().then((report) => {
         if (!live || mine !== reportReads.current) return;
         setOrganizeReport(report);

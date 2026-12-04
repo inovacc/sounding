@@ -80,6 +80,15 @@ export function PlanSection() {
       if (saved) {
         destNow.current = saved.repositories ?? "";
         setDest(saved.repositories ?? "");
+      } else if (!destNow.current) {
+        // No destination yet (its first read may just have been discarded): read the saved one again, unless another
+        // save comes first (Codex review of PR #34, pass 44).
+        const after = saves.current;
+        void api.repositoryFolders().then((f) => {
+          if (saves.current !== after || destNow.current) return;
+          destNow.current = f.repositories ?? "";
+          setDest(f.repositories ?? "");
+        }).catch(() => {});
       }
       setPlan(null);
       // A running apply keeps its progress, and shows its outcome when it ends.
