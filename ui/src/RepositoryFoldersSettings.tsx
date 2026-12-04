@@ -3,7 +3,7 @@
 // under either is the canonical one in Organizar. Saving creates a folder that does not exist yet.
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, errorText, REPOSITORY_FOLDERS_SAVED, type OrganizationArea } from "./api";
+import { announceFolderSave, api, errorText, REPOSITORY_FOLDERS_SAVED, type OrganizationArea } from "./api";
 
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
@@ -41,6 +41,7 @@ export function RepositoryFoldersSettings() {
     // Organizar drops its plan as the save starts, not when it answers: nothing can be applied to a folder that is being
     // replaced (Codex review of PR #34, pass 37).
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
+    announceFolderSave(true);
     try {
       const saved = await api.setRepositoryFolders(repositories, workspace);
       setRepositories(saved.repositories ?? "");
@@ -57,6 +58,7 @@ export function RepositoryFoldersSettings() {
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     } finally {
       setBusy(false);
+      announceFolderSave(false);
     }
   }
 
@@ -67,6 +69,7 @@ export function RepositoryFoldersSettings() {
     setBusy(true);
     setMessage(null);
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
+    announceFolderSave(true);
     try {
       const saved = await api.repositoryFolders();
       setSavedWorkspace(saved.workspace ?? "");
@@ -91,6 +94,7 @@ export function RepositoryFoldersSettings() {
       await api.organizationAreas().then(setAreas).catch(() => setAreasFailed(true));
     } finally {
       setBusy(false);
+      announceFolderSave(false);
     }
   }
 

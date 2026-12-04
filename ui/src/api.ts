@@ -69,6 +69,16 @@ export interface OrganizationArea {
 
 /** The window event Configuración sends after saving the folders; its detail is the saved [`RepositoryFolders`]. */
 export const REPOSITORY_FOLDERS_SAVED = "sounding:repository-folders-saved";
+/** Sent with `true` when Configuración starts saving folders or an area, and `false` when it ends: Organizar computes and
+ *  applies nothing in between. */
+export const REPOSITORY_FOLDERS_SAVING = "sounding:repository-folders-saving";
+/** Whether a save is running now, for a view opened while it runs. Set only by [`announceFolderSave`]. */
+export const folderSaveState = { active: false };
+/** Marks a folder or area save as running or ended, and tells every open view. */
+export function announceFolderSave(active: boolean) {
+  folderSaveState.active = active;
+  window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVING, { detail: active }));
+}
 
 export interface UploadRow {
   id: number;

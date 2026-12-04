@@ -4,7 +4,7 @@
 // so it asks for no PIN and no confirmation.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText, REPOSITORY_FOLDERS_SAVED, type RepositoryFolders } from "./api";
+import { api, errorText, folderSaveState, REPOSITORY_FOLDERS_SAVED, REPOSITORY_FOLDERS_SAVING, type RepositoryFolders } from "./api";
 import {
   PLAN_ACTIONS,
   itemName,
@@ -95,6 +95,14 @@ export function PlanSection() {
   const [plan, setPlan] = useState<OrganizePlan | null>(null);
   // The destination the shown plan was computed for: Aplicar needs the plan of the destination it writes to.
   const [planDest, setPlanDest] = useState<string | null>(null);
+  // Configuración is saving folders or an area: no plan is computed or applied until it ends (Codex review of PR #34,
+  // pass 38).
+  const [folderSave, setFolderSave] = useState(() => folderSaveState.active);
+  useEffect(() => {
+    const onSaving = (event: Event) => setFolderSave(Boolean((event as CustomEvent<boolean>).detail));
+    window.addEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+  }, []);
   const [planning, setPlanning] = useState(false);
   const [applying, setApplying] = useState(false);
   const [progress, setProgress] = useState<{ n: number; total: number; key: string; step: string | null } | null>(null);
@@ -182,7 +190,7 @@ export function PlanSection() {
   const count = (status: ApplyStatus) => (outcome ? outcome.projects.filter((p) => p.status === status).length : 0);
   const sum = (f: (p: ApplyOutcome["projects"][number]) => number) => (outcome ? outcome.projects.reduce((a, p) => a + f(p), 0) : 0);
   const problems = outcome ? outcome.projects.filter((p) => p.error || p.conflicts.length > 0) : [];
-  const idle = !planning && !applying;
+  const idle = !planning && !applying && !folderSave;
   // An apply to an older destination keeps the buttons off (one apply at a time) but is not shown as this one's.
   const applyingHere = applying;
 
