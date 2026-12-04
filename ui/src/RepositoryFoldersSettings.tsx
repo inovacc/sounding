@@ -1,7 +1,7 @@
 // Configuración: the two folders where repositories live (operator, 2026-12-03). One holds every repository
 // (`<carpeta>\<org>\<repo>`, the destination Organizar fills); the other the repositories in use (B:\platform). A copy
 // under either is the canonical one in Organizar. Saving creates a folder that does not exist yet.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { announceFolderSave, api, errorText, folderSaveState, REPOSITORY_FOLDERS_SAVED, REPOSITORY_FOLDERS_SAVING, type OrganizationArea } from "./api";
 
@@ -15,8 +15,22 @@ export function RepositoryFoldersSettings() {
   const [loaded, setLoaded] = useState(false);
   // A save started from an earlier opening of Configuración may still be running: nothing new starts until it ends.
   const [otherSave, setOtherSave] = useState(() => folderSaveState.active);
+  const ownSave = useRef(false);
   useEffect(() => {
-    const onSaving = (event: Event) => setOtherSave(Boolean((event as CustomEvent<boolean>).detail));
+    const onSaving = (event: Event) => {
+      const active = Boolean((event as CustomEvent<boolean>).detail);
+      setOtherSave(active);
+      // A save this opening did not make has ended: the fields and the list are read again, so what is shown and sent
+      // next is what is saved now (Codex review of PR #34, pass 40).
+      if (!active && !ownSave.current) {
+        void api.repositoryFolders().then((f) => {
+          setRepositories(f.repositories ?? "");
+          setWorkspace(f.workspace ?? "");
+          setSavedWorkspace(f.workspace ?? "");
+        }).catch((e) => setMessage({ text: errorText(e), error: true }));
+        void api.organizationAreas().then(setAreas).catch(() => setAreasFailed(true));
+      }
+    };
     window.addEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
     return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
   }, []);
@@ -49,6 +63,7 @@ export function RepositoryFoldersSettings() {
     // Organizar drops its plan as the save starts, not when it answers: nothing can be applied to a folder that is being
     // replaced (Codex review of PR #34, pass 37).
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
+    ownSave.current = true;
     announceFolderSave(true);
     try {
       const saved = await api.setRepositoryFolders(repositories, workspace);
@@ -67,6 +82,7 @@ export function RepositoryFoldersSettings() {
     } finally {
       setBusy(false);
       announceFolderSave(false);
+      ownSave.current = false;
     }
   }
 
@@ -78,6 +94,7 @@ export function RepositoryFoldersSettings() {
     setBusy(true);
     setMessage(null);
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
+    ownSave.current = true;
     announceFolderSave(true);
     try {
       const saved = await api.repositoryFolders();
@@ -104,6 +121,7 @@ export function RepositoryFoldersSettings() {
     } finally {
       setBusy(false);
       announceFolderSave(false);
+      ownSave.current = false;
     }
   }
 
