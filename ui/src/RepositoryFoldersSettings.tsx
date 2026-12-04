@@ -38,6 +38,9 @@ export function RepositoryFoldersSettings() {
   async function save() {
     setBusy(true);
     setMessage(null);
+    // Organizar drops its plan as the save starts, not when it answers: nothing can be applied to a folder that is being
+    // replaced (Codex review of PR #34, pass 37).
+    window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     try {
       const saved = await api.setRepositoryFolders(repositories, workspace);
       setRepositories(saved.repositories ?? "");
@@ -63,6 +66,7 @@ export function RepositoryFoldersSettings() {
   async function moveOrganization(org: string, toWorkspace: boolean) {
     setBusy(true);
     setMessage(null);
+    window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     try {
       const saved = await api.repositoryFolders();
       setSavedWorkspace(saved.workspace ?? "");
