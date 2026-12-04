@@ -15,6 +15,8 @@
 //!   older one stays.
 //! - A record refused is kept in `rejections` with its reason, so a failed acquisition is never mistaken for none.
 
+pub mod acquire;
+
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
