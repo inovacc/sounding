@@ -144,6 +144,9 @@ export function PlanSection() {
     const gen = saves.current;
     applyingTo.current = dest;
     setApplying(true);
+    // The plan shown describes the disk before this apply: it goes, and only a refresh that succeeds brings one back.
+    setPlan(null);
+    setPlanDest(null);
     setError(null);
     setOutcome(null);
     setProgress(null);
