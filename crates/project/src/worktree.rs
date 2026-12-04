@@ -90,6 +90,20 @@ pub fn base_branch(repo: &Repository) -> String {
     base_choice(repo).0
 }
 
+/// Where the base stands for new work and for measuring a branch: `origin/<base>` when the remote branch is known,
+/// else the local `<base>`. A local base can be ahead of or behind its remote (commits nobody pushed, a fetch with no
+/// pull): a feature started there would carry those commits, and a count against it would be wrong (BUG-114,
+/// BUG-115).
+#[must_use]
+pub fn base_ref(repo: &Repository, base: &str) -> String {
+    let remote = format!("origin/{base}");
+    if repo.find_branch(&remote, BranchType::Remote).is_ok() {
+        remote
+    } else {
+        base.to_owned()
+    }
+}
+
 fn repo_name(repo: &Repository) -> String {
     repo.workdir()
         .and_then(|w| w.file_name())
@@ -334,7 +348,9 @@ pub fn start_kind(
         path: root.to_path_buf(),
         source,
     })?;
-    let tip = repo.revparse_single(&base)?.peel_to_commit()?;
+    // The base as given with --from; the default base from its remote, never from a local base ahead of it.
+    let start_at = if from.is_some() { base } else { base_ref(repo, &base) };
+    let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
     let branch = repo.branch(&branch_name, &tip, false)?;
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
@@ -430,8 +446,45 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             "gen" => {
                 i > 0 && parts[i - 1] == "src-tauri" && (has("tauri.conf.json") || has("Tauri.toml"))
             }
-            _ => false,
+            // Vite's default output folder, beside a Vite config
+            "dist" if !vite_configs(&beside).is_empty() => true,
+            _ => vite_out_dir(&beside, &parts[i..].join("/")),
         }
+    })
+}
+
+/// The Vite config files in `dir`: `vite.config.<ext>` and `vite.<name>.config.<ext>`.
+fn vite_configs(dir: &Path) -> Vec<PathBuf> {
+    const EXTS: [&str; 5] = ["ts", "js", "mjs", "mts", "cjs"];
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("vite.")
+                        && n.rsplit_once('.').is_some_and(|(stem, ext)| EXTS.contains(&ext) && stem.ends_with(".config"))
+                })
+        })
+        .collect()
+}
+
+/// Whether a Vite config in `dir` names `rel` (a folder under `dir`) as its `outDir`, quoted on the `outDir` line, so
+/// `vite build` with that config writes it again (casement's `src-tauri/watchers-dist`).
+fn vite_out_dir(dir: &Path, rel: &str) -> bool {
+    if rel.is_empty() {
+        return false;
+    }
+    let quoted: Vec<String> = ['"', '\'', '`']
+        .iter()
+        .flat_map(|q| [format!("{q}{rel}{q}"), format!("{q}./{rel}{q}")])
+        .collect();
+    vite_configs(dir).iter().any(|f| {
+        std::fs::read_to_string(f).is_ok_and(|text| {
+            text.lines().any(|l| l.contains("outDir") && quoted.iter().any(|q| l.contains(q.as_str())))
+        })
     })
 }
 
@@ -599,16 +652,22 @@ fn preserve_analytics_and_clean_build_outputs(
     Ok(())
 }
 
-/// How the branch `name` stands against `base`: whether the base holds its tip, and how many commits it has beyond.
+/// How the branch `name` stands against `base`: whether the base holds its tip (locally or on the remote), and how many
+/// commits it has beyond the base on the remote ([`base_ref`]).
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
+    let local_holds = |t: git2::Oid| {
+        repo.revparse_single(base)
+            .and_then(|o| o.peel_to_commit())
+            .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
+    };
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(base).and_then(|o| o.peel_to_commit()),
+        repo.revparse_single(&base_ref(repo, base)).and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false) || local_holds(t.id());
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
@@ -968,7 +1027,7 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
             out.kept.push(format!(
                 "la rama {b} tiene {} commits que {} no tiene: se queda",
                 f.ahead,
-                base_branch(repo)
+                base_ref(repo, &base_branch(repo))
             ));
         }
     }
@@ -1078,6 +1137,47 @@ mod tests {
         assert!(!f.path.exists());
         assert!(repo.find_branch("feat/login", BranchType::Local).is_err());
         assert!(list(&repo).expect("list").is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_feature_starts_from_the_remote_base_not_from_a_local_base_ahead_of_it() {
+        let base = scratch("from-origin");
+        let (dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t").expect("ref");
+        commit(&repo, &dir, "local.txt", "nobody pushed this\n");
+        let local = repo.head().expect("head").peel_to_commit().expect("c").id();
+        assert_ne!(local, published);
+
+        let f = start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = |b: &str| repo.find_branch(b, BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
+        assert_eq!(tip("fix/one"), published, "the local-only commit is not carried");
+        assert_eq!(base_ref(&repo, "main"), "origin/main");
+
+        // one commit of the feature: one ahead of origin/main, whatever the local main holds
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f.txt", "feature\n");
+        let (merged, ahead) = against_base(&repo, "fix/one", "main");
+        assert!(!merged);
+        assert_eq!(ahead, 1, "counted against origin/main");
+
+        // --from is taken as given
+        let g = start_kind(&repo, "two", "fix", Some("main"), &base.join("wts")).expect("start");
+        assert_eq!(tip("fix/two"), local);
+        drop((wt, g));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn without_a_remote_base_the_local_one_is_used() {
+        let base = scratch("no-origin");
+        let (_dir, repo) = main_repo(&base);
+        assert_eq!(base_ref(&repo, "main"), "main");
+        let head = repo.head().expect("head").peel_to_commit().expect("c").id();
+        start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = repo.find_branch("fix/one", BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
+        assert_eq!(tip, head);
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1401,6 +1501,28 @@ mod tests {
         assert!(!rebuildable(&root, "gen/"), "gen is not beside a src-tauri");
         touch(&root, "t3/tauri.conf.json");
         assert!(!rebuildable(&root, "t3/gen/"), "the marker is not in a src-tauri");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn vite_outputs_are_rebuildable_by_its_config() {
+        // casement's shape, 2026-12-04: vite.config.ts with the default dist/, vite.watchers.config.ts writing
+        // src-tauri/watchers-dist
+        let root = scratch("vite");
+        assert!(!rebuildable(&root, "dist/"), "no vite config");
+        fs::write(root.join("vite.config.ts"), "export default defineConfig({ plugins: [] });\n").expect("w");
+        assert!(rebuildable(&root, "dist/"));
+        assert!(!rebuildable(&root, "src-tauri/watchers-dist/"), "no config names it");
+        fs::write(
+            root.join("vite.watchers.config.ts"),
+            "  build: {\n    outDir: fileURLToPath(new URL(\"src-tauri/watchers-dist\", import.meta.url)),\n  },\n",
+        )
+        .expect("w");
+        assert!(rebuildable(&root, "src-tauri/watchers-dist/"));
+        assert!(!rebuildable(&root, "src-tauri/other-dist/"), "only the folder the config names");
+        assert!(!rebuildable(&root, "src-tauri/"), "not the folder that holds it");
+        fs::write(root.join("vite.notes.txt"), "outDir: \"notes\"\n").expect("w");
+        assert!(!rebuildable(&root, "notes/"), "a file that is not a vite config");
         let _ = fs::remove_dir_all(root);
     }
 
