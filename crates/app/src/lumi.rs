@@ -956,7 +956,7 @@ pub(crate) fn function_declarations() -> serde_json::Value {
         },
         {
             "name": "request_evidence",
-            "description": "Pide a Motus que lea Gmail, Google Chat o Jira en el navegador del usuario (solo navegar, buscar, abrir, leer, desplazarse; nunca escribe) y guarda lo que devuelva en el almacén de evidencias, con su procedencia. Usa participants para «lo que comentó tal usuario». Puede tardar minutos.",
+            "description": "Pide a Motus que lea Gmail, Google Chat o Jira en el navegador del usuario (solo navegar, buscar, abrir, leer, desplazarse; nunca escribe) y guarda lo que devuelva en el almacén de evidencias, con su procedencia. Usa participants para «lo que comentó tal usuario». Puede tardar minutos. Si la respuesta trae person_action, díselo al usuario tal cual: es algo que solo él puede hacer (aprobar a Sounding en Motus, configurar una dirección).",
             "parameters": { "type": "OBJECT", "properties": {
                 "source": { "type": "STRING", "enum": ["gmail", "google_chat", "jira"], "description": "Dónde leer." },
                 "objective": { "type": "STRING", "description": "Para qué se pide, en una frase." },

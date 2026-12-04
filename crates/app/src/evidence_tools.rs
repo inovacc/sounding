@@ -71,6 +71,8 @@ pub(crate) fn request_evidence(index_path: &str, args: &Value) -> Value {
         "refused": outcome.refused,
         "motus_errors": outcome.errors,
         "limitations": outcome.limitations,
+        "motus_messages": outcome.messages,
+        "person_action": evidence::acquire::person_action(&outcome),
         "jira_links": linked.map(|m| m.relations).unwrap_or(0),
     })
 }

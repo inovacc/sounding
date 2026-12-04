@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use evidence::acquire::{acquire, AcquireError, Tools, Waiting};
+use evidence::acquire::{acquire, person_action, AcquireError, Tools, Waiting};
 use evidence::Store;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -206,4 +206,29 @@ fn records_already_held_count_as_delivered() {
     let mut motus = Double::new(&["completed"], vec![record(1, "one"), record(2, "two")]);
     let out = acquire(&mut motus, &mut store, &request(), quick(10)).unwrap();
     assert_eq!((out.stored, out.duplicates, out.delivered), (1, 1, true));
+}
+
+#[test]
+fn a_requester_motus_has_not_admitted_becomes_an_action_for_the_person() {
+    struct Unadmitted(&'static str, &'static str);
+    impl Tools for Unadmitted {
+        fn call(&mut self, _tool: &str, _a: Value) -> Result<Value, AcquireError> {
+            let mut r = response("rejected", 0);
+            r["execution_id"] = Value::Null;
+            r["errors"] = json!([{ "code": self.0, "field": "/source", "message": self.1 }]);
+            Ok(report(r))
+        }
+    }
+    let mut store = Store::open_with_key(&scratch("unadmitted"), [7u8; 32]).unwrap();
+    let msg = "sounding is not admitted to read gmail; the person admits it with: motus approvals approve 7 (approval_id 7)";
+    let out = acquire(&mut Unadmitted("requester_not_admitted", msg), &mut store, &request(), quick(10)).unwrap();
+    assert_eq!(out.status, "rejected");
+    let action = person_action(&out).expect("an action for the person");
+    assert!(action.starts_with("Aprueba a Sounding en Motus") && action.contains("approve 7"), "{action}");
+
+    let out = acquire(&mut Unadmitted("source_not_configured", "no origin for jira"), &mut store, &request(), quick(10)).unwrap();
+    assert!(person_action(&out).unwrap().contains("[acquisition.origins]"));
+
+    let out = acquire(&mut Unadmitted("acquirer_failed", "x"), &mut store, &request(), quick(10)).unwrap();
+    assert_eq!(person_action(&out), None, "nothing is asked of the person for Motus's own failure");
 }

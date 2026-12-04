@@ -61,6 +61,8 @@ pub struct Outcome {
     pub errors: Vec<String>,
     /// Why the evidence may be incomplete, as Motus said it.
     pub limitations: Vec<String>,
+    /// Motus's own words for each error (an approval request names the command and its id).
+    pub messages: Vec<String>,
     /// Motus was told the records were delivered and deleted its copy.
     pub delivered: bool,
 }
@@ -198,6 +200,9 @@ fn note(response: &Value, out: &mut Outcome) {
     out.records_total = response["records_total"].as_u64().unwrap_or(0);
     for e in response["errors"].as_array().into_iter().flatten() {
         let code = e["code"].as_str().unwrap_or("?");
+        if let Some(m) = e["message"].as_str() {
+            out.messages.push(m.to_owned());
+        }
         out.errors.push(match e["field"].as_str() {
             Some(f) => format!("{code} ({f})"),
             None => code.to_owned(),
@@ -303,4 +308,21 @@ impl Drop for StdioMotus {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// What the person has to do for an acquisition Motus refused for a reason only the person can lift, in Spanish, with
+/// Motus's own message; `None` when nothing is asked of the person.
+#[must_use]
+pub fn person_action(out: &Outcome) -> Option<String> {
+    let has = |code: &str| out.errors.iter().any(|e| e == code || e.starts_with(&format!("{code} ")));
+    let what = if has("requester_not_admitted") {
+        "Aprueba a Sounding en Motus (motus approvals approve <id>, o en su configuración \
+         [acquisition.requesters] sounding = [\"gmail\", \"google_chat\", \"jira\"]) y vuelve a pedir la evidencia."
+    } else if has("source_not_configured") {
+        "Indica en la configuración de Motus la dirección de esa fuente ([acquisition.origins], por ejemplo la de Jira) \
+         y vuelve a pedir la evidencia."
+    } else {
+        return None;
+    };
+    Some(if out.messages.is_empty() { what.to_owned() } else { format!("{what} Motus dice: {}", out.messages.join(" | ")) })
 }
