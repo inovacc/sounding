@@ -11,7 +11,6 @@
 //! keys before this path can be used by a release.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use update::{Artifact, CheckFacts, UpdateClient};
 
@@ -116,14 +115,17 @@ async fn install_offered_artifact(
         return Err(SelfUpdateError::TooLarge);
     }
 
-    let http = crate::http::client(|b| {
-        b.connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(300))
-    })
-    .map_err(SelfUpdateError::Download)?;
-    let mut response = http
-        .get(&artifact.url)
-        .send()
+    // Connect bound 20 s from the configuration, the whole download 300 s. Redirects are not followed (net N1); the
+    // artifact URL is the update host's own path (update::selfupdate::artifact_url_is_allowed).
+    let client = crate::net_config::client().map_err(SelfUpdateError::Download)?;
+    let request = http::Request::get(artifact.url.as_str())
+        .body(net::Body::empty())
+        .map_err(|_| SelfUpdateError::UrlNotAllowed)?;
+    let mut response = client
+        .send(
+            request,
+            crate::net_config::total(crate::net_config::DOWNLOAD_TOTAL),
+        )
         .await
         .map_err(SelfUpdateError::Download)?;
     let status = response.status().as_u16();
@@ -219,7 +221,7 @@ fn spawn_nsis_update(_installer: &Path) -> std::io::Result<()> {
 #[derive(Debug, thiserror::Error)]
 enum SelfUpdateError {
     #[error("update download failed: {0}")]
-    Download(#[source] reqwest::Error),
+    Download(#[source] net::Error),
     #[error("update artifact was rejected with HTTP {status}")]
     Rejected { status: u16 },
     #[error("update artifact exceeds its declared or permitted size")]

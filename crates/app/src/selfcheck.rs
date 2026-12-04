@@ -890,7 +890,9 @@ pub(crate) async fn run(
     progress: impl Fn(usize, usize, &str),
 ) -> String {
     let began = Instant::now();
-    let platform_connectivity = crate::lumi::check_platform_connectivity().await;
+    let platform_connectivity = crate::lumi::check_platform_connectivity()
+        .await
+        .map_err(|why| why.detail());
     let state = || app.state::<AppState>();
     let offset = crate::agents::UTC_OFFSET.load(Ordering::Relaxed);
     let rows = match crate::list_repositories(state()) {

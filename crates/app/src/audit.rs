@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use reqwest::blocking::RequestBuilder;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -67,25 +66,29 @@ impl Failure {
     }
 }
 
-/// Sends `request` (its address, headers and credential already set) with `body` as JSON, under an upload row.
+/// Sends `request` (its address, headers and credential already set) with `body` as JSON, under an upload row, through
+/// Sounding's blocking client ([`crate::net_config`]) within `options`.
 ///
 /// # Errors
 ///
 /// [`Failure::Audit`] when the row cannot be committed (nothing is sent); otherwise the network failure.
 pub(crate) fn send(
-    request: RequestBuilder,
+    request: http::Request<net::Body>,
+    options: net::RequestOptions,
     route: &str,
     model: &str,
     body: Option<&Value>,
     kinds: &[&str],
 ) -> Result<Reply, Failure> {
     let index = INDEX.get().ok_or(Failure::Audit)?;
+    // A client that cannot be built sends nothing; no row is committed for it.
+    let client = crate::net_config::blocking().map_err(|_| Failure::Unreachable)?;
     // kept to tell Lumi which key the platform refused; never logged
     let authorization = request
-        .try_clone()
-        .and_then(|request| request.build().ok())
-        .and_then(|request| request.headers().get(reqwest::header::AUTHORIZATION).cloned());
-    let reply = send_with(index, request, route, model, body, kinds);
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .cloned();
+    let reply = send_with(index, &client, request, options, route, model, body, kinds);
     if let (Ok(reply), Some(authorization)) = (&reply, &authorization)
         && reply.status == 401
     {
@@ -94,9 +97,15 @@ pub(crate) fn send(
     reply
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's fields and the request travel together"
+)]
 fn send_with(
     index_path: &Path,
-    request: RequestBuilder,
+    client: &net::BlockingClient,
+    request: http::Request<net::Body>,
+    options: net::RequestOptions,
     route: &str,
     model: &str,
     body: Option<&Value>,
@@ -106,13 +115,11 @@ fn send_with(
     let (index, id) = commit(index_path, PROVIDER, model, route, &bytes, kinds)?;
     let started = Instant::now();
     let request = if body.is_some() {
-        request
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(bytes)
+        crate::net_config::with_json(request, bytes)
     } else {
         request
     };
-    let result = request.send().and_then(|response| {
+    let result = client.send(request, options).and_then(|response| {
         let status = response.status().as_u16();
         match response.bytes() {
             Ok(b) => Ok(Reply {
@@ -128,23 +135,21 @@ fn send_with(
         }
     });
     let elapsed = started.elapsed().as_millis() as i64;
+    let failure = |e: &net::Error| match e.kind() {
+        net::Kind::Timeout(_) => Failure::Timeout,
+        _ => Failure::Unreachable,
+    };
     let (outcome, response_bytes) = match &result {
         Ok(reply) => (
             format!("http_{}", reply.status),
             Some(reply.body.len() as i64),
         ),
-        Err(e) if e.is_timeout() => ("timeout".to_owned(), None),
+        Err(e) if failure(e) == Failure::Timeout => ("timeout".to_owned(), None),
         Err(_) => ("unreachable".to_owned(), None),
     };
     // A row left `committed` is the record that the request may have left; failing to complete it changes nothing.
     let _ = index.complete_upload(id, &outcome, response_bytes, elapsed);
-    result.map_err(|e| {
-        if e.is_timeout() {
-            Failure::Timeout
-        } else {
-            Failure::Unreachable
-        }
-    })
+    result.map_err(|e| failure(&e))
 }
 
 /// Commits the row of `bytes`, about to leave; the index it was written in, to complete it.
@@ -276,10 +281,12 @@ mod tests {
         let (url, server) = one_request();
         let path = temp_index("sent");
         let body = serde_json::json!({ "model": "m-1", "text": "hola ñ" });
-        let client = crate::http::blocking(|b| b).expect("HTTP client");
+        let client = crate::net_config::blocking().expect("HTTP client");
         let reply = send_with(
             &path,
-            client.post(&url),
+            &client,
+            post(&url),
+            net::RequestOptions::default(),
             "/v1/test",
             "m-1",
             Some(&body),
@@ -363,10 +370,12 @@ mod tests {
         let url = format!("http://{}/v1/test", listener.local_addr().expect("addr"));
         // A directory is not a database: the commit fails.
         let dir = std::env::temp_dir();
-        let client = crate::http::blocking(|b| b).expect("HTTP client");
+        let client = crate::net_config::blocking().expect("HTTP client");
         let sent = send_with(
             &dir,
-            client.post(&url),
+            &client,
+            post(&url),
+            net::RequestOptions::default(),
             "/v1/test",
             "",
             Some(&serde_json::json!({})),
@@ -377,5 +386,37 @@ mod tests {
             listener.accept().is_err(),
             "a connection reached the server"
         );
+    }
+
+    #[test]
+    fn an_answer_that_does_not_come_is_a_timeout() {
+        // Accepts the connection and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/v1/test", listener.local_addr().expect("addr"));
+        let server = std::thread::spawn(move || listener.accept().map(|(stream, _)| stream));
+        let path = temp_index("timeout");
+        let client = crate::net_config::blocking().expect("HTTP client");
+        let sent = send_with(
+            &path,
+            &client,
+            post(&url),
+            crate::net_config::total(std::time::Duration::from_millis(300)),
+            "/v1/test",
+            "",
+            Some(&serde_json::json!({})),
+            &[],
+        );
+        assert_eq!(sent.err(), Some(Failure::Timeout));
+        let rows = index::Index::open(&path)
+            .expect("index")
+            .uploads(10)
+            .expect("rows");
+        assert_eq!(rows[0].outcome.as_deref(), Some("timeout"));
+        drop(server.join());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn post(url: &str) -> http::Request<net::Body> {
+        crate::net_config::request(http::Method::POST, url, "k-test", &[]).expect("request")
     }
 }

@@ -15,11 +15,11 @@ mod console;
 mod effect;
 mod effort;
 mod github;
-mod http;
 mod kb;
 mod knowledge;
 mod lumi;
 mod move_review;
+mod net_config;
 mod organize_tools;
 mod organize_view;
 mod original_views;
@@ -1576,6 +1576,13 @@ fn lumi_key_session_only() -> bool {
     lumi::session_only()
 }
 
+/// `/doctor`: the platform's health check, and on a failure `net`'s redacted diagnosis of the same address. Sends no
+/// key, prompt or repository data.
+#[tauri::command]
+async fn lumi_check_platform() -> lumi::PlatformReport {
+    lumi::platform_report().await
+}
+
 /// Saves Lumi's API key directly in the Windows Credential Manager.
 #[tauri::command]
 async fn lumi_save_key(api_key: String) -> Result<(), String> {
@@ -1970,6 +1977,7 @@ fn main() {
             remove_repository,
             lumi_status,
             lumi_key_session_only,
+            lumi_check_platform,
             lumi_save_key,
             lumi_configure_key,
             lumi_capture_screen,
