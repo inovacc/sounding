@@ -101,6 +101,12 @@ pub fn feature(
             println!("{n}");
         }
         match &v.refusal {
+            None if v.reopen => println!(
+                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind}",
+                v.branch,
+                v.folder.display(),
+                path.display()
+            ),
             None => println!(
                 "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
                 v.branch,
@@ -118,13 +124,22 @@ pub fn feature(
     if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
         println!("{n}");
     }
+    let reopening = worktree::consult(&repo, &name, kind, from, &root)?.reopen;
     let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
-    println!(
-        "feature  {}  en {}  desde {}",
-        f.branch.as_deref().unwrap_or(""),
-        f.path.display(),
-        from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
-    );
+    if reopening {
+        println!(
+            "feature  {}  reabierta en {}  (la rama existía; sigue desde su último commit)",
+            f.branch.as_deref().unwrap_or(""),
+            f.path.display()
+        );
+    } else {
+        println!(
+            "feature  {}  en {}  desde {}",
+            f.branch.as_deref().unwrap_or(""),
+            f.path.display(),
+            from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
+        );
+    }
     if f.path.join(".gitmodules").is_file() {
         // a worktree starts with its submodules empty: the build needs them
         let st = std::process::Command::new("git")
