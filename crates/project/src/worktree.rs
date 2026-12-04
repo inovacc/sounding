@@ -429,12 +429,24 @@ pub fn start_kind(
             }
         };
         let b = repo.branch(&branch_name, &tip, true)?;
-        // No upstream: a reopened worktree equal to its remote would read as finished at once (pushed and clean),
-        // and any `--finish` would take it away from the session that just opened it (BUG-120). The first
-        // `git push -u` sets it again.
+        // The upstream is the branch's own remote branch when the remote holds it, so a plain `git push` works
+        // (BUG-125). BUG-120 removed it because pushed and clean read as finished; since BUG-122 finished also
+        // needs the base to hold the branch, so a reopened branch reads «abierto». With no remote branch, no
+        // upstream: the first `git push -u` sets it.
         let mut cfg = repo.config()?;
-        for key in ["remote", "merge"] {
-            let _ = cfg.remove(&format!("branch.{branch_name}.{key}")); // absent is fine
+        if repo
+            .find_reference(&format!("refs/remotes/origin/{branch_name}"))
+            .is_ok()
+        {
+            cfg.set_str(&format!("branch.{branch_name}.remote"), "origin")?;
+            cfg.set_str(
+                &format!("branch.{branch_name}.merge"),
+                &format!("refs/heads/{branch_name}"),
+            )?;
+        } else {
+            for key in ["remote", "merge"] {
+                let _ = cfg.remove(&format!("branch.{branch_name}.{key}")); // absent is fine
+            }
         }
         b
     } else {
@@ -477,21 +489,36 @@ fn dirty_files(dir: &Path) -> Option<usize> {
 }
 
 /// Work inside the submodules of `r` that the parent's own count leaves out: each submodule's uncommitted paths (its
-/// own submodules included), plus one for a submodule checked out at a commit the parent has not recorded. `None`
-/// when a checked-out submodule cannot be read: the caller then keeps the folder.
+/// own submodules included), plus one for a submodule checked out at a commit the parent has not recorded and that
+/// nothing else keeps: neither the recorded commit nor a remote branch of the submodule reaches it. A submodule left
+/// behind by a merge (the parent records a newer commit) is not work (BUG-125). `None` when a checked-out submodule
+/// cannot be read: the caller then keeps the folder.
 fn submodule_work(r: &Repository) -> Option<usize> {
     let mut n = 0;
     for s in r.submodules().ok()? {
-        if s.workdir_id().is_none() {
+        let Some(at) = s.workdir_id() else {
             continue; // not checked out: nothing of it is in the folder
-        }
+        };
         let sub = s.open().ok()?;
         n += dirty_count(&sub)? + submodule_work(&sub)?;
-        if s.workdir_id() != s.index_id() {
+        if Some(at) != s.index_id() && !kept_elsewhere(&sub, at, s.index_id()) {
             n += 1;
         }
     }
     Some(n)
+}
+
+/// Whether commit `at` of submodule `sub` is reached by its recorded commit or by one of its remote branches, so
+/// removing the folder loses nothing of it.
+fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) -> bool {
+    let reaches = |tip: git2::Oid| tip == at || sub.graph_descendant_of(tip, at).unwrap_or(false);
+    if recorded.is_some_and(reaches) {
+        return true;
+    }
+    let Ok(refs) = sub.references_glob("refs/remotes/*") else {
+        return false;
+    };
+    refs.flatten().filter_map(|r| r.target()).any(reaches)
 }
 
 /// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
@@ -1529,13 +1556,7 @@ mod tests {
         let work = tip_of(&repo, "feat/net", BranchType::Local);
         repo.reference("refs/remotes/origin/feat/net", work, true, "t")
             .expect("ref");
-        // pushed with -u before the cut: the branch carries an upstream
-        let mut cfg = repo.config().expect("cfg");
-        cfg.set_str("branch.feat/net.remote", "origin")
-            .expect("cfg");
-        cfg.set_str("branch.feat/net.merge", "refs/heads/feat/net")
-            .expect("cfg");
-        drop(cfg);
+        // pushed without -u (or from another clone): the branch carries no upstream before the cut
         cut(&repo, &f);
 
         let v = consult(&repo, "net", "feat", None, &root).expect("consult");
@@ -1547,6 +1568,15 @@ mod tests {
             "the branch's work is checked out"
         );
         assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), work);
+        // BUG-125: the reopened branch tracks its remote branch, so a plain `git push` works
+        let cfg = repo.config().expect("cfg").snapshot().expect("snapshot");
+        assert_eq!(
+            (
+                cfg.get_str("branch.feat/net.remote").ok(),
+                cfg.get_str("branch.feat/net.merge").ok()
+            ),
+            (Some("origin"), Some("refs/heads/feat/net"))
+        );
 
         // BUG-120: equal to its remote, the reopened worktree must not read as finished, or any `--finish` takes it
         let open = list(&repo).expect("list");
@@ -1694,6 +1724,50 @@ mod tests {
         let changed = &list(&repo).expect("list")[0];
         assert!(!changed.delivered(), "{changed:#?}");
         assert!(keep_reason(changed).is_some());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_submodule_left_behind_by_a_merge_is_not_work_and_an_unkept_commit_is() {
+        let base = scratch("submodule-behind");
+        let (_dir, repo) = main_repo(&base);
+        let lib_dir = base.join("lib-src");
+        fs::create_dir_all(&lib_dir).expect("mkdir");
+        let lib = Repository::init(&lib_dir).expect("init");
+        commit(&lib, &lib_dir, "l.txt", "lib\n");
+        let root = base.join("wts");
+        let f = start(&repo, "sub", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        let url = lib_dir.to_string_lossy().replace('\\', "/");
+        let mut s = wt
+            .submodule(&url, Path::new("lib"), true)
+            .expect("submodule");
+        s.clone(None).expect("clone");
+        s.add_finalize().expect("finalize");
+        commit(&wt, &f.path, "b.txt", "with a submodule\n");
+        // the parent records a newer commit of the submodule (what a merge of the base brings)
+        let sub_dir = f.path.join("lib");
+        let sub = Repository::open(&sub_dir).expect("open sub");
+        let first = sub.head().expect("head").target().expect("oid");
+        commit(&sub, &sub_dir, "l2.txt", "two\n");
+        let mut idx = wt.index().expect("index");
+        idx.add_path(Path::new("lib")).expect("add gitlink");
+        idx.write().expect("write");
+        commit(&wt, &f.path, "c.txt", "newer submodule\n");
+        pushed(&repo, "feat/sub");
+        // the submodule's checkout stays at the older commit, as after `git merge` without `git submodule update`
+        sub.set_head_detached(first).expect("detach");
+        sub.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .expect("checkout");
+        let behind = &list(&repo).expect("list")[0];
+        assert!(
+            behind.delivered(),
+            "a submodule behind its recorded commit loses nothing: {behind:#?}"
+        );
+        // a commit in the submodule that neither the recorded commit nor a remote branch reaches is work
+        commit(&sub, &sub_dir, "l3.txt", "three\n");
+        let ahead = &list(&repo).expect("list")[0];
+        assert!(!ahead.delivered(), "{ahead:#?}");
         let _ = fs::remove_dir_all(base);
     }
 
