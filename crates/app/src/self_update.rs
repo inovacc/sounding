@@ -20,23 +20,27 @@ const UPDATE_HOST: &str = "app.inovacc.dev";
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 
 fn client() -> Option<UpdateClient> {
+    let signer =
+        option_env!("SOUNDING_UPDATE_SIGNER_PUBKEY").filter(|value| !value.trim().is_empty())?;
+    client_with(signer, crate::knowledge::api_credentials().ok())
+}
+
+/// The update client for the control plane's response key `signer` and the person's platform `credentials` (key and
+/// organization id). It is built only with those credentials. Sounding compiles no application secret in: an HMAC
+/// secret inside a distributed binary is recoverable by anyone holding it (`shared/update/src/lib.rs`), which the
+/// applications contract forbids ("never embed global secrets"). Releases 0.1.4 to 0.1.7 carried one
+/// (`SOUNDING_UPDATE_APP_SECRET`); see `docs/platform-knowledge/2026-12-04-audit.md`, F-5. Without credentials no client
+/// is built and the Tauri updater is the update path.
+fn client_with(signer: &str, credentials: Option<(String, String)>) -> Option<UpdateClient> {
+    let (key, organization_id) = credentials?;
     let host = option_env!("SOUNDING_UPDATE_HOST")
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(UPDATE_HOST);
-    let signer =
-        option_env!("SOUNDING_UPDATE_SIGNER_PUBKEY").filter(|value| !value.trim().is_empty())?;
     let mut builder = UpdateClient::builder()
         .host(host)
         .app_id(APP_ID)
-        .signer_pubkey(signer);
-    if let Ok((key, organization_id)) = crate::knowledge::api_credentials() {
-        builder = builder.bearer_key(key, organization_id);
-    }
-    if let Some(secret) =
-        option_env!("SOUNDING_UPDATE_APP_SECRET").filter(|value| !value.trim().is_empty())
-    {
-        builder = builder.hmac_secret(secret);
-    }
+        .signer_pubkey(signer)
+        .bearer_key(key, organization_id);
     if let Some(base_url) =
         option_env!("SOUNDING_UPDATE_BASE_URL").filter(|value| !value.trim().is_empty())
     {
@@ -81,19 +85,11 @@ pub(crate) async fn attempt_r2_update(trigger: String) -> Result<bool, String> {
         arch,
         trigger,
     };
-    let decision = match client.decide(facts).await {
-        Err(error) if error.is_auth_refusal() && client.uses_bearer() => {
-            let Some(fallback) = client.without_bearer() else {
-                return Err(format!("control plane: {error}"));
-            };
-            fallback
-                .decide(facts)
-                .await
-                .map_err(|error| format!("control plane: {error}"))?
-        }
-        Ok(decision) => decision,
-        Err(error) => return Err(format!("control plane: {error}")),
-    };
+    // A refusal is final: no other credential is tried after it (applications contract, section 1).
+    let decision = client
+        .decide(facts)
+        .await
+        .map_err(|error| format!("control plane: {error}"))?;
     let Some(artifact) = decision.artifact else {
         return Ok(false);
     };
@@ -234,4 +230,22 @@ enum SelfUpdateError {
     Io(#[source] std::io::Error),
     #[error("update installer could not be launched: {0}")]
     Spawn(#[source] std::io::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A placeholder for the control plane's response key; the client only stores it.
+    const SIGNER: &str = "AAAA";
+
+    #[test]
+    fn the_update_client_is_built_only_with_the_persons_credentials_and_no_app_secret() {
+        assert!(client_with(SIGNER, None).is_none());
+        let client = client_with(SIGNER, Some(("k".to_owned(), "org".to_owned())))
+            .expect("a client with the person's credentials");
+        assert!(client.uses_bearer());
+        // Nothing to fall back to: the client holds no other credential.
+        assert!(client.without_bearer().is_none());
+    }
 }
