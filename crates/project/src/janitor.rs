@@ -1133,24 +1133,63 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
 /// Removes exactly one named finished worktree, with the same checks and durable journal as [`finish`].
 pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
-    if repo.is_bare() { return Ok(Acts::default()); }
-    let Some(f) = list(&repo)?.into_iter().find(|f| crate::worktree::matches_name(f, name)) else {
-        return Err(ProjectError::WorktreeRule(format!("no existe un worktree llamado «{name}» en {}", path.display())));
+    if repo.is_bare() {
+        return Ok(Acts::default());
+    }
+    let Some(f) = list(&repo)?
+        .into_iter()
+        .find(|f| crate::worktree::matches_name(f, name))
+    else {
+        return Err(ProjectError::WorktreeRule(format!(
+            "no existe un worktree llamado «{name}» en {}",
+            path.display()
+        )));
     };
     let label = format!("worktree {} ({})", f.name, f.path.display());
     if f.missing {
         return match repo.find_worktree(&f.name).and_then(|w| w.prune(None)) {
-            Ok(()) => Ok(Acts { done: vec![Act { class: "worktree-record".to_owned(), what: f.name }], refused: Vec::new() }),
-            Err(e) => { let mut out = Acts::default(); out.refuse(&label, e.to_string()); Ok(out) }
+            Ok(()) => Ok(Acts {
+                done: vec![Act {
+                    class: "worktree-record".to_owned(),
+                    what: f.name,
+                }],
+                refused: Vec::new(),
+            }),
+            Err(e) => {
+                let mut out = Acts::default();
+                out.refuse(&label, e.to_string());
+                Ok(out)
+            }
         };
     }
     let mut out = Acts::default();
-    if !f.finished() { out.refuse(&label, "el worktree no está terminado; no se quitó"); return Ok(out); }
-    if !may_take(&repo, &f.name) { out.refuse(&label, "bloqueado"); return Ok(out); }
-    if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) { out.refuse(&label, why); return Ok(out); }
-    if let Some(why) = crate::worktree::keep_reason(&f) { out.refuse(&label, why); return Ok(out); }
-    let Some((branch, tip)) = f.branch.as_deref().and_then(|b| tip_of(&repo, b).map(|t| (b, t))) else {
-        out.refuse(&label, "sin rama con commits"); return Ok(out);
+    // named by its owner: a branch only pushed may go too, the remote keeps it (BUG-122)
+    if !f.delivered() {
+        out.refuse(
+            &label,
+            "el worktree tiene trabajo que el remoto no guarda; no se quitó",
+        );
+        return Ok(out);
+    }
+    if !may_take(&repo, &f.name) {
+        out.refuse(&label, "bloqueado");
+        return Ok(out);
+    }
+    if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) {
+        out.refuse(&label, why);
+        return Ok(out);
+    }
+    if let Some(why) = crate::worktree::keep_reason(&f) {
+        out.refuse(&label, why);
+        return Ok(out);
+    }
+    let Some((branch, tip)) = f
+        .branch
+        .as_deref()
+        .and_then(|b| tip_of(&repo, b).map(|t| (b, t)))
+    else {
+        out.refuse(&label, "sin rama con commits");
+        return Ok(out);
     };
     let field = format!("{branch}@{}", f.path.display());
     remove_finished(&repo, &f, tip, field, &label, now, &mut out);
@@ -1240,7 +1279,10 @@ fn remove_finished(
     if let Ok(wt) = repo.find_worktree(&f.name) {
         if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
             if let Err(e) = wt.unlock() {
-                out.refuse(label, format!("no se pudo quitar el bloqueo de Sounding: {e}"));
+                out.refuse(
+                    label,
+                    format!("no se pudo quitar el bloqueo de Sounding: {e}"),
+                );
                 return;
             }
         }
@@ -1345,7 +1387,6 @@ mod tests {
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_000 * DAY;
-
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sounding-jan-{name}-{}", std::process::id()));

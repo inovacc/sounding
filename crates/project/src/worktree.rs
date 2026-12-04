@@ -138,17 +138,29 @@ pub struct Feature {
 #[must_use]
 pub fn matches_name(feature: &Feature, name: &str) -> bool {
     feature.name == name
-        || feature.path.file_name().is_some_and(|n| n.to_string_lossy() == name)
+        || feature
+            .path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == name)
         || feature.name.ends_with(&format!("_{name}"))
         || feature.name.ends_with(&format!("-{name}"))
 }
 
 impl Feature {
-    /// The feature is delivered and its folder has no reason to stay: nothing uncommitted, and the remote holds the
-    /// branch, or the base holds it and its remote branch is gone. A worktree just started (on the base, never
-    /// pushed) is not finished.
+    /// The feature has ended and its folder has no reason to stay: nothing uncommitted, the base holds the branch,
+    /// and the branch went through the remote (its remote branch holds the tip, or was deleted after the merge).
+    /// A worktree just started (on the base, never pushed) is not finished, and neither is one only pushed
+    /// (BUG-122): every turn ends pushed, so a pushed worktree is one still being worked on.
     #[must_use]
     pub fn finished(&self) -> bool {
+        self.delivered() && self.merged && (self.pushed || self.gone)
+    }
+
+    /// Nothing would be lost if the folder went: nothing uncommitted, and the remote holds the branch, or the base
+    /// holds it and its remote branch is gone. Removing such a folder is the owner's call (`--finish <name>`): the
+    /// bulk `--finish` and the new-worktree rule wait for [`Feature::finished`].
+    #[must_use]
+    pub fn delivered(&self) -> bool {
         !self.missing
             && !self.leftover
             && self.dirty == Some(0)
@@ -287,7 +299,9 @@ fn reopen_tip(
     features: &[Feature],
 ) -> Result<Option<git2::Oid>, String> {
     let tip = |b: Result<git2::Branch<'_>, git2::Error>| {
-        b.ok().and_then(|b| b.get().peel_to_commit().ok()).map(|c| c.id())
+        b.ok()
+            .and_then(|b| b.get().peel_to_commit().ok())
+            .map(|c| c.id())
     };
     let local = tip(repo.find_branch(branch, BranchType::Local));
     let remote = tip(repo.find_branch(&format!("origin/{branch}"), BranchType::Remote));
@@ -308,7 +322,10 @@ fn reopen_tip(
             }
         }
     };
-    if let Some(f) = features.iter().find(|f| f.branch.as_deref() == Some(branch)) {
+    if let Some(f) = features
+        .iter()
+        .find(|f| f.branch.as_deref() == Some(branch))
+    {
         return Err(format!(
             "la rama {branch} ya está abierta en {}: sigue allí",
             f.path.display()
@@ -408,7 +425,7 @@ pub fn start_kind(
             Ok(None) | Err(_) => {
                 return Err(ProjectError::WorktreeRule(format!(
                     "la rama {branch_name} cambió mientras se reabría"
-                )))
+                )));
             }
         };
         let b = repo.branch(&branch_name, &tip, true)?;
@@ -422,7 +439,11 @@ pub fn start_kind(
         b
     } else {
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
-        let start_at = if from.is_some() { base } else { base_ref(repo, &base) };
+        let start_at = if from.is_some() {
+            base
+        } else {
+            base_ref(repo, &base)
+        };
         let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
         repo.branch(&branch_name, &tip, false)?
     };
@@ -511,16 +532,16 @@ const WRANGLER_CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangle
 fn rebuildable(root: &Path, rel: &str) -> bool {
     let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     (0..parts.len()).any(|i| {
-        let beside = parts[..i]
-            .iter()
-            .fold(root.to_path_buf(), |p, c| p.join(c));
+        let beside = parts[..i].iter().fold(root.to_path_buf(), |p, c| p.join(c));
         let has = |f: &str| beside.join(f).is_file();
         match parts[i] {
             c if REGENERABLE.contains(&c) => true,
             "node_modules" => has("package.json"),
             "build" => WRANGLER_CONFIGS.iter().any(|f| has(f)),
             "gen" => {
-                i > 0 && parts[i - 1] == "src-tauri" && (has("tauri.conf.json") || has("Tauri.toml"))
+                i > 0
+                    && parts[i - 1] == "src-tauri"
+                    && (has("tauri.conf.json") || has("Tauri.toml"))
             }
             // Vite's default output folder, beside a Vite config
             "dist" if !vite_configs(&beside).is_empty() => true,
@@ -541,7 +562,9 @@ fn vite_configs(dir: &Path) -> Vec<PathBuf> {
             p.is_file()
                 && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                     n.starts_with("vite.")
-                        && n.rsplit_once('.').is_some_and(|(stem, ext)| EXTS.contains(&ext) && stem.ends_with(".config"))
+                        && n.rsplit_once('.').is_some_and(|(stem, ext)| {
+                            EXTS.contains(&ext) && stem.ends_with(".config")
+                        })
                 })
         })
         .collect()
@@ -559,7 +582,8 @@ fn vite_out_dir(dir: &Path, rel: &str) -> bool {
         .collect();
     vite_configs(dir).iter().any(|f| {
         std::fs::read_to_string(f).is_ok_and(|text| {
-            text.lines().any(|l| l.contains("outDir") && quoted.iter().any(|q| l.contains(q.as_str())))
+            text.lines()
+                .any(|l| l.contains("outDir") && quoted.iter().any(|q| l.contains(q.as_str())))
         })
     })
 }
@@ -574,21 +598,20 @@ pub(crate) fn is_empty_tree(p: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir(p) else {
         return false;
     };
-    rd.into_iter().all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
+    rd.into_iter()
+        .all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
 }
 
 /// Build outputs specific to Sounding that are ignored but recreated from tracked sources.
-const SOUNDING_BUILD_OUTPUTS: [&str; 3] = [
-    "crates/app/gen",
-    "ui/dist",
-    "ui/tsconfig.tsbuildinfo",
-];
+const SOUNDING_BUILD_OUTPUTS: [&str; 3] = ["crates/app/gen", "ui/dist", "ui/tsconfig.tsbuildinfo"];
 
 fn known_ignored_output(path: &str) -> bool {
     let path = path.trim_end_matches('/').replace('\\', "/");
     path == ".scripts"
         || SOUNDING_BUILD_OUTPUTS.contains(&path.as_str())
-        || path.split('/').any(|component| REGENERABLE.contains(&component))
+        || path
+            .split('/')
+            .any(|component| REGENERABLE.contains(&component))
 }
 
 fn ignored_paths(dir: &Path) -> Option<Vec<String>> {
@@ -647,7 +670,9 @@ fn preserve_analytics_and_clean_build_outputs(
             )));
         }
         let root = repo.workdir().ok_or_else(|| {
-            ProjectError::WorktreeKept("el repositorio principal no tiene carpeta; el worktree se queda".to_owned())
+            ProjectError::WorktreeKept(
+                "el repositorio principal no tiene carpeta; el worktree se queda".to_owned(),
+            )
         })?;
         let scripts_root = root.join(".scripts");
         if std::fs::symlink_metadata(&scripts_root).is_ok() && !is_real_dir(&scripts_root) {
@@ -713,7 +738,10 @@ fn preserve_analytics_and_clean_build_outputs(
                 path: output,
                 source,
             })?;
-        } else if metadata.is_file() && !metadata.file_type().is_symlink() && !is_reparse_point(&metadata) {
+        } else if metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && !is_reparse_point(&metadata)
+        {
             std::fs::remove_file(&output).map_err(|source| ProjectError::Io {
                 path: output,
                 source,
@@ -737,13 +765,16 @@ fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
             .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
     };
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(&base_ref(repo, base)).and_then(|o| o.peel_to_commit()),
+        repo.revparse_single(&base_ref(repo, base))
+            .and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false) || local_holds(t.id());
+    let merged = b.id() == t.id()
+        || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false)
+        || local_holds(t.id());
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
@@ -988,7 +1019,10 @@ fn delete_folder(path: &Path) -> Result<(), ProjectError> {
                 path: aside,
                 source: std::io::Error::new(
                     back.kind(),
-                    format!("no se pudo devolver la carpeta a {}: {back}", path.display()),
+                    format!(
+                        "no se pudo devolver la carpeta a {}: {back}",
+                        path.display()
+                    ),
                 ),
             });
         }
@@ -1221,14 +1255,26 @@ mod tests {
         let base = scratch("from-origin");
         let (dir, repo) = main_repo(&base);
         let published = repo.head().expect("head").peel_to_commit().expect("c").id();
-        repo.reference("refs/remotes/origin/main", published, true, "t").expect("ref");
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
         commit(&repo, &dir, "local.txt", "nobody pushed this\n");
         let local = repo.head().expect("head").peel_to_commit().expect("c").id();
         assert_ne!(local, published);
 
         let f = start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
-        let tip = |b: &str| repo.find_branch(b, BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
-        assert_eq!(tip("fix/one"), published, "the local-only commit is not carried");
+        let tip = |b: &str| {
+            repo.find_branch(b, BranchType::Local)
+                .expect("b")
+                .get()
+                .peel_to_commit()
+                .expect("c")
+                .id()
+        };
+        assert_eq!(
+            tip("fix/one"),
+            published,
+            "the local-only commit is not carried"
+        );
         assert_eq!(base_ref(&repo, "main"), "origin/main");
 
         // one commit of the feature: one ahead of origin/main, whatever the local main holds
@@ -1252,7 +1298,13 @@ mod tests {
         assert_eq!(base_ref(&repo, "main"), "main");
         let head = repo.head().expect("head").peel_to_commit().expect("c").id();
         start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
-        let tip = repo.find_branch("fix/one", BranchType::Local).expect("b").get().peel_to_commit().expect("c").id();
+        let tip = repo
+            .find_branch("fix/one", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
         assert_eq!(tip, head);
         let _ = fs::remove_dir_all(base);
     }
@@ -1298,6 +1350,61 @@ mod tests {
     }
 
     #[test]
+    fn a_pushed_worktree_is_open_until_the_base_holds_its_branch() {
+        // BUG-122: every turn ends pushed, so «pushed and clean» read as finished a worktree still being worked on;
+        // any session's `--finish` could take its folder, and it closed the repository to other branches
+        let base = scratch("pushed-open");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, "b.txt", "work\n");
+        drop(wt);
+        pushed(&repo, "feat/one");
+        let one = &list(&repo).expect("list")[0];
+        assert!(one.pushed && one.delivered() && !one.finished(), "{one:#?}");
+        assert_eq!(one.state(), "abierto");
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert!(acts.done.is_empty() && f.path.exists(), "{acts:#?}");
+        start(&repo, "two", None, &root).expect("a pushed worktree does not close the repository");
+
+        // the base takes the branch (a merged pull request): now it is finished and `--finish` takes it
+        let tip = repo
+            .find_branch("feat/one", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id();
+        repo.reference("refs/remotes/origin/main", tip, true, "merged")
+            .expect("ref");
+        let merged = list(&repo).expect("list");
+        let one = merged
+            .iter()
+            .find(|w| w.branch.as_deref() == Some("feat/one"))
+            .expect("one");
+        assert!(one.merged && one.finished(), "{one:#?}");
+        let acts = crate::janitor::finish(&dir, 0).expect("finish");
+        assert!(!f.path.exists(), "{acts:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_owner_may_finish_a_pushed_worktree_by_name() {
+        let base = scratch("named-pushed");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, "b.txt", "work\n");
+        drop(wt);
+        pushed(&repo, "feat/one");
+        let acts = crate::janitor::finish_named(&dir, "one", 0).expect("finish one");
+        assert!(!f.path.exists(), "{acts:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn a_finished_worktree_that_finish_keeps_does_not_close_the_repository() {
         // BUG-53: ignored work inside keeps the folder at `finish`, so no session could remove it to open another
         let base = scratch("kept-open");
@@ -1333,15 +1440,27 @@ mod tests {
 
         let acts = crate::janitor::finish(&dir, 0).expect("finish");
         assert!(acts.done.iter().all(|a| a.class != "worktree"), "{acts:#?}");
-        assert!(acts.refused.iter().any(|r| r.reason.contains("queda bloqueado")), "{acts:#?}");
+        assert!(
+            acts.refused
+                .iter()
+                .any(|r| r.reason.contains("queda bloqueado")),
+            "{acts:#?}"
+        );
         assert!(f.path.join("a.txt").is_file(), "nothing deleted while held");
-        let status = repo.find_worktree(&f.name).expect("wt").is_locked().expect("lock");
+        let status = repo
+            .find_worktree(&f.name)
+            .expect("wt")
+            .is_locked()
+            .expect("lock");
         assert_eq!(
             status,
             git2::WorktreeLockStatus::Locked(Some(crate::janitor::HELD_LOCK.to_owned()))
         );
         let v = consult(&repo, "two", "feat", None, &root).expect("consult");
-        assert_eq!(v.refusal, None, "the held one no longer closes the repository");
+        assert_eq!(
+            v.refusal, None,
+            "the held one no longer closes the repository"
+        );
 
         // freed: the next finish lifts Sounding's lock and removes it
         drop(hold);
@@ -1357,14 +1476,23 @@ mod tests {
         let (_dir, repo) = main_repo(&base);
         let root = base.join("wts");
         let v = consult(&repo, "login", "fix", None, &root).expect("consult");
-        assert_eq!((v.branch.as_str(), v.refusal.as_deref()), ("fix/login", None));
-        assert!(repo.find_branch("fix/login", BranchType::Local).is_err(), "asking makes nothing");
+        assert_eq!(
+            (v.branch.as_str(), v.refusal.as_deref()),
+            ("fix/login", None)
+        );
+        assert!(
+            repo.find_branch("fix/login", BranchType::Local).is_err(),
+            "asking makes nothing"
+        );
         assert!(!v.folder.exists());
         let f = start_kind(&repo, "login", "fix", None, &root).expect("start");
         assert_eq!(f.branch.as_deref(), Some("fix/login"));
         let again = consult(&repo, "login", "fix", None, &root).expect("consult");
         assert!(again.refusal.is_some_and(|w| w.contains("ya está abierta")));
-        assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
+        assert!(
+            consult(&repo, "x", "wip", None, &root).is_err(),
+            "an unknown kind"
+        );
         let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
         assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
         let _ = fs::remove_dir_all(base);
@@ -1374,12 +1502,20 @@ mod tests {
     fn cut(repo: &Repository, f: &Feature) {
         let mut o = git2::WorktreePruneOptions::new();
         o.valid(true).working_tree(true);
-        repo.find_worktree(&f.name).expect("wt").prune(Some(&mut o)).expect("prune");
+        repo.find_worktree(&f.name)
+            .expect("wt")
+            .prune(Some(&mut o))
+            .expect("prune");
         let _ = fs::remove_dir_all(&f.path);
     }
 
     fn tip_of(repo: &Repository, branch: &str, kind: BranchType) -> git2::Oid {
-        repo.find_branch(branch, kind).expect("b").get().peel_to_commit().expect("c").id()
+        repo.find_branch(branch, kind)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id()
     }
 
     #[test]
@@ -1393,11 +1529,14 @@ mod tests {
         commit(&wt, &f.path, "n.txt", "work\n");
         drop(wt);
         let work = tip_of(&repo, "feat/net", BranchType::Local);
-        repo.reference("refs/remotes/origin/feat/net", work, true, "t").expect("ref");
+        repo.reference("refs/remotes/origin/feat/net", work, true, "t")
+            .expect("ref");
         // pushed with -u before the cut: the branch carries an upstream
         let mut cfg = repo.config().expect("cfg");
-        cfg.set_str("branch.feat/net.remote", "origin").expect("cfg");
-        cfg.set_str("branch.feat/net.merge", "refs/heads/feat/net").expect("cfg");
+        cfg.set_str("branch.feat/net.remote", "origin")
+            .expect("cfg");
+        cfg.set_str("branch.feat/net.merge", "refs/heads/feat/net")
+            .expect("cfg");
         drop(cfg);
         cut(&repo, &f);
 
@@ -1405,7 +1544,10 @@ mod tests {
         assert_eq!((v.reopen, v.refusal.as_deref()), (true, None), "{v:#?}");
         let again = start_kind(&repo, "net", "feat", None, &root).expect("reopen");
         assert_eq!(again.branch.as_deref(), Some("feat/net"));
-        assert!(again.path.join("n.txt").is_file(), "the branch's work is checked out");
+        assert!(
+            again.path.join("n.txt").is_file(),
+            "the branch's work is checked out"
+        );
         assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), work);
 
         // BUG-120: equal to its remote, the reopened worktree must not read as finished, or any `--finish` takes it
@@ -1413,7 +1555,13 @@ mod tests {
         assert!(open.iter().all(|f| !f.finished()), "{open:#?}");
         // held by a worktree now: not reopened twice
         let twice = consult(&repo, "net", "feat", None, &root).expect("consult");
-        assert!(twice.refusal.as_deref().is_some_and(|w| w.contains("ya está abierta")), "{twice:#?}");
+        assert!(
+            twice
+                .refusal
+                .as_deref()
+                .is_some_and(|w| w.contains("ya está abierta")),
+            "{twice:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1429,13 +1577,21 @@ mod tests {
         commit(&repo, &dir, "later.txt", "later\n");
         let later = repo.head().expect("h").peel_to_commit().expect("c");
         assert!(repo.graph_descendant_of(later.id(), first).expect("graph"));
-        repo.reference("refs/remotes/origin/feat/net", later.id(), true, "t").expect("ref");
+        repo.reference("refs/remotes/origin/feat/net", later.id(), true, "t")
+            .expect("ref");
         let reopened = start_kind(&repo, "net", "feat", None, &root).expect("reopen");
-        assert_eq!(tip_of(&repo, "feat/net", BranchType::Local), later.id(), "moved to the remote tip");
+        assert_eq!(
+            tip_of(&repo, "feat/net", BranchType::Local),
+            later.id(),
+            "moved to the remote tip"
+        );
         cut(&repo, &reopened);
 
         // no local branch at all: made from origin/<branch>
-        repo.find_branch("feat/net", BranchType::Local).expect("b").delete().expect("del");
+        repo.find_branch("feat/net", BranchType::Local)
+            .expect("b")
+            .delete()
+            .expect("del");
         let v = consult(&repo, "net", "feat", None, &root).expect("consult");
         assert!(v.reopen && v.refusal.is_none(), "{v:#?}");
         start_kind(&repo, "net", "feat", None, &root).expect("reopen from remote");
@@ -1458,9 +1614,16 @@ mod tests {
         // the remote holds a commit the local branch lacks, and the local one a commit the remote lacks
         commit(&repo, &dir, "other.txt", "other\n");
         let other = repo.head().expect("h").peel_to_commit().expect("c").id();
-        repo.reference("refs/remotes/origin/feat/net", other, true, "t").expect("ref");
+        repo.reference("refs/remotes/origin/feat/net", other, true, "t")
+            .expect("ref");
         let v = consult(&repo, "net", "feat", None, &root).expect("consult");
-        assert!(!v.reopen && v.refusal.as_deref().is_some_and(|w| w.contains("se separaron")), "{v:#?}");
+        assert!(
+            !v.reopen
+                && v.refusal
+                    .as_deref()
+                    .is_some_and(|w| w.contains("se separaron")),
+            "{v:#?}"
+        );
         assert!(start_kind(&repo, "net", "feat", None, &root).is_err());
         let _ = fs::remove_dir_all(base);
     }
@@ -1528,10 +1691,10 @@ mod tests {
         commit(&wt, &f.path, "b.txt", "with a submodule\n");
         pushed(&repo, "feat/sub");
         let clean = &list(&repo).expect("list")[0];
-        assert!(clean.finished(), "{clean:#?}");
+        assert!(clean.delivered(), "{clean:#?}");
         fs::write(f.path.join("lib").join("l.txt"), "changed\n").expect("write");
         let changed = &list(&repo).expect("list")[0];
-        assert!(!changed.finished(), "{changed:#?}");
+        assert!(!changed.delivered(), "{changed:#?}");
         assert!(keep_reason(changed).is_some());
         let _ = fs::remove_dir_all(base);
     }
@@ -1623,7 +1786,12 @@ mod tests {
 
         assert!(d.removed_folder, "{d:#?}");
         assert!(!f.path.exists());
-        assert!(dir.join(".scripts/analytics").join(&f.name).join("run.log").is_file());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("run.log")
+                .is_file()
+        );
         let archived = dir.join(".scripts/analytics").join(&f.name).join("run.log");
         assert!(ignored_work(&dir).expect("ignored work").is_empty());
         assert!(archived.is_file());
@@ -1691,15 +1859,24 @@ mod tests {
         assert!(!rebuildable(&root, "web/node_modules/"));
         touch(&root, "web/package.json");
         assert!(rebuildable(&root, "web/node_modules/"));
-        assert!(!rebuildable(&root, "other/node_modules/"), "its marker is not beside it");
+        assert!(
+            !rebuildable(&root, "other/node_modules/"),
+            "its marker is not beside it"
+        );
         // build needs a wrangler config beside it, any of the three
-        for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].iter().enumerate() {
+        for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
+            .iter()
+            .enumerate()
+        {
             let w = format!("w{i}");
             assert!(!rebuildable(&root, &format!("{w}/build/")), "{cfg} absent");
             touch(&root, &format!("{w}/{cfg}"));
             assert!(rebuildable(&root, &format!("{w}/build/")), "{cfg}");
         }
-        assert!(!rebuildable(&root, "plain/build/"), "a build/ with no wrangler config");
+        assert!(
+            !rebuildable(&root, "plain/build/"),
+            "a build/ with no wrangler config"
+        );
         // src-tauri/gen needs tauri.conf.json or Tauri.toml in src-tauri
         assert!(!rebuildable(&root, "src-tauri/gen/"));
         touch(&root, "src-tauri/tauri.conf.json");
@@ -1709,7 +1886,10 @@ mod tests {
         assert!(rebuildable(&root, "t2/src-tauri/gen/"));
         assert!(!rebuildable(&root, "gen/"), "gen is not beside a src-tauri");
         touch(&root, "t3/tauri.conf.json");
-        assert!(!rebuildable(&root, "t3/gen/"), "the marker is not in a src-tauri");
+        assert!(
+            !rebuildable(&root, "t3/gen/"),
+            "the marker is not in a src-tauri"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1719,19 +1899,35 @@ mod tests {
         // src-tauri/watchers-dist
         let root = scratch("vite");
         assert!(!rebuildable(&root, "dist/"), "no vite config");
-        fs::write(root.join("vite.config.ts"), "export default defineConfig({ plugins: [] });\n").expect("w");
+        fs::write(
+            root.join("vite.config.ts"),
+            "export default defineConfig({ plugins: [] });\n",
+        )
+        .expect("w");
         assert!(rebuildable(&root, "dist/"));
-        assert!(!rebuildable(&root, "src-tauri/watchers-dist/"), "no config names it");
+        assert!(
+            !rebuildable(&root, "src-tauri/watchers-dist/"),
+            "no config names it"
+        );
         fs::write(
             root.join("vite.watchers.config.ts"),
             "  build: {\n    outDir: fileURLToPath(new URL(\"src-tauri/watchers-dist\", import.meta.url)),\n  },\n",
         )
         .expect("w");
         assert!(rebuildable(&root, "src-tauri/watchers-dist/"));
-        assert!(!rebuildable(&root, "src-tauri/other-dist/"), "only the folder the config names");
-        assert!(!rebuildable(&root, "src-tauri/"), "not the folder that holds it");
+        assert!(
+            !rebuildable(&root, "src-tauri/other-dist/"),
+            "only the folder the config names"
+        );
+        assert!(
+            !rebuildable(&root, "src-tauri/"),
+            "not the folder that holds it"
+        );
         fs::write(root.join("vite.notes.txt"), "outDir: \"notes\"\n").expect("w");
-        assert!(!rebuildable(&root, "notes/"), "a file that is not a vite config");
+        assert!(
+            !rebuildable(&root, "notes/"),
+            "a file that is not a vite config"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1739,7 +1935,12 @@ mod tests {
     fn done_removes_a_worktree_whose_only_ignored_files_are_generated_by_rule() {
         let base = scratch("generated");
         let (dir, repo) = main_repo(&base);
-        commit(&repo, &dir, ".gitignore", ".wrangler/\nbuild/\nnode_modules/\ngen/\nlocal/\n");
+        commit(
+            &repo,
+            &dir,
+            ".gitignore",
+            ".wrangler/\nbuild/\nnode_modules/\ngen/\nlocal/\n",
+        );
         let root = base.join("wts");
         let f = start(&repo, "gen", None, &root).expect("start");
         for rel in [
@@ -1756,17 +1957,25 @@ mod tests {
         // the three marker files are untracked: commit them in the worktree so only ignored files remain
         let wt = Repository::open(&f.path).expect("open");
         let mut idx = wt.index().expect("index");
-        for rel in ["workers/core/wrangler.jsonc", "web/package.json", "src-tauri/tauri.conf.json"] {
+        for rel in [
+            "workers/core/wrangler.jsonc",
+            "web/package.json",
+            "src-tauri/tauri.conf.json",
+        ] {
             idx.add_path(Path::new(rel)).expect("add");
         }
         idx.write().expect("write");
         let tree = wt.find_tree(idx.write_tree().expect("tree")).expect("tree");
         let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
         let head = wt.head().expect("head").peel_to_commit().expect("c");
-        wt.commit(Some("HEAD"), &sig, &sig, "m", &tree, &[&head]).expect("commit");
+        wt.commit(Some("HEAD"), &sig, &sig, "m", &tree, &[&head])
+            .expect("commit");
         drop(tree);
         let d = done(&repo, "gen").expect("done");
-        assert!(d.removed_folder, "generated folders alone do not keep it: {d:#?}");
+        assert!(
+            d.removed_folder,
+            "generated folders alone do not keep it: {d:#?}"
+        );
         assert!(!f.path.exists());
         let _ = fs::remove_dir_all(base);
     }
@@ -1782,8 +1991,14 @@ mod tests {
         // an ignored file inside a folder git does not track at all must not go unseen
         touch(&f.path, "scratch/.env");
         let d = done(&repo, "plus").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("scratch/.env"), "{d:#?}");
-        assert!(f.path.join("scratch/.env").is_file() && f.path.join("workers/core/.wrangler/state/x").is_file());
+        assert!(
+            !d.removed_folder && d.kept[0].contains("scratch/.env"),
+            "{d:#?}"
+        );
+        assert!(
+            f.path.join("scratch/.env").is_file()
+                && f.path.join("workers/core/.wrangler/state/x").is_file()
+        );
         fs::remove_dir_all(f.path.join("scratch")).expect("rm");
         touch(&f.path, "workers/core/local/data.db");
         let d = done(&repo, "plus").expect("done");
@@ -1791,7 +2006,10 @@ mod tests {
         assert!(f.path.join("workers/core/local/data.db").is_file());
         fs::remove_dir_all(f.path.join("workers/core/local")).expect("rm");
         let d = done(&repo, "plus").expect("done");
-        assert!(d.removed_folder, "only the generated folder is left: {d:#?}");
+        assert!(
+            d.removed_folder,
+            "only the generated folder is left: {d:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1804,15 +2022,24 @@ mod tests {
         let f = start(&repo, "nomark", None, &root).expect("start");
         touch(&f.path, "svc/build/out.js");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("svc/build/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("svc/build/"),
+            "{d:#?}"
+        );
         fs::remove_dir_all(f.path.join("svc")).expect("rm");
         touch(&f.path, "src-tauri/gen/schemas/s.json");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("src-tauri/gen/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("src-tauri/gen/"),
+            "{d:#?}"
+        );
         fs::remove_dir_all(f.path.join("src-tauri")).expect("rm");
         touch(&f.path, "node_modules/m/i.js");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("node_modules/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("node_modules/"),
+            "{d:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1835,18 +2062,32 @@ mod tests {
         assert!(l.leftover && !l.missing && !l.finished(), "{l:#?}");
         assert_eq!(l.state(), "resto vacío");
         assert_eq!(keep_reason(l), None);
-        assert!(open_names(&repo).expect("open").is_empty(), "not counted as open");
+        assert!(
+            open_names(&repo).expect("open").is_empty(),
+            "not counted as open"
+        );
         // not counted against the maximum: MAX_OPEN real ones still fit beside it
         for i in 0..MAX_OPEN {
             start(&repo, &format!("real{i}"), None, &root).expect("start beside a leftover");
         }
-        assert!(matches!(start(&repo, "over", None, &root), Err(ProjectError::WorktreeRule(_))));
+        assert!(matches!(
+            start(&repo, "over", None, &root),
+            Err(ProjectError::WorktreeRule(_))
+        ));
         // `done` clears the folder and the record
         let d = done(&repo, "half").expect("done");
-        assert!(d.cleared_leftover && d.removed_folder && d.kept.is_empty(), "{d:#?}");
+        assert!(
+            d.cleared_leftover && d.removed_folder && d.kept.is_empty(),
+            "{d:#?}"
+        );
         assert!(!gone.exists());
         assert!(repo.find_worktree(&record).is_err(), "the record is pruned");
-        assert!(list(&repo).expect("list").iter().all(|f| !f.name.ends_with("_half")));
+        assert!(
+            list(&repo)
+                .expect("list")
+                .iter()
+                .all(|f| !f.name.ends_with("_half"))
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1916,12 +2157,17 @@ mod tests {
         let d = done(&repo, "held").expect("done");
         assert!(!d.removed_folder && !d.cleared_leftover, "{d:#?}");
         assert!(
-            d.kept[0].contains("vacía") && d.kept[0].contains("inofensiva") && d.kept[0].contains("held"),
+            d.kept[0].contains("vacía")
+                && d.kept[0].contains("inofensiva")
+                && d.kept[0].contains("held"),
             "{d:#?}"
         );
         assert!(path.exists(), "the folder is still there");
         let l = &list(&repo).expect("list")[0];
-        assert!(l.leftover && open_names(&repo).expect("open").is_empty(), "{l:#?}");
+        assert!(
+            l.leftover && open_names(&repo).expect("open").is_empty(),
+            "{l:#?}"
+        );
         drop(handle);
         let d = done(&repo, "held").expect("done");
         assert!(d.cleared_leftover, "{d:#?}");
@@ -1947,11 +2193,23 @@ mod tests {
         let listed = list(&repo).expect("list");
         let d = done(&repo, "busy").expect("done");
         assert!(!d.removed_folder, "{d:#?}");
-        assert!(d.kept[0].contains("en uso") && d.kept[0].contains("no se borró nada"), "{d:#?}");
-        assert!(f.path.join("a.txt").is_file(), "the checkout is intact: {listed:#?}");
-        assert!(f.path.join(".git").is_file(), "the link to the record is intact");
+        assert!(
+            d.kept[0].contains("en uso") && d.kept[0].contains("no se borró nada"),
+            "{d:#?}"
+        );
+        assert!(
+            f.path.join("a.txt").is_file(),
+            "the checkout is intact: {listed:#?}"
+        );
+        assert!(
+            f.path.join(".git").is_file(),
+            "the link to the record is intact"
+        );
         assert!(held_file.is_file());
-        assert!(repo.find_worktree(&listed[0].name).is_ok(), "the record stays");
+        assert!(
+            repo.find_worktree(&listed[0].name).is_ok(),
+            "the record stays"
+        );
         assert!(list(&repo).expect("list")[0].dirty == Some(0));
         drop(handle);
         let d = done(&repo, "busy").expect("done");
@@ -1963,7 +2221,10 @@ mod tests {
     fn the_notice_names_how_many_worktrees_are_open_and_which() {
         assert_eq!(open_notice(&[]), None);
         let one = open_notice(&["a_b_c".to_owned()]).expect("notice");
-        assert!(one.contains("ya tiene 1 abiertos") && one.contains("a_b_c"), "{one}");
+        assert!(
+            one.contains("ya tiene 1 abiertos") && one.contains("a_b_c"),
+            "{one}"
+        );
         let base = scratch("notice");
         let (_dir, repo) = main_repo(&base);
         let root = base.join("wts");
