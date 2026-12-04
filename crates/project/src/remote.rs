@@ -28,6 +28,8 @@ pub struct OpenPr {
     pub head: String,
     pub draft: bool,
     pub title: String,
+    /// The branch it merges into.
+    pub base: String,
 }
 
 /// What the remote can be asked. `ahead` answers how many commits `sha` has that `base` lacks; `None` when the two
@@ -144,6 +146,72 @@ pub fn inventory(src: &dyn Source, repo: &str) -> Result<RemoteInventory, String
     })
 }
 
+/// What the remote says about one pull request before it is merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrCheck {
+    /// GitHub's answer: `Some(false)` on a conflict, `None` while it has not computed it.
+    pub mergeable: Option<bool>,
+    pub ci: Ci,
+    /// The leak scan over the pull request's diff found something.
+    pub secret: bool,
+}
+
+/// The checks the repository ran on the pull request's head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ci {
+    /// No check ran: nothing proves the change builds.
+    None,
+    Pending,
+    Failed,
+    Passed,
+}
+
+/// What `--apply` does with one pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "verdict", content = "reason")]
+pub enum Verdict {
+    Merge,
+    /// Left open, for the operator, with the reason.
+    List(String),
+}
+
+/// Whether a pull request's work came from a copy Organizar brought (`copia/*`), which may hold old versions or
+/// files the base already replaced.
+#[must_use]
+pub fn is_copy(pr: &OpenPr) -> bool {
+    pr.head.starts_with("copia/") || pr.title.to_lowercase().starts_with("copia")
+}
+
+/// The rule of 2026-12-04: merge only what merges clean and is proven; everything else is listed with its reason,
+/// never closed. The order of the reasons is the order they are checked in.
+#[must_use]
+pub fn verdict(pr: &OpenPr, default_branch: &str, check: &PrCheck) -> Verdict {
+    let list = |r: &str| Verdict::List(r.to_owned());
+    if pr.head.is_empty() {
+        return list("viene de otro repositorio");
+    }
+    if pr.base != default_branch {
+        return list("apilado: su base no es la rama principal");
+    }
+    if check.secret {
+        return list("el diff tiene algo que puede ser un secreto");
+    }
+    if is_copy(pr) {
+        return list("copia: falta ver si la rama principal ya lo tiene o lo supera");
+    }
+    match check.mergeable {
+        Some(false) => return list("conflicto con la rama principal"),
+        None => return list("GitHub no calculó si se puede fusionar"),
+        Some(true) => {}
+    }
+    match check.ci {
+        Ci::Passed => Verdict::Merge,
+        Ci::Failed => list("sus checks fallan"),
+        Ci::Pending => list("sus checks no terminaron"),
+        Ci::None => list("sin CI: nada prueba que compile"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +274,7 @@ mod tests {
                 head: "open".to_owned(),
                 draft: true,
                 title: "t".to_owned(),
+                base: "main".to_owned(),
             }],
             ahead: HashMap::from([
                 ("d".to_owned(), Some(0)),
@@ -237,6 +306,7 @@ mod tests {
                 head: "mine".to_owned(),
                 draft: false,
                 title: "t".to_owned(),
+                base: "main".to_owned(),
             }],
             ahead: HashMap::new(),
             upstream_has: vec!["u".to_owned()],
@@ -258,5 +328,43 @@ mod tests {
             upstream_has: vec![],
         };
         assert!(inventory(&src, "o/c").expect("inventory").clean());
+    }
+
+    fn pr(head: &str, base: &str, title: &str) -> OpenPr {
+        OpenPr {
+            number: 1,
+            head: head.to_owned(),
+            draft: false,
+            title: title.to_owned(),
+            base: base.to_owned(),
+        }
+    }
+
+    fn check(mergeable: Option<bool>, ci: Ci, secret: bool) -> PrCheck {
+        PrCheck {
+            mergeable,
+            ci,
+            secret,
+        }
+    }
+
+    #[test]
+    fn only_a_clean_proven_pull_request_is_merged_and_the_rest_is_listed_with_its_reason() {
+        let ok = check(Some(true), Ci::Passed, false);
+        assert_eq!(verdict(&pr("feat/x", "main", "feat: x"), "main", &ok), Verdict::Merge);
+        let listed = |p: &OpenPr, c: &PrCheck| match verdict(p, "main", c) {
+            Verdict::List(r) => r,
+            Verdict::Merge => panic!("merged {p:?} with {c:?}"),
+        };
+        assert!(listed(&pr("", "main", "t"), &ok).contains("otro repositorio"));
+        assert!(listed(&pr("feat/x", "feat/base", "t"), &ok).contains("apilado"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Passed, true)).contains("secreto"));
+        assert!(listed(&pr("copia/a/b", "main", "t"), &ok).contains("copia"));
+        assert!(listed(&pr("feat/x", "main", "copia: d"), &ok).contains("copia"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(false), Ci::Passed, false)).contains("conflicto"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(None, Ci::Passed, false)).contains("no calculó"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Failed, false)).contains("fallan"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Pending, false)).contains("no terminaron"));
+        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::None, false)).contains("sin CI"));
     }
 }
