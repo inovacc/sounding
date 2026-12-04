@@ -434,10 +434,8 @@ pub fn start_kind(
     opts.reference(Some(branch.get()));
     if let Err(e) = repo.worktree(&wt_name, &dir, Some(&opts)) {
         // leave nothing half made: a branch made just now holds nothing new; a reopened one is kept
-        if !had_local {
-            if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
-                let _ = b.delete();
-            }
+        if !had_local && let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
+            let _ = b.delete();
         }
         return Err(e.into());
     }
