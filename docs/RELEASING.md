@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:016 (RFC 3339) 2026-12-03T13:19:29Z -->
+<!-- rev:017 (RFC 3339) 2026-12-04T16:04:46Z -->
 
 Sounding owns its source, versioning, and Windows release workflow in the public repository `inovacc/sounding`.
 Release assets and automatic updater downloads are public.
@@ -51,15 +51,14 @@ assets are public with `inovacc/sounding`.
 Sounding's R2 updater uses separate Ed25519 public keys for the control-plane response and release artifact. The private
 artifact-signing seed belongs to the updater publishing infrastructure and must never enter the app or repository.
 `crates/app/src/self_update.rs` contains the client path. From 0.1.4 the release workflow passes the build its R2
-configuration: the release-artifact public key (in the workflow), the app's HMAC secret (`SOUNDING_UPDATE_APP_SECRET`,
-Warden `Sounding/Release/update-app-secret`) and the control plane's response public key, read from the repository
-variable `SOUNDING_UPDATE_SIGNER_PUBKEY`. While that variable is unset the build makes no control-plane request and the
-secret is not compiled in. A build made with the variable set and the secret present (without the secret, and without
-bearer credentials on the machine, the client is not built and no request is made) asks the control plane at every update check, from its
-first start, whether or not the control plane knows the app `sounding` (inovacc-core/delivery#88) or holds a release for
-it; a refusal or an empty answer falls through to the Tauri updater. So set the variable only after the control plane is
-deployed with the app. That build carries the HMAC secret inside the public executable, as every client of the control
-plane does: the secret identifies the app to the control plane and limits abuse, and proves nothing about an artifact,
-whose signature and digest the client checks against the pinned release key. Until a release is published to the
-control plane the Tauri updater is the update path. The platform integration guidance is in
+configuration: the release-artifact public key (in the workflow) and the control plane's response public key, read from
+the repository variable `SOUNDING_UPDATE_SIGNER_PUBKEY`. While that variable is unset the build makes no control-plane
+request. With it set, a machine where the person has a platform key and organization id asks the control plane at every
+update check, with that key as a bearer; a refusal or an empty answer falls through to the Tauri updater, and no other
+credential is tried. Without them no client is built and the Tauri updater is the update path. No application secret is
+compiled in: 0.1.4 to 0.1.7 carried the HMAC secret `SOUNDING_UPDATE_APP_SECRET` (Warden
+`Sounding/Release/update-app-secret`) inside the public executable, which the applications contract forbids
+(`docs/platform-knowledge/2026-12-04-audit.md`, F-5); the workflow stopped passing it after 0.1.7, and rotating or
+retiring it is the operator's decision (D-1 there). Until a release is published to the control plane the Tauri updater
+is the update path. The platform integration guidance is in
 `inovacc/casement/shared/specs/updater/docs/playbooks/TAURI-V2.md`.
