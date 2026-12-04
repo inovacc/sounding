@@ -18,6 +18,13 @@ export type OrganizeRun = {
   state: "running" | "finished" | "stopped";
 };
 
+/** What /doctor shows (`lumi::PlatformReport`): the health check's sentence and, on a failure, net's redacted diagnosis. */
+export type PlatformReport = {
+  ok: boolean;
+  detail: string;
+  diagnosis: string | null;
+};
+
 /** Every apply on the index; the totals are over the running ones. */
 export type Activity = {
   id: number;
@@ -445,6 +452,7 @@ export const api = {
   worktree: (repoId: number) => invoke<WorktreeDiff>("worktree_diff", { repoId }),
   lumiStatus: () => invoke<boolean>("lumi_status"),
   lumiKeySessionOnly: () => invoke<boolean>("lumi_key_session_only"),
+  lumiCheckPlatform: () => invoke<PlatformReport>("lumi_check_platform"),
   lumiSaveKey: (apiKey: string) => invoke<void>("lumi_save_key", { apiKey }),
   lumiConfigureKey: (key: string) => invoke<LumiSetupResult>("lumi_configure_key", { key }),
   effort: (repoId: number) => invoke<Effort>("repository_effort", { repoId }),

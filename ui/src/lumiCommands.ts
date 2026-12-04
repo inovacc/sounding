@@ -13,6 +13,7 @@ export const COMMANDS: Command[] = [
   { name: "help", aliases: ["ayuda"], line: "Lista los comandos; /help <comando> muestra uno.", usage: "/help [comando]" },
   { name: "new", aliases: ["nueva"], line: "Empieza una conversación nueva, como «Nueva conversación».", usage: "/new" },
   { name: "setup", aliases: ["configurar"], line: "Muestra el formulario de la clave de plataforma.", usage: "/setup" },
+  { name: "doctor", aliases: ["diagnostico", "diagnóstico"], line: "Comprueba la conexión con la plataforma; si falla, muestra un diagnóstico para copiar. No envía la clave.", usage: "/doctor" },
   { name: "repos", aliases: [], line: "Muestra los repositorios indexados.", usage: "/repos" },
   { name: "repo", aliases: [], line: "Consulta, actualiza o busca en un repositorio indexado.", usage: "/repo <index destination|refresh|status|history|files|diff|search> …" },
   { name: "org", aliases: ["organizacion", "organización"], line: "Agrega e indexa los repositorios públicos de una organización GitHub.", usage: "/org add <nombre|https://github.com/<org>>" },
@@ -32,7 +33,8 @@ export function filterCommands(prefix: string): Command[] {
   return COMMANDS.filter((c) => c.name.startsWith(p) || c.aliases.some((a) => a.startsWith(p)));
 }
 
-export type NoteRow = { command: string; line: string };
+/** A row of a command's answer; `block` is text shown whole in a box the person can copy (the /doctor diagnosis). */
+export type NoteRow = { command: string; line: string; block?: string };
 
 /** What "/help" answers: every command, or one command's usage and aliases; null for a name nobody registered. */
 export function helpRows(name?: string): NoteRow[] | null {
