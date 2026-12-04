@@ -1641,6 +1641,7 @@ dependencies = [
 name = "evidence"
 version = "0.1.6"
 dependencies = [
+ "jiff",
  "jsonschema",
  "rusqlite",
  "serde_json",

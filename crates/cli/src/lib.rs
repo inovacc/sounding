@@ -573,6 +573,40 @@ enum EvidenceCmd {
     List,
     /// The records refused, with their reasons, newest first.
     Rejections,
+    /// The records of a time window, oldest first, newest version of each item only: `24h`, `7d`, `30d`, or
+    /// `<from>..<to>` (RFC 3339 instants or dates). By event time unless `--acquired`.
+    Timeline {
+        window: String,
+        /// Bound the time of capture instead of the time the thing happened.
+        #[arg(long)]
+        acquired: bool,
+        /// Only one source (`gmail`, `jira`, …).
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Record a relation between two nodes written `<kind>:<key>` (`jira_issue:PAY-100`, `evidence:<id>`). With
+    /// `--evidence <id>` (repeatable) it rests on stored records; otherwise `--inferred "<why>"` is required.
+    Relate {
+        from: String,
+        /// originates_from, documents, implements, contradicts, depends_on, affects, validates, supersedes, blocks,
+        /// has_evidence.
+        kind: String,
+        to: String,
+        #[arg(long = "evidence")]
+        support: Vec<String>,
+        #[arg(long, conflicts_with = "support")]
+        inferred: Option<String>,
+    },
+    /// Every relation touching a node `<kind>:<key>`, marked evidence or inferred, with its records or its reason.
+    Relations { node: String },
+}
+
+/// `<kind>:<key>`; the key may itself hold colons.
+fn evidence_node(text: &str) -> Result<evidence::Node> {
+    match text.split_once(':') {
+        Some((k, v)) if !k.is_empty() && !v.is_empty() => Ok(evidence::Node::new(k, v)),
+        _ => anyhow::bail!("«{text}»: escribe el nodo como <tipo>:<clave>, por ejemplo jira_issue:PAY-100"),
+    }
 }
 
 /// The evidence store beside the index: `<index folder>\evidence\`.
@@ -1159,6 +1193,40 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
                 println!("{r}");
             }
             println!("{} rechazados", reasons.len());
+        }
+        EvidenceCmd::Timeline { window, acquired, source } => {
+            let basis = if acquired { evidence::Basis::Acquired } else { evidence::Basis::Event };
+            let w = evidence::Window::parse(&window, evidence::now(), basis)?;
+            let t = store.timeline(w, source.as_deref())?;
+            for i in &t.items {
+                let s = &i.summary;
+                let when = if acquired { s.acquired_at.as_str() } else { s.event_at.as_deref().unwrap_or("") };
+                println!("{when}  {}  v{}  {}  {}", s.source, s.version, s.evidence_id, s.source_locator);
+            }
+            println!("{} registros", t.items.len());
+            if t.undated > 0 {
+                println!("{} sin hora del hecho: fuera de esta línea de tiempo", t.undated);
+            }
+        }
+        EvidenceCmd::Relate { from, kind, to, support, inferred } => {
+            let (origin, why) = match &inferred {
+                Some(why) => (evidence::Origin::Inferred, Some(why.as_str())),
+                None => (evidence::Origin::Evidence, None),
+            };
+            let ids: Vec<&str> = support.iter().map(String::as_str).collect();
+            let id = store.relate(&evidence_node(&from)?, &kind, &evidence_node(&to)?, origin, why, &ids)?;
+            println!("relación {id}: {from} {kind} {to}");
+        }
+        EvidenceCmd::Relations { node } => {
+            let rels = store.relations_of(&evidence_node(&node)?)?;
+            for r in &rels {
+                let basis = match r.origin {
+                    evidence::Origin::Evidence => format!("evidencia: {}", r.support.join(", ")),
+                    evidence::Origin::Inferred => format!("inferida: {}", r.rationale.as_deref().unwrap_or("")),
+                };
+                println!("{}:{} {} {}:{}  ({basis})", r.from.kind, r.from.key, r.kind, r.to.kind, r.to.key);
+            }
+            println!("{} relaciones", rels.len());
         }
     }
     Ok(())
