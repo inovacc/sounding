@@ -154,9 +154,8 @@ fn net_detail(kind: net::Kind, issuer: Option<&str>) -> String {
 /// The common name of an issuer's distinguished name (`CN=net testkit CA` gives `net testkit CA`); the whole name
 /// when it has none.
 fn issuer_name(dn: &str) -> &str {
-    dn.split(", ")
-        .filter_map(|part| part.strip_prefix("CN="))
-        .next_back()
+    dn.rsplit(", ")
+        .find_map(|part| part.strip_prefix("CN="))
         .filter(|name| !name.is_empty())
         .unwrap_or(dn)
 }

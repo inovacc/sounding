@@ -1009,7 +1009,7 @@ pub(crate) async fn run(
                         (Outcome::Skip, "hay repositorios con el mismo nombre; el comando requiere uno único".to_owned())
                     } else {
                         let shown = crate::list_worktrees(state(), name);
-                        let expected = project::worktree::main_repository(Path::new(&root)).and_then(|repo| project::worktree::list(&repo).map_err(Into::into));
+                        let expected = project::worktree::main_repository(Path::new(&root)).and_then(|repo| project::worktree::list(&repo));
                         match (shown, expected) {
                             (Ok(text), Ok(worktrees)) => match serde_json::from_str::<Value>(&text) {
                                 Ok(v) if v.as_array().is_some_and(|a| a.len() == worktrees.len()) => pass(format!("{} worktrees, mismos que Git", worktrees.len())),

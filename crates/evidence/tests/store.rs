@@ -36,7 +36,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The valid text record with its text replaced (and its hash recomputed) and its id set.
 fn text_record(id: &str, text: &str) -> String {
-    let mut v: Value = serde_json::from_str(&case("valid-text-complete.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&case("valid-text-complete.json")).expect("case json");
     v["evidence_id"] = json!(id);
     v["content"]["text"] = json!(text);
     v["content_sha256"] = json!(hex(text.as_bytes()));
@@ -150,7 +150,7 @@ fn the_same_id_with_other_content_is_refused() {
 
 /// A record carrying `bytes` as an artifact at `relative` under the hand-off folder.
 fn artifact_record(relative: &str, bytes: &[u8], size: usize) -> String {
-    let mut v: Value = serde_json::from_str(&case("valid-artifact-partial.json")).unwrap();
+    let mut v: Value = serde_json::from_str(&case("valid-artifact-partial.json")).expect("case json");
     v["content"]["artifact"] = json!(relative);
     v["content"]["size_bytes"] = json!(size);
     v["content_sha256"] = json!(hex(bytes));

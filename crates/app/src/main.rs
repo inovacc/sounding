@@ -327,12 +327,13 @@ fn set_repository_folders(
             "{repositories} está dentro del repositorio {tree}: Organizar escribe en esa carpeta, elige una fuera de cualquier repositorio."
         ));
     }
-    if !workspace.is_empty() && !std::path::Path::new(&workspace).is_dir() {
-        if let Some(tree) = git_tree_holding(&workspace) {
-            return Err(format!(
-                "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
-            ));
-        }
+    if !workspace.is_empty()
+        && !std::path::Path::new(&workspace).is_dir()
+        && let Some(tree) = git_tree_holding(&workspace)
+    {
+        return Err(format!(
+            "{workspace} no existe y está dentro del repositorio {tree}: Sounding no crea carpetas dentro de un repositorio."
+        ));
     }
     // Both are valid before either is created, so a refused save leaves nothing behind: a path that exists and is not a
     // folder is refused here, and a creation that still fails says which folder the save did create (Codex review of
@@ -495,7 +496,7 @@ fn set_organization_area(
         } else {
             return Ok(Err(format!("{root} no es ninguna de las dos carpetas guardadas en Configuración.")));
         };
-        idx.set_homes(&home, &[org.clone()])?;
+        idx.set_homes(&home, std::slice::from_ref(&org))?;
         Ok(organization_areas_of(idx))
     })?
 }

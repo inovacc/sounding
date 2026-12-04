@@ -205,7 +205,7 @@ fn clone_target(
         return Ok(said);
     }
     let plan = client
-        .repo_clone_plan(&repo, github::repo::GitProtocol::Https)
+        .repo_clone_plan(repo, github::repo::GitProtocol::Https)
         .with_context(|| format!("leyendo {full} en GitHub"))?;
     let key = domain::origin::normalize_origin(&plan.clone_url)
         .with_context(|| format!("la dirección de {full} no da organización y nombre"))?;
