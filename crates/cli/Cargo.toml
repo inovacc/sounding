@@ -22,6 +22,7 @@ workspace = true
 domain.workspace = true
 git.workspace = true
 index.workspace = true
+evidence.workspace = true
 organize.workspace = true
 project.workspace = true
 synergy.workspace = true

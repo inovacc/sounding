@@ -1,7 +1,7 @@
 [workspace]
 exclude = ["shared"]
 resolver = "3"
-members = ["crates/domain", "crates/git", "crates/index", "crates/organize", "crates/project", "crates/synergy", "crates/aihost", "crates/cli", "crates/app"]
+members = ["crates/domain", "crates/git", "crates/index", "crates/evidence", "crates/organize", "crates/project", "crates/synergy", "crates/aihost", "crates/cli", "crates/app"]
 
 [workspace.package]
 version = "0.1.6"
@@ -13,6 +13,7 @@ publish = false
 domain = { path = "crates/domain" }
 git = { path = "crates/git" }
 index = { path = "crates/index" }
+evidence = { path = "crates/evidence" }
 organize = { path = "crates/organize" }
 project = { path = "crates/project" }
 synergy = { path = "crates/synergy" }

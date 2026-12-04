@@ -1,0 +1,2 @@
+# The vendored acquisition/1 contract is kept byte for byte: SHA256SUMS checks it against the specification.
+crates/evidence/contract/** -text
