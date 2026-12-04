@@ -7,6 +7,7 @@
 mod bootstrap;
 mod catalog;
 pub mod janitor;
+pub mod remote;
 pub mod worktree;
 
 use std::path::{Path, PathBuf};
