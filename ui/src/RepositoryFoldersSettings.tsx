@@ -16,39 +16,47 @@ export function RepositoryFoldersSettings() {
   // A save started from an earlier opening of Configuración may still be running: nothing new starts until it ends.
   const [otherSave, setOtherSave] = useState(() => folderSaveState.active);
   const ownSave = useRef(false);
-  useEffect(() => {
-    const onSaving = (event: Event) => {
-      const active = Boolean((event as CustomEvent<boolean>).detail);
-      setOtherSave(active);
-      // A save this opening did not make has ended: the fields and the list are read again, so what is shown and sent
-      // next is what is saved now (Codex review of PR #34, pass 40).
-      if (!active && !ownSave.current) {
-        void api.repositoryFolders().then((f) => {
-          setRepositories(f.repositories ?? "");
-          setWorkspace(f.workspace ?? "");
-          setSavedWorkspace(f.workspace ?? "");
-        }).catch((e) => setMessage({ text: errorText(e), error: true }));
-        void api.organizationAreas().then(setAreas).catch(() => setAreasFailed(true));
-      }
-    };
-    window.addEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
-    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
-  }, []);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [areas, setAreas] = useState<OrganizationArea[] | null>(null);
   const [areasFailed, setAreasFailed] = useState(false);
 
-  useEffect(() => {
+  // The one way the saved folders and the organization list are read: each read takes a number and only the latest one
+  // is shown; until it answers the fields and the selectors stay off (Codex review of PR #34, passes 40 and 41).
+  const reads = useRef(0);
+  function reload() {
+    const mine = ++reads.current;
+    setLoaded(false);
+    setAreas(null);
+    setAreasFailed(false);
     void api.repositoryFolders().then((f) => {
+      if (mine !== reads.current) return;
       setRepositories(f.repositories ?? "");
       setWorkspace(f.workspace ?? "");
       setSavedWorkspace(f.workspace ?? "");
       setLoaded(true);
-    }).catch((e) => setMessage({ text: errorText(e), error: true }));
-    void api.organizationAreas().then(setAreas).catch((e) => {
+    }).catch((e) => {
+      if (mine === reads.current) setMessage({ text: errorText(e), error: true });
+    });
+    void api.organizationAreas().then((a) => {
+      if (mine === reads.current) setAreas(a);
+    }).catch((e) => {
+      if (mine !== reads.current) return;
       setAreasFailed(true);
       setMessage({ text: errorText(e), error: true });
     });
+  }
+
+  useEffect(() => {
+    reload();
+    const onSaving = (event: Event) => {
+      const active = Boolean((event as CustomEvent<boolean>).detail);
+      setOtherSave(active);
+      // A save this opening did not make has ended: everything is read again before anything can be sent.
+      if (!active && !ownSave.current) reload();
+    };
+    window.addEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function choose(current: string, set: (value: string) => void) {
@@ -64,6 +72,8 @@ export function RepositoryFoldersSettings() {
     // replaced (Codex review of PR #34, pass 37).
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     ownSave.current = true;
+    // A read still pending from before this save is not shown after it.
+    reads.current += 1;
     announceFolderSave(true);
     try {
       const saved = await api.setRepositoryFolders(repositories, workspace);
@@ -95,6 +105,8 @@ export function RepositoryFoldersSettings() {
     setMessage(null);
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
     ownSave.current = true;
+    // A read still pending from before this save is not shown after it.
+    reads.current += 1;
     announceFolderSave(true);
     try {
       const saved = await api.repositoryFolders();
