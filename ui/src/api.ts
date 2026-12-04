@@ -73,11 +73,13 @@ export const REPOSITORY_FOLDERS_SAVED = "sounding:repository-folders-saved";
  *  applies nothing in between. */
 export const REPOSITORY_FOLDERS_SAVING = "sounding:repository-folders-saving";
 /** Whether a save is running now, for a view opened while it runs. Set only by [`announceFolderSave`]. */
-export const folderSaveState = { active: false };
-/** Marks a folder or area save as running or ended, and tells every open view. */
-export function announceFolderSave(active: boolean) {
-  folderSaveState.active = active;
-  window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVING, { detail: active }));
+export const folderSaveState = { active: false, running: 0 };
+/** Marks one folder or area save as started or ended, and tells every open view whether any is still running: a
+ *  count, so the end of one save never clears the mark of another (Codex review of PR #34, pass 39). */
+export function announceFolderSave(started: boolean) {
+  folderSaveState.running = Math.max(0, folderSaveState.running + (started ? 1 : -1));
+  folderSaveState.active = folderSaveState.running > 0;
+  window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVING, { detail: folderSaveState.active }));
 }
 
 export interface UploadRow {

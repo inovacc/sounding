@@ -3,7 +3,7 @@
 // under either is the canonical one in Organizar. Saving creates a folder that does not exist yet.
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { announceFolderSave, api, errorText, REPOSITORY_FOLDERS_SAVED, type OrganizationArea } from "./api";
+import { announceFolderSave, api, errorText, folderSaveState, REPOSITORY_FOLDERS_SAVED, REPOSITORY_FOLDERS_SAVING, type OrganizationArea } from "./api";
 
 export function RepositoryFoldersSettings() {
   const [repositories, setRepositories] = useState("");
@@ -13,6 +13,13 @@ export function RepositoryFoldersSettings() {
   // Saving sends both fields and an empty one clears its folder, so nothing is saved before the saved values are read.
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  // A save started from an earlier opening of Configuración may still be running: nothing new starts until it ends.
+  const [otherSave, setOtherSave] = useState(() => folderSaveState.active);
+  useEffect(() => {
+    const onSaving = (event: Event) => setOtherSave(Boolean((event as CustomEvent<boolean>).detail));
+    window.addEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+    return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVING, onSaving);
+  }, []);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [areas, setAreas] = useState<OrganizationArea[] | null>(null);
   const [areasFailed, setAreasFailed] = useState(false);
@@ -36,6 +43,7 @@ export function RepositoryFoldersSettings() {
   }
 
   async function save() {
+    if (folderSaveState.active) return;
     setBusy(true);
     setMessage(null);
     // Organizar drops its plan as the save starts, not when it answers: nothing can be applied to a folder that is being
@@ -66,6 +74,7 @@ export function RepositoryFoldersSettings() {
   // área»). Changing it decides where Organizar plans that organization; nothing is written until Aplicar. It uses the
   // folders as saved, never what is typed in the fields and not saved yet (Codex review of PR #34, pass 15).
   async function moveOrganization(org: string, toWorkspace: boolean) {
+    if (folderSaveState.active) return;
     setBusy(true);
     setMessage(null);
     window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
@@ -120,7 +129,7 @@ export function RepositoryFoldersSettings() {
                   className="lumi-setup-input t-body-sm"
                   aria-label={`Área de ${a.org}`}
                   value={elsewhere ? "other" : inWorkspace ? "work" : "all"}
-                  disabled={busy || !loaded}
+                  disabled={busy || !loaded || otherSave}
                   onChange={(e) => void moveOrganization(a.org, e.target.value === "work")}
                 >
                   <option value="all">Repositorios</option>
@@ -140,8 +149,8 @@ export function RepositoryFoldersSettings() {
       <span className="t-label">{label}</span>
       <span className="t-body-sm muted">{hint}</span>
       <span className="repo-folder-row">
-        <input id={id} className="lumi-setup-input t-body-sm" value={value} placeholder={placeholder} disabled={busy || !loaded} onChange={(e) => set(e.target.value)} />
-        <button className="btn btn-sm t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void choose(value, set)}>Elegir…</button>
+        <input id={id} className="lumi-setup-input t-body-sm" value={value} placeholder={placeholder} disabled={busy || !loaded || otherSave} onChange={(e) => set(e.target.value)} />
+        <button className="btn btn-sm t-button-sm" type="button" disabled={busy || !loaded || otherSave} onClick={() => void choose(value, set)}>Elegir…</button>
       </span>
     </label>
   );
@@ -154,7 +163,7 @@ export function RepositoryFoldersSettings() {
       {areaList}
       {message && <p className={`t-body-sm ${message.error ? "err" : "muted"}`} role="status">{message.text}</p>}
       <div className="update-dialog-actions">
-        <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy || !loaded} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>
+        <button className="btn btn-sm btn-accent t-button-sm" type="button" disabled={busy || !loaded || otherSave} onClick={() => void save()}>{busy ? "Guardando…" : "Guardar carpetas"}</button>
       </div>
     </section>
   );
