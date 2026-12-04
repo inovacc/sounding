@@ -332,7 +332,7 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:splash_installing" => {
             "solo la usa una actualización en curso: cambia la pantalla de inicio"
         }
-        "lumi:knowledge_index" => "envía rutas y firmas del código a la plataforma de IA",
+        "lumi:knowledge_index" => "detenida: publicar en la plataforma necesita un permiso de escritura que no existe",
         "lumi:knowledge_search" => "envía la consulta a la plataforma de IA",
         "lumi:request_evidence" => "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos",
         "lumi:check_coherence" => "escribe relaciones en el almacén de evidencias del usuario",

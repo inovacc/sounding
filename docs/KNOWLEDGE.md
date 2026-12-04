@@ -1,5 +1,5 @@
 # Knowledge and semantic search
-<!-- rev:012 (RFC 3339) 2026-11-14T08:12:54Z -->
+<!-- rev:013 (RFC 3339) 2026-12-04T17:32:35Z -->
 
 Sounding's **Conocimiento** tab contains three graph views, Lumi-authored repository documents, and optional semantic search. Lumi can explain visible nodes and help interpret search results. The graph and its cache are built from the indexed Git `HEAD`; Sounding does not scan or modify the working tree for this feature.
 
@@ -28,7 +28,7 @@ Lumi-authored documents (repository overview, history and C4 diagrams) remain in
 
 ## Semantic indexing and data location
 
-Semantic search is optional and requires a separate explicit confirmation before Sounding sends any indexed source signatures. After confirmation:
+**Indexing is stopped (2026-12-04).** The applications contract gives Sounding query and read access to the platform knowledge base only; publishing repository material needs a separate Platform write grant that does not exist yet, and the person's confirmation is not that grant (`docs/platform-knowledge/2026-12-04-audit.md`, F-2, plan step 2). `knowledge_index` refuses before reading or sending anything; what is already indexed stays searchable. The steps below describe how indexing worked until then and how it would work once the grant exists:
 
 1. Sounding takes declaration signatures from the local graph for the selected repository scope. The current limit is 2,000 symbols per indexing request; each sent text is capped at 6,000 bytes.
 2. It sends those signatures, file paths and symbol metadata over HTTPS to `api.inovacc.dev`. The platform's managed vector database applies its configured embedding profile and stores the resulting vectors in the platform, in `local` scope for the configured organization.
