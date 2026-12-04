@@ -599,6 +599,10 @@ enum EvidenceCmd {
     },
     /// Every relation touching a node `<kind>:<key>`, marked evidence or inferred, with its records or its reason.
     Relations { node: String },
+    /// What the evidence says is missing between a mandate's requirements, Jira and the repositories (requirements
+    /// with no story, stories with no business evidence or no repository, contradictions), each with its records, and
+    /// the subtasks it proposes. Proposals are text: nothing is written to Jira.
+    Gaps,
     /// Ask Motus for evidence: the request (`acquisition/1` JSON) goes to `motus mcp stdio` as `sounding`, the
     /// records it kept are stored here, and Motus is told they were delivered. Sounding never drives the desktop.
     Acquire {
@@ -1242,6 +1246,26 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
                 println!("{}:{} {} {}:{}  ({basis})", r.from.kind, r.from.key, r.kind, r.to.kind, r.to.key);
             }
             println!("{} relaciones", rels.len());
+        }
+        EvidenceCmd::Gaps => {
+            let r = evidence::gaps::analyze(&store)?;
+            println!("{} requisitos, {} historias", r.requirements, r.issues);
+            for g in &r.gaps {
+                println!("- {}: {}  [registros: {}]", g.kind.label(), g.detail, g.evidence.join(", "));
+            }
+            println!("\nSubtareas propuestas (no se crea nada en Jira):");
+            for p in &r.proposals {
+                let parent = p.parent.as_ref().map_or_else(|| "sin padre".to_owned(), |n| n.key.clone());
+                println!("* [{}] {} (padre: {parent})", p.kind, p.objective);
+                println!("  por qué: {}", p.rationale);
+                if !p.evidence.is_empty() {
+                    println!("  registros: {}", p.evidence.join(", "));
+                }
+                for q in &p.questions {
+                    println!("  pregunta: {q}");
+                }
+            }
+            println!("{} huecos, {} propuestas", r.gaps.len(), r.proposals.len());
         }
         EvidenceCmd::Acquire { request, motus, motus_home, minutes } => {
             let text = std::fs::read_to_string(&request).with_context(|| format!("reading {}", request.display()))?;

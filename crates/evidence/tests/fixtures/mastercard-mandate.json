@@ -1,0 +1,73 @@
+{
+  "about": "Fictional fixture (directive §10): a Mastercard tokenization mandate, the emails, Jira issues and meeting decision around it, and one repository. Every name, number and date is invented; 'AN 9999' is not a real bulletin.",
+  "records": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "source": "gmail",
+      "locator": "Thread 'Mastercard AN 9999 tokenization mandate', message of 2026-09-02 10:15",
+      "event_at": "2026-09-02T10:15:00Z",
+      "text": "Mastercard AN 9999 (fictional): from 2027-04-01 issuers must R1 provision network tokens for card-on-file transactions, R2 process token lifecycle notifications, and R3 report token provisioning failures to the network within 24 hours.",
+      "related": [["jira_issue", "PAY-100"]]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "source": "jira",
+      "locator": "PAY-100 (epic) 'Mastercard tokenization mandate'",
+      "event_at": "2026-09-05T13:00:00Z",
+      "text": "Epic PAY-100: comply with Mastercard AN 9999 by 2027-04-01. Stories: PAY-101, PAY-102.",
+      "related": [["jira_issue", "PAY-100"]]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "source": "jira",
+      "locator": "PAY-101 (story) 'Provision network tokens for card-on-file'",
+      "event_at": "2026-09-06T09:00:00Z",
+      "text": "Story PAY-101: provision a network token when a card is stored on file. Acceptance: token stored, PAN not stored.",
+      "related": [["jira_issue", "PAY-101"]]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "source": "jira",
+      "locator": "PAY-102 (story) 'Token lifecycle notifications'",
+      "event_at": "2026-09-06T09:30:00Z",
+      "text": "Story PAY-102: receive token lifecycle notifications (suspend, resume, delete) and apply them.",
+      "related": [["jira_issue", "PAY-102"]]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "source": "google_meet",
+      "locator": "Meeting 'Tokenization weekly', 2026-10-01 notes",
+      "event_at": "2026-10-01T14:00:00Z",
+      "text": "Decision: failure reporting to the network (R3) belongs to the risk team. Nobody took the action to open a story.",
+      "related": []
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "source": "gmail",
+      "locator": "Thread 'Mastercard AN 9999 tokenization mandate', message of 2026-11-10 08:40",
+      "event_at": "2026-11-10T08:40:00Z",
+      "text": "Correction from the network: the effective date of AN 9999 is 2027-06-01, not 2027-04-01.",
+      "related": [["jira_issue", "PAY-100"]]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "source": "jira",
+      "locator": "PAY-105 (story) 'Refactor token cache'",
+      "event_at": "2026-11-12T11:00:00Z",
+      "text": "Story PAY-105: refactor the token cache.",
+      "related": [["jira_issue", "PAY-105"]]
+    }
+  ],
+  "relations": [
+    ["requirement:R1", "originates_from", "evidence:a1000000-0000-4000-8000-000000000001", ["a1000000-0000-4000-8000-000000000001"], null],
+    ["requirement:R2", "originates_from", "evidence:a1000000-0000-4000-8000-000000000001", ["a1000000-0000-4000-8000-000000000001"], null],
+    ["requirement:R3", "originates_from", "evidence:a1000000-0000-4000-8000-000000000001", ["a1000000-0000-4000-8000-000000000001", "a1000000-0000-4000-8000-000000000005"], null],
+    ["jira_issue:PAY-100", "originates_from", "evidence:a1000000-0000-4000-8000-000000000001", ["a1000000-0000-4000-8000-000000000001", "a1000000-0000-4000-8000-000000000002"], null],
+    ["jira_issue:PAY-101", "originates_from", "jira_issue:PAY-100", ["a1000000-0000-4000-8000-000000000003"], null],
+    ["jira_issue:PAY-102", "originates_from", "jira_issue:PAY-100", ["a1000000-0000-4000-8000-000000000004"], null],
+    ["jira_issue:PAY-101", "implements", "requirement:R1", ["a1000000-0000-4000-8000-000000000003"], null],
+    ["jira_issue:PAY-102", "implements", "requirement:R2", ["a1000000-0000-4000-8000-000000000004"], null],
+    ["repository:inovacc/tokens", "implements", "jira_issue:PAY-101", [], "branch feat/PAY-101 in inovacc/tokens"],
+    ["evidence:a1000000-0000-4000-8000-000000000006", "contradicts", "jira_issue:PAY-100", ["a1000000-0000-4000-8000-000000000006", "a1000000-0000-4000-8000-000000000002"], "effective date 2027-06-01 against the epic's 2027-04-01"]
+  ]
+}

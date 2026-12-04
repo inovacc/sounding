@@ -16,6 +16,7 @@
 //! - A record refused is kept in `rejections` with its reason, so a failed acquisition is never mistaken for none.
 
 pub mod acquire;
+pub mod gaps;
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -433,6 +434,50 @@ impl Store {
         }
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Every relation in the store, with the records each rests on.
+    pub fn all_relations(&self) -> Result<Vec<Relation>, EvidenceError> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        let ends: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT DISTINCT from_kind, from_key FROM relations")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (kind, key) in ends {
+            for rel in self.relations_of(&Node { kind, key })? {
+                let id = (rel.from.clone(), rel.kind.clone(), rel.to.clone(), rel.origin.as_str());
+                if seen.insert(id) {
+                    out.push(rel);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The `related_entities` the newest version of each record names, as `(evidence_id, source, kind, value)`: what the
+    /// acquirer copied from the application (a Jira key on an email, a repository on a review).
+    pub fn related_entities(&self) -> Result<Vec<(String, String, String, String)>, EvidenceError> {
+        let rows: Vec<(String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source, original_json FROM evidence e
+                 WHERE NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, source, json) in rows {
+            let v: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+            for e in v["related_entities"].as_array().into_iter().flatten() {
+                if let (Some(k), Some(val)) = (e["kind"].as_str(), e["value"].as_str()) {
+                    out.push((id.clone(), source.clone(), k.to_owned(), val.to_owned()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Every relation that touches `node`, in either direction, with the records it rests on.
