@@ -1,5 +1,7 @@
 //! Directive §3 (relations, evidence vs inferred) and §4 (time windows over event or acquisition time).
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 

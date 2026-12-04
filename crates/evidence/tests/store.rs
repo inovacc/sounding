@@ -2,6 +2,8 @@
 //! duplicates not stored twice, a changed item versioned with the old one kept, hashes checked, artifacts kept by
 //! hash and never read from outside the hand-off folder, refusals recorded.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
