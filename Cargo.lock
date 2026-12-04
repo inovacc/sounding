@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "aihost"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -173,7 +173,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -937,7 +937,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "aihost",
  "anyhow",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "domain"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
 ]
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "evidence"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "git"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "domain",
  "git2",
@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "index"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "domain",
  "rusqlite",
@@ -4200,7 +4200,7 @@ dependencies = [
 
 [[package]]
 name = "organize"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "domain",
  "git",
@@ -4617,7 +4617,7 @@ dependencies = [
 
 [[package]]
 name = "project"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "git2",
  "serde",
@@ -5840,7 +5840,7 @@ dependencies = [
 
 [[package]]
 name = "synergy"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "index",
  "serde",
