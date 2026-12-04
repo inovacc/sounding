@@ -370,6 +370,14 @@ fn set_repository_folders(
     // the window unsure which folders are saved (Codex review of PR #34, pass 23).
     with_index(&state, |idx| {
         idx.set_settings(&[(index::SETTING_DESTINATION, &repositories), (index::SETTING_WORKSPACE, &workspace)])
+    })
+    .map_err(|e| {
+        let left = if touched.is_empty() {
+            String::new()
+        } else {
+            format!(" Se crearon, vacías, {}.", touched.join(" y "))
+        };
+        format!("No se guardaron las carpetas: {e}.{left}")
     })?;
     let saved = |f: String| (!f.is_empty()).then_some(f);
     Ok(RepositoryFolders { repositories: saved(repositories), workspace: saved(workspace) })
