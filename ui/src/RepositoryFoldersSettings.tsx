@@ -86,6 +86,10 @@ export function RepositoryFoldersSettings() {
       await api.organizationAreas().then(setAreas).catch((e) => setMessage({ text: `Carpetas guardadas; la lista de organizaciones no se pudo leer: ${errorText(e)}`, error: true }));
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
+      // The list read this save made stale is made again, so it does not stay on «Leyendo…» (Codex review of PR #34,
+      // pass 42).
+      const mine = ++reads.current;
+      void api.organizationAreas().then((a) => { if (mine === reads.current) setAreas(a); }).catch(() => { if (mine === reads.current) setAreasFailed(true); });
       // Part of it may be saved (the two folders are two writes): Organizar drops its plan either way (Codex review of
       // PR #34, pass 22).
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
@@ -129,7 +133,8 @@ export function RepositoryFoldersSettings() {
       setAreas(null);
       setAreasFailed(false);
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: null }));
-      await api.organizationAreas().then(setAreas).catch(() => setAreasFailed(true));
+      const mine = ++reads.current;
+      await api.organizationAreas().then((a) => { if (mine === reads.current) setAreas(a); }).catch(() => { if (mine === reads.current) setAreasFailed(true); });
     } finally {
       setBusy(false);
       announceFolderSave(false);

@@ -426,13 +426,14 @@ fn organization_areas_of(idx: &Index) -> Result<Vec<OrganizationArea>, String> {
     let homes = idx.homes().map_err(|e| report(&e))?;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for row in idx.repositories().map_err(|e| report(&e))? {
+        // The organization as Organizar reads it, from the origin URL itself (Codex review of PR #34, pass 42).
         let org = row
-            .origin_key
+            .origin
             .as_deref()
-            .and_then(|k| k.rsplit_once(':'))
-            .and_then(|(_, path)| path.split('/').next())
+            .and_then(organize::normalize_origin)
+            .map(|o| o.org)
             .filter(|o| !o.is_empty());
-        if let Some(org) = org {
+        if let Some(org) = org.as_deref() {
             *counts.entry(org.to_owned()).or_default() += 1;
         }
     }
