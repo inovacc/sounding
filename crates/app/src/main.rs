@@ -377,7 +377,7 @@ fn set_repository_folders(
         let left = if touched.is_empty() {
             String::new()
         } else {
-            format!(" Se crearon {}, sin nada dentro más que esas carpetas.", touched.join(" y "))
+            format!(" Se crearon {}.", touched.join(" y "))
         };
         format!("No se guardaron las carpetas: {e}.{left}")
     })?;
