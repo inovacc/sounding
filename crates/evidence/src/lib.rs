@@ -16,6 +16,7 @@
 //! - A record refused is kept in `rejections` with its reason, so a failed acquisition is never mistaken for none.
 
 pub mod acquire;
+pub mod coherence;
 pub mod gaps;
 pub mod seal;
 
@@ -535,6 +536,28 @@ impl Store {
                 if let (Some(k), Some(val)) = (e["kind"].as_str(), e["value"].as_str()) {
                     out.push((id.clone(), source.clone(), k.to_owned(), val.to_owned()));
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The newest version of each text record as `(evidence_id, source, source_locator, text)`; artifacts have no text
+    /// and are left out.
+    pub fn texts(&self) -> Result<Vec<(String, String, String, String)>, EvidenceError> {
+        let rows: Vec<(String, String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source, source_locator, original_json FROM evidence e
+                 WHERE NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, source, locator, json) in rows {
+            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            if let Some(text) = v["content"]["text"].as_str() {
+                out.push((id, source, self.seal.open_text(&locator)?, text.to_owned()));
             }
         }
         Ok(out)

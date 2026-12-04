@@ -46,6 +46,9 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     ("knowledge_map", Effect::ReadOnly),
     // Sends only the query text and reads matches back.
     ("knowledge_search", Effect::ReadOnly),
+    // Motus may only navigate, search, open, read and scroll; the records go to Sounding's own store.
+    ("request_evidence", Effect::ReadOnly),
+    ("check_coherence", Effect::ReadOnly),
     // Organizar slice 1. add_folder discovers and indexes the repositories under a folder with the code `sounding
     // scan` runs: it reads them without modifying them and writes only Sounding's own index.
     ("add_folder", Effect::ReadOnly),
