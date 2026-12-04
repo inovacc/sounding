@@ -68,8 +68,13 @@ export function RepositoryFoldersSettings() {
       setSavedWorkspace(saved.workspace ?? "");
       if (toWorkspace && !saved.workspace) throw new Error("Guarda primero la carpeta de repositorios de trabajo.");
       setAreas(await api.setOrganizationArea(org, toWorkspace ? saved.workspace ?? "" : ""));
-      const where = toWorkspace ? saved.workspace : saved.repositories || "la carpeta de repositorios";
-      setMessage({ text: `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.`, error: false });
+      const where = toWorkspace ? saved.workspace : saved.repositories;
+      setMessage({
+        text: where
+          ? `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.`
+          : `${org} ya no tiene carpeta propia. No hay carpeta de repositorios guardada: Organizar necesita un destino antes de calcular su plan.`,
+        error: false,
+      });
       window.dispatchEvent(new CustomEvent(REPOSITORY_FOLDERS_SAVED, { detail: saved }));
     } catch (e) {
       setMessage({ text: errorText(e), error: true });
