@@ -223,6 +223,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:synergy", "Línea de órdenes"),
     ("cli:plugin", "Línea de órdenes"),
     ("cli:setting", "Línea de órdenes"),
+    ("cli:evidence", "Línea de órdenes"),
     ("cli:sessions", "Línea de órdenes"),
     ("cli:rescan", "Línea de órdenes"),
     ("cli:search", "Línea de órdenes"),
@@ -1400,7 +1401,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:evidence" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();

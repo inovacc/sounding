@@ -162,6 +162,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: OrgCmd,
     },
+    /// The local evidence store: records acquired from email, chat, meetings, Jira and the like, kept as they arrived,
+    /// validated against the shared contract `acquisition/1`, never twice, a changed item as a new version.
+    Evidence {
+        #[command(subcommand)]
+        cmd: EvidenceCmd,
+    },
     /// The person's own values, kept in their index and never in the product's code: `owner-without-origin` (the
     /// account Organizar puts a repository with no origin under), `client-names` (comma-separated names that mark
     /// a repository as a client's) and `destination` (the one place of every repository, `<destination>\<org>\<repo>`).
@@ -551,6 +557,27 @@ enum RepoCmd {
 enum OrgCmd {
     /// Clone and index every public repository in an organization; existing paths are never overwritten.
     Add { organization: String },
+}
+
+#[derive(Subcommand)]
+enum EvidenceCmd {
+    /// Validate one evidence record (`acquisition/1` JSON) and store it; a refused record is kept with its reason.
+    Import {
+        /// The record's JSON file.
+        file: PathBuf,
+        /// The hand-off folder the acquirer named, for a record that carries an artifact.
+        #[arg(long)]
+        handoff: Option<PathBuf>,
+    },
+    /// The stored records, newest acquisition first.
+    List,
+    /// The records refused, with their reasons, newest first.
+    Rejections,
+}
+
+/// The evidence store beside the index: `<index folder>\evidence\`.
+fn evidence_dir(db: &Path) -> PathBuf {
+    db.parent().unwrap_or_else(|| Path::new(".")).join("evidence")
 }
 
 fn open_index(db: &Path) -> Result<Index> {
@@ -1103,6 +1130,40 @@ fn scan_from_almanac(
     Ok(())
 }
 
+fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
+    let mut store = evidence::Store::open(dir).with_context(|| format!("opening the evidence store {}", dir.display()))?;
+    match cmd {
+        EvidenceCmd::Import { file, handoff } => {
+            let json = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            println!("{}", store.import(&json, handoff.as_deref())?);
+        }
+        EvidenceCmd::List => {
+            let rows = store.list()?;
+            for r in &rows {
+                println!(
+                    "{}  {}  v{}  {}  {}  {}  {}",
+                    r.acquired_at,
+                    r.source,
+                    r.version,
+                    r.completeness,
+                    r.sensitivity,
+                    r.evidence_id,
+                    r.source_locator
+                );
+            }
+            println!("{} registros", rows.len());
+        }
+        EvidenceCmd::Rejections => {
+            let reasons = store.rejections()?;
+            for r in &reasons {
+                println!("{r}");
+            }
+            println!("{} rechazados", reasons.len());
+        }
+    }
+    Ok(())
+}
+
 fn execute(cli: Cli) -> Result<()> {
     if let Cmd::App {
         cmd: AppCmd::Install { from },
@@ -1115,10 +1176,15 @@ fn execute(cli: Cli) -> Result<()> {
     }
 
     let db = cli.db.unwrap_or_else(index::default_path);
+    // The evidence store has its own file and never opens the index, so ingestion never holds the index's lock.
+    if let Cmd::Evidence { cmd } = cli.cmd {
+        return evidence_command(&evidence_dir(&db), cmd);
+    }
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
         Cmd::App { .. } => anyhow::bail!("sounding app commands are handled before opening the index"),
+        Cmd::Evidence { .. } => anyhow::bail!("sounding evidence is handled before opening the index"),
         Cmd::Projects {
             org,
             set_home,
