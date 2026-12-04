@@ -356,12 +356,14 @@ fn set_repository_folders(
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
         let top = first_missing(folder);
         let result = std::fs::create_dir_all(folder);
-        touched.extend(top.filter(|t| std::path::Path::new(t).exists()));
+        touched.extend(top.filter(|t| std::path::Path::new(t).exists()).map(|t| {
+            if folder_key(&t) == folder_key(folder) { t } else { format!("{t} (hasta {folder})") }
+        }));
         if let Err(e) = result {
             let left = if touched.is_empty() {
                 String::new()
             } else {
-                format!(" Pueden haber quedado carpetas vacías en {}.", touched.join(" y "))
+                format!(" Pueden haber quedado carpetas nuevas en {}.", touched.join(" y "))
             };
             return Err(format!("No se pudo crear {folder}: {e}.{left} No se guardó ninguna carpeta."));
         }
@@ -375,7 +377,7 @@ fn set_repository_folders(
         let left = if touched.is_empty() {
             String::new()
         } else {
-            format!(" Se crearon, vacías, {}.", touched.join(" y "))
+            format!(" Se crearon {}, sin nada dentro más que esas carpetas.", touched.join(" y "))
         };
         format!("No se guardaron las carpetas: {e}.{left}")
     })?;
