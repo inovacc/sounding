@@ -12,21 +12,32 @@
 //! `<index dir>/tools/node22/`; a packaged build does not carry them yet. Telemetry and every LLM backend are off.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
+use http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, ORIGIN, REFERER,
+    X_CONTENT_TYPE_OPTIONS,
+};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
+use http_body_util::{Either, Full};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
+use tower_service::Service;
 
 /// The loopback port the Conocimiento tab frames (the CSP's `frame-src` names it).
 pub(crate) const GATEWAY_PORT: u16 = 5180;
 /// The vendored upstream trees, in the source checkout.
 const VENDOR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ui/vendor");
-/// Longest request or response head the gateway reads.
-const MAX_HEAD: usize = 64 * 1024;
 /// Who may frame what the gateway serves: Sounding's own window, in development and when built.
 const FRAME_ANCESTORS: &str =
     "frame-ancestors http://localhost:5173 tauri://localhost http://tauri.localhost";
@@ -125,6 +136,9 @@ pub(crate) struct Selection<'a> {
 /// (the step), or failed. Preparation runs in the background; the tab asks again until it is ready. `retry` starts a
 /// failed preparation over.
 pub(crate) fn open(sel: &Selection<'_>, tool: Tool, retry: bool) -> ViewStatus {
+    if let Some(status) = unavailable() {
+        return status;
+    }
     let copy = sel.views_dir.join(copy_name(sel.name, sel.head));
     let mut v = views();
     v.selected = Some(copy.clone());
@@ -369,32 +383,102 @@ fn listening(port: u16) -> bool {
         .is_ok()
 }
 
-/// Starts the gateway; a port already taken is reported and the views stay unavailable.
+/// Why the gateway is not serving, once it failed to start; the tab shows it in place of a view.
+static GATEWAY_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+fn gateway_failed() -> MutexGuard<'static, Option<String>> {
+    GATEWAY_FAILED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the tab shows while the gateway could not start: the reason, as a failed view.
+fn unavailable() -> Option<ViewStatus> {
+    gateway_failed().clone().map(ViewStatus::failed)
+}
+
+/// Binds the gateway on `port` (5180 in the app): loopback only, and a port already taken is the
+/// typed [`serve::Error::PortTaken`], never another port, because the window's CSP names 5180.
+async fn bind_gateway(port: u16) -> Result<serve::Server, serve::Error> {
+    serve::bind(serve::Policy::loopback(port, serve::OnPortTaken::Fail)).await
+}
+
+/// The sentence the tab shows for a gateway that could not start.
+fn gateway_failure(err: &serve::Error) -> String {
+    match err {
+        serve::Error::PortTaken { port } => format!(
+            "El puerto {port} ya está en uso (¿otra copia de Sounding abierta?): las vistas \
+             originales no están disponibles en esta copia."
+        ),
+        // On Windows a listener bound with SO_EXCLUSIVEADDRUSE answers WSAEACCES, the same code
+        // as a reserved port; `serve` reports it as `Bind`, so the sentence names both.
+        serve::Error::Bind { addr, source }
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            format!(
+                "El puerto {} está ocupado o reservado por Windows: las vistas originales no \
+                 están disponibles en esta copia.",
+                addr.port()
+            )
+        }
+        other => format!("No se pudo abrir la pasarela de las vistas originales: {other}"),
+    }
+}
+
+/// Logs why the gateway did not start and keeps it, so every view of the tab answers it.
+fn record_failure(err: &serve::Error) {
+    eprintln!("original views: the gateway did not start: {err}");
+    *gateway_failed() = Some(gateway_failure(err));
+}
+
+/// Starts the gateway. When it cannot (port 5180 taken), the typed error is logged and kept, and
+/// every view of the tab answers it as its failure; the views stay unavailable.
 pub(crate) fn start_gateway() {
     tauri::async_runtime::spawn(async {
-        let listener = match TcpListener::bind(("127.0.0.1", GATEWAY_PORT)).await {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("original views: cannot listen on 127.0.0.1:{GATEWAY_PORT}: {e}");
-                return;
-            }
-        };
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            tauri::async_runtime::spawn(async move {
-                let _ = serve(stream).await;
-            });
+        match bind_gateway(GATEWAY_PORT).await {
+            Ok(server) => server.run(Gateway, std::future::pending()).await,
+            Err(err) => record_failure(&err),
         }
     });
 }
 
-async fn serve(mut client: TcpStream) -> std::io::Result<()> {
-    let Some((head, rest)) = read_head(&mut client).await? else {
-        return Ok(());
-    };
-    let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
+/// The body of a gateway answer: its own text, or the viewer's body passed through.
+type Body<B> = Either<Full<Bytes>, B>;
+
+/// The gateway's service: Graphify's page from the selected copy, CodeGraph's viewer for the
+/// rest, nothing for a repository other than the selected one.
+#[derive(Clone, Copy)]
+struct Gateway;
+
+impl Service<Request<Incoming>> for Gateway {
+    type Response = Response<Body<Incoming>>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request<Incoming>) -> Self::Future {
+        Box::pin(async move { Ok(answer(request).await) })
+    }
+}
+
+/// Whether `copy` is still the selected repository: an answer read while the selection changed
+/// belongs to the previous repository and is not served.
+fn still_selected(copy: &Path) -> bool {
+    views().selected.as_deref() == Some(copy)
+}
+
+fn moved_on<B>() -> Response<Body<B>> {
+    local(
+        StatusCode::SERVICE_UNAVAILABLE,
+        TEXT,
+        "La selección cambió mientras se preparaba la respuesta.",
+    )
+}
+
+async fn answer(request: Request<Incoming>) -> Response<Body<Incoming>> {
     let (selected, upstream) = {
         let v = views();
         let upstream = v
@@ -405,156 +489,186 @@ async fn serve(mut client: TcpStream) -> std::io::Result<()> {
         (v.selected.clone(), upstream)
     };
     let Some(copy) = selected else {
-        return respond(
-            &mut client,
-            "503 Service Unavailable",
-            "text/plain; charset=utf-8",
-            "Ningún repositorio seleccionado.".as_bytes(),
-        )
-        .await;
+        return local(
+            StatusCode::SERVICE_UNAVAILABLE,
+            TEXT,
+            "Ningún repositorio seleccionado.",
+        );
     };
-    let route = path.split('?').next().unwrap_or("/");
+    let route = request.uri().path();
     if route.starts_with("/graphify/") {
         if route != "/graphify/graph.html" {
-            return respond(
-                &mut client,
-                "404 Not Found",
-                "text/plain; charset=utf-8",
-                b"",
-            )
-            .await;
+            return local(StatusCode::NOT_FOUND, TEXT, "");
         }
         return match tokio::fs::read(copy.join("graphify-out").join("graph.html")).await {
-            Ok(page) => respond(&mut client, "200 OK", "text/html; charset=utf-8", &page).await,
-            Err(_) => {
-                respond(
-                    &mut client,
-                    "404 Not Found",
-                    "text/plain; charset=utf-8",
-                    "Graphify todavía no generó el grafo de este repositorio.".as_bytes(),
-                )
-                .await
-            }
+            Ok(_) if !still_selected(&copy) => moved_on(),
+            Ok(page) => local(StatusCode::OK, "text/html; charset=utf-8", page),
+            Err(_) => local(
+                StatusCode::NOT_FOUND,
+                TEXT,
+                "Graphify todavía no generó el grafo de este repositorio.",
+            ),
         };
     }
     let Some(port) = upstream else {
-        return respond(
-            &mut client,
-            "503 Service Unavailable",
-            "text/plain; charset=utf-8",
-            "El visor de CodeGraph de este repositorio todavía no está listo.".as_bytes(),
-        )
-        .await;
+        return local(
+            StatusCode::SERVICE_UNAVAILABLE,
+            TEXT,
+            "El visor de CodeGraph de este repositorio todavía no está listo.",
+        );
     };
-    let mut upstream = TcpStream::connect(("127.0.0.1", port)).await?;
-    upstream
-        .write_all(rewrite_request(&head, port).as_bytes())
-        .await?;
-    upstream.write_all(&rest).await?;
-    let Some((response, body)) = read_head(&mut upstream).await? else {
-        return Ok(());
-    };
-    client
-        .write_all(rewrite_response(&response).as_bytes())
-        .await?;
-    client.write_all(&body).await?;
-    tokio::io::copy(&mut upstream, &mut client).await?;
-    client.shutdown().await
-}
-
-/// Reads up to the blank line ending an HTTP head; returns the head (without it) and any bytes read past it.
-async fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<(String, Vec<u8>)>> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buf[..end]).into_owned();
-            return Ok(Some((head, buf[end + 4..].to_vec())));
+    match forward(request, port).await {
+        Ok(_) if !still_selected(&copy) => moved_on(),
+        Ok(answer) => answer,
+        Err(err) => {
+            eprintln!("original views: the CodeGraph viewer on port {port} did not answer: {err}");
+            local(
+                StatusCode::BAD_GATEWAY,
+                TEXT,
+                "El visor de CodeGraph no respondió.",
+            )
         }
-        if buf.len() > MAX_HEAD {
-            return Ok(None);
-        }
-        let n = stream.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(None);
-        }
-        buf.extend_from_slice(&chunk[..n]);
     }
 }
 
-/// Addresses the request to the viewer: its Host, and the gateway's own Origin/Referer turned into the viewer's,
-/// which its loopback checks require. Any other Origin passes unchanged and the viewer refuses it as before.
-fn rewrite_request(head: &str, port: u16) -> String {
+const TEXT: &str = "text/plain; charset=utf-8";
+
+/// Passes `request` to the viewer on `port` over one HTTP/1 connection, addressed to it, and
+/// returns its answer shaped for Sounding's frame.
+async fn forward<B>(
+    mut request: Request<B>,
+    port: u16,
+) -> Result<Response<Body<Incoming>>, Box<dyn std::error::Error + Send + Sync>>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    address_to_viewer(request.headers_mut(), port);
+    // The viewer is asked in origin form (`/path?query`), whatever form reached the gateway.
+    let target = request
+        .uri()
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str)
+        .parse()?;
+    *request.uri_mut() = target;
+    let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        if let Err(err) = connection.await {
+            eprintln!("original views: connection to the viewer ended: {err}");
+        }
+    });
+    let answer = sender.send_request(request).await?;
+    let (mut parts, body) = answer.into_parts();
+    shape_for_frame(&mut parts.headers);
+    Ok(Response::from_parts(parts, Either::Right(body)))
+}
+
+/// The headers that belong to one connection (RFC 9110 §7.6.1): the ones `Connection` names, then
+/// the standard set. Each leg of the gateway has its own connection and hyper writes its framing,
+/// so a message's `Transfer-Encoding` is dropped, and with it any `Content-Length` it overrides.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    // First, while `Transfer-Encoding` is still there whatever `Connection` names.
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        headers.remove(http::header::CONTENT_LENGTH);
+    }
+    let named: Vec<String> = headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    for name in &named {
+        headers.remove(name.as_str());
+    }
+    for hop in [
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(hop);
+    }
+}
+
+/// Addresses the request to the viewer: its Host, and the gateway's own Origin/Referer turned into
+/// the viewer's, which its loopback checks require. Any other Origin passes unchanged and the
+/// viewer refuses it as before (`serve` already refuses an Origin that is not the gateway's).
+fn address_to_viewer(headers: &mut HeaderMap, port: u16) {
     let from = format!("http://127.0.0.1:{GATEWAY_PORT}");
     let to = format!("http://127.0.0.1:{port}");
-    let mut lines = head.split("\r\n");
-    let mut out = String::from(lines.next().unwrap_or(""));
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "host" | "connection" | "keep-alive" | "proxy-connection" => continue,
-            "origin" if value == from => out.push_str(&format!("\r\nOrigin: {to}")),
-            "referer" if value.starts_with(&format!("{from}/")) => {
-                out.push_str(&format!("\r\nReferer: {to}{}", &value[from.len()..]));
-            }
-            _ => {
-                out.push_str("\r\n");
-                out.push_str(line);
-            }
-        }
+    strip_hop_by_hop(headers);
+    if let Ok(host) = HeaderValue::from_str(&format!("127.0.0.1:{port}")) {
+        headers.insert(HOST, host);
     }
-    out.push_str(&format!(
-        "\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    ));
-    out
+    if headers
+        .get(ORIGIN)
+        .is_some_and(|origin| origin == from.as_str())
+        && let Ok(origin) = HeaderValue::from_str(&to)
+    {
+        headers.insert(ORIGIN, origin);
+    }
+    let referer = headers
+        .get(REFERER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix(&format!("{from}/")))
+        .map(|rest| format!("{to}/{rest}"));
+    if let Some(referer) = referer
+        && let Ok(referer) = HeaderValue::from_str(&referer)
+    {
+        headers.insert(REFERER, referer);
+    }
 }
 
-/// Lets Sounding frame the viewer and keeps the browser from caching one repository's answers for another.
-fn rewrite_response(head: &str) -> String {
-    let mut lines = head.split("\r\n");
-    let mut out = String::from(lines.next().unwrap_or(""));
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        match name.trim().to_ascii_lowercase().as_str() {
-            "x-frame-options" | "cache-control" | "connection" | "keep-alive" => continue,
-            "content-security-policy" => {
-                let csp: Vec<String> = value
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|d| !d.is_empty() && !d.starts_with("frame-ancestors"))
-                    .map(str::to_owned)
-                    .chain([FRAME_ANCESTORS.to_owned()])
-                    .collect();
-                out.push_str(&format!("\r\nContent-Security-Policy: {}", csp.join("; ")));
-            }
-            _ => {
-                out.push_str("\r\n");
-                out.push_str(line);
-            }
+/// Lets Sounding frame the viewer and keeps the browser from caching one repository's answers for
+/// another.
+fn shape_for_frame(headers: &mut HeaderMap) {
+    strip_hop_by_hop(headers);
+    headers.remove("x-frame-options");
+    let policies: Vec<String> = headers
+        .get_all(CONTENT_SECURITY_POLICY)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && !d.starts_with("frame-ancestors"))
+                .chain([FRAME_ANCESTORS])
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .collect();
+    headers.remove(CONTENT_SECURITY_POLICY);
+    for policy in policies {
+        if let Ok(policy) = HeaderValue::from_str(&policy) {
+            headers.append(CONTENT_SECURITY_POLICY, policy);
         }
     }
-    out.push_str("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
-    out
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
-async fn respond(
-    client: &mut TcpStream,
-    status: &str,
-    kind: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {FRAME_ANCESTORS}\r\nConnection: close\r\n\r\n",
-        body.len()
+/// An answer of the gateway's own: not cached, not sniffed, framed by Sounding only.
+fn local<B>(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Response<Body<B>> {
+    let mut answer = Response::new(Either::Left(Full::new(body.into())));
+    *answer.status_mut() = status;
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(FRAME_ANCESTORS),
     );
-    client.write_all(head.as_bytes()).await?;
-    client.write_all(body).await?;
-    client.shutdown().await
+    answer
 }
 
 #[cfg(test)]
@@ -563,33 +677,47 @@ mod tests {
 
     #[test]
     fn request_is_addressed_to_the_viewer() {
-        let head = "GET /assets/a.js HTTP/1.1\r\nHost: 127.0.0.1:5180\r\nOrigin: http://127.0.0.1:5180\r\nReferer: http://127.0.0.1:5180/?repo=1\r\nConnection: keep-alive\r\nAccept: */*";
-        let out = rewrite_request(head, 6001);
-        assert!(out.starts_with("GET /assets/a.js HTTP/1.1\r\n"));
-        assert!(out.contains("\r\nOrigin: http://127.0.0.1:6001\r\n"));
-        assert!(out.contains("\r\nReferer: http://127.0.0.1:6001/?repo=1\r\n"));
-        assert!(out.contains("\r\nHost: 127.0.0.1:6001\r\n"));
-        assert!(out.contains("\r\nAccept: */*\r\n"));
-        assert!(!out.contains("keep-alive"));
-        assert!(out.ends_with("Connection: close\r\n\r\n"));
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, HeaderValue::from_static("127.0.0.1:5180"));
+        headers.insert(ORIGIN, HeaderValue::from_static("http://127.0.0.1:5180"));
+        headers.insert(
+            REFERER,
+            HeaderValue::from_static("http://127.0.0.1:5180/?repo=1"),
+        );
+        headers.insert("connection", HeaderValue::from_static("keep-alive"));
+        headers.insert("accept", HeaderValue::from_static("*/*"));
+        address_to_viewer(&mut headers, 6001);
+        assert_eq!(headers[HOST], "127.0.0.1:6001");
+        assert_eq!(headers[ORIGIN], "http://127.0.0.1:6001");
+        assert_eq!(headers[REFERER], "http://127.0.0.1:6001/?repo=1");
+        assert_eq!(headers["accept"], "*/*");
+        assert!(!headers.contains_key("connection"));
     }
 
     #[test]
     fn foreign_origin_is_left_for_the_viewer_to_refuse() {
-        let out = rewrite_request("GET / HTTP/1.1\r\nOrigin: http://evil.example", 6001);
-        assert!(out.contains("\r\nOrigin: http://evil.example\r\n"));
+        let mut headers = HeaderMap::new();
+        headers.insert(ORIGIN, HeaderValue::from_static("http://evil.example"));
+        address_to_viewer(&mut headers, 6001);
+        assert_eq!(headers[ORIGIN], "http://evil.example");
     }
 
     #[test]
     fn response_can_be_framed_by_sounding_only_and_is_not_cached() {
-        let head = "HTTP/1.1 200 OK\r\nX-Frame-Options: DENY\r\nCache-Control: max-age=3600\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'";
-        let out = rewrite_response(head);
-        assert!(!out.to_ascii_lowercase().contains("x-frame-options"));
-        assert!(!out.contains("max-age"));
-        assert!(out.contains(&format!(
-            "Content-Security-Policy: default-src 'none'; {FRAME_ANCESTORS}\r\n"
-        )));
-        assert!(out.contains("\r\nCache-Control: no-store\r\n"));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=3600"));
+        headers.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+        );
+        shape_for_frame(&mut headers);
+        assert!(!headers.contains_key("x-frame-options"));
+        assert_eq!(headers[CACHE_CONTROL], "no-store");
+        assert_eq!(
+            headers[CONTENT_SECURITY_POLICY],
+            format!("default-src 'none'; {FRAME_ANCESTORS}").as_str()
+        );
     }
 
     #[test]
@@ -598,5 +726,207 @@ mod tests {
             copy_name("closure compiler/x", "57d81fc7a335d7dd"),
             "closure_compiler_x-57d81fc7a335"
         );
+    }
+
+    /// CUJ 4 below the window: with the gateway's port held by another listener, the gateway does
+    /// not start, the error is the typed `PortTaken` with that port, and the tab's views answer
+    /// the failure sentence naming the port. Falsified by binding with `OnPortTaken::AnyFree`, or
+    /// by not keeping the failure for the tab.
+    #[test]
+    fn a_taken_gateway_port_is_typed_and_shown_in_the_tab() {
+        tauri::async_runtime::block_on(async {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            let err = match bind_gateway(port).await {
+                Ok(server) => panic!("bound {} while the port was held", server.local_addr()),
+                Err(err) => err,
+            };
+            assert!(
+                matches!(err, serve::Error::PortTaken { port: p } if p == port),
+                "{err:?}"
+            );
+
+            /// Clears the process-wide failure whatever the test's outcome.
+            struct Cleared;
+            impl Drop for Cleared {
+                fn drop(&mut self) {
+                    *gateway_failed() = None;
+                }
+            }
+            let _cleared = Cleared;
+            record_failure(&err);
+            let shown = unavailable().expect("the tab shows no failure");
+            let shown = serde_json::to_value(&shown).unwrap();
+            assert_eq!(shown["state"], "failed");
+            let step = shown["step"].as_str().unwrap();
+            assert!(
+                step.contains(&format!("El puerto {port} ya está en uso")),
+                "{step}"
+            );
+        });
+    }
+
+    /// Windows' exclusive listener answers WSAEACCES, which `serve` reports as `Bind`: the tab
+    /// still names the port as taken or reserved, not a generic failure.
+    #[test]
+    fn an_exclusively_held_port_is_named_in_the_tab() {
+        let err = serve::Error::Bind {
+            addr: ([127, 0, 0, 1], GATEWAY_PORT).into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        let step = gateway_failure(&err);
+        assert!(
+            step.starts_with(&format!(
+                "El puerto {GATEWAY_PORT} está ocupado o reservado"
+            )),
+            "{step}"
+        );
+    }
+
+    /// An answer read for one copy is not served once another copy is selected.
+    #[test]
+    fn an_answer_for_a_copy_no_longer_selected_is_not_served() {
+        struct Restored(Option<PathBuf>);
+        impl Drop for Restored {
+            fn drop(&mut self) {
+                views().selected = self.0.take();
+            }
+        }
+        let _restored = Restored(views().selected.take());
+        let (a, b) = (Path::new("copies/a"), Path::new("copies/b"));
+        views().selected = Some(a.to_owned());
+        assert!(still_selected(a));
+        views().selected = Some(b.to_owned());
+        assert!(!still_selected(a));
+        assert_eq!(
+            moved_on::<Incoming>().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn connection_scoped_headers_do_not_cross_the_gateway() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "connection",
+            HeaderValue::from_static("keep-alive, X-Secret"),
+        );
+        headers.insert("x-secret", HeaderValue::from_static("1"));
+        headers.insert("te", HeaderValue::from_static("trailers"));
+        headers.insert("trailer", HeaderValue::from_static("x-sum"));
+        headers.insert("upgrade", HeaderValue::from_static("websocket"));
+        headers.insert("proxy-authorization", HeaderValue::from_static("basic x"));
+        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        headers.insert("content-length", HeaderValue::from_static("5"));
+        headers.insert("accept", HeaderValue::from_static("*/*"));
+        strip_hop_by_hop(&mut headers);
+        let left: Vec<&str> = headers.keys().map(http::HeaderName::as_str).collect();
+        assert_eq!(left, ["accept"]);
+
+        // `Connection` naming `Transfer-Encoding` must not save the `Content-Length` it overrides.
+        let mut headers = HeaderMap::new();
+        headers.insert("connection", HeaderValue::from_static("transfer-encoding"));
+        headers.insert("transfer-encoding", HeaderValue::from_static("chunked"));
+        headers.insert("content-length", HeaderValue::from_static("5"));
+        strip_hop_by_hop(&mut headers);
+        assert!(headers.is_empty(), "{headers:?}");
+    }
+
+    /// The gateway's forwarding, against a real viewer stand-in: the request reaches it addressed
+    /// to it (Host, Origin, Referer), in origin form, with its body, and the answer comes back
+    /// framed by Sounding only and not cached. Falsified by forwarding without
+    /// `address_to_viewer` or without `shape_for_frame`.
+    #[test]
+    fn forwarding_addresses_the_viewer_and_shapes_its_answer() {
+        tauri::async_runtime::block_on(async {
+            use http_body_util::BodyExt;
+
+            #[derive(Clone, Copy)]
+            struct Viewer;
+            impl Service<Request<Incoming>> for Viewer {
+                type Response = Response<Full<Bytes>>;
+                type Error = Infallible;
+                type Future =
+                    Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+                fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                    Poll::Ready(Ok(()))
+                }
+                fn call(&mut self, request: Request<Incoming>) -> Self::Future {
+                    Box::pin(async move {
+                        let hops: Vec<&str> = ["x-secret", "te", "upgrade", "proxy-authorization"]
+                            .into_iter()
+                            .filter(|name| request.headers().contains_key(*name))
+                            .collect();
+                        let seen = format!(
+                            "{} {} host={:?} origin={:?} referer={:?} hops={hops:?} body=",
+                            request.method(),
+                            request.uri(),
+                            request.headers().get(HOST),
+                            request.headers().get(ORIGIN),
+                            request.headers().get(REFERER),
+                        );
+                        let body = request.into_body().collect().await.unwrap().to_bytes();
+                        let mut answer = Response::new(Full::new(Bytes::from(
+                            [seen.as_bytes(), &body].concat(),
+                        )));
+                        let headers = answer.headers_mut();
+                        headers.insert("connection", HeaderValue::from_static("x-hop"));
+                        headers.insert("x-hop", HeaderValue::from_static("1"));
+                        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+                        headers.insert(CACHE_CONTROL, HeaderValue::from_static("max-age=60"));
+                        headers.insert(
+                            CONTENT_SECURITY_POLICY,
+                            HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"),
+                        );
+                        Ok(answer)
+                    })
+                }
+            }
+
+            let viewer = serve::bind(serve::Policy::loopback(0, serve::OnPortTaken::Fail))
+                .await
+                .unwrap();
+            let port = viewer.local_addr().port();
+            tokio::spawn(viewer.run(Viewer, std::future::pending()));
+
+            let request = Request::post(format!("http://127.0.0.1:{GATEWAY_PORT}/api/x?y=1"))
+                .header(HOST, format!("127.0.0.1:{GATEWAY_PORT}"))
+                .header(ORIGIN, format!("http://127.0.0.1:{GATEWAY_PORT}"))
+                .header(REFERER, format!("http://127.0.0.1:{GATEWAY_PORT}/?repo=1"))
+                .header("connection", "x-secret")
+                .header("x-secret", "1")
+                .header("te", "trailers")
+                .header("upgrade", "websocket")
+                .header("proxy-authorization", "basic x")
+                .header("transfer-encoding", "chunked")
+                .body(Full::new(Bytes::from_static(b"payload")))
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(10), forward(request, port))
+                .await
+                .expect("the viewer answered in time")
+                .unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert!(!answer.headers().contains_key("x-frame-options"));
+            assert!(!answer.headers().contains_key("x-hop"));
+            assert_eq!(answer.headers()[CACHE_CONTROL], "no-store");
+            assert_eq!(
+                answer.headers()[CONTENT_SECURITY_POLICY],
+                format!("default-src 'self'; {FRAME_ANCESTORS}").as_str()
+            );
+            let text = tokio::time::timeout(Duration::from_secs(10), answer.into_body().collect())
+                .await
+                .expect("the body arrived in time")
+                .unwrap()
+                .to_bytes();
+            let text = String::from_utf8_lossy(&text);
+            assert_eq!(
+                text,
+                format!(
+                    "POST /api/x?y=1 host=Some(\"127.0.0.1:{port}\") \
+                 origin=Some(\"http://127.0.0.1:{port}\") \
+                 referer=Some(\"http://127.0.0.1:{port}/?repo=1\") hops=[] body=payload"
+                )
+            );
+        });
     }
 }
