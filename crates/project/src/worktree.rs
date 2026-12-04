@@ -411,12 +411,13 @@ pub fn start_kind(
                 )))
             }
         };
-        let mut b = repo.branch(&branch_name, &tip, true)?;
+        let b = repo.branch(&branch_name, &tip, true)?;
         // No upstream: a reopened worktree equal to its remote would read as finished at once (pushed and clean),
         // and any `--finish` would take it away from the session that just opened it (BUG-120). The first
         // `git push -u` sets it again.
-        if b.upstream().is_ok() {
-            b.set_upstream(None)?;
+        let mut cfg = repo.config()?;
+        for key in ["remote", "merge"] {
+            let _ = cfg.remove(&format!("branch.{branch_name}.{key}")); // absent is fine
         }
         b
     } else {
@@ -1394,10 +1395,10 @@ mod tests {
         let work = tip_of(&repo, "feat/net", BranchType::Local);
         repo.reference("refs/remotes/origin/feat/net", work, true, "t").expect("ref");
         // pushed with -u before the cut: the branch carries an upstream
-        repo.find_branch("feat/net", BranchType::Local)
-            .expect("b")
-            .set_upstream(Some("origin/feat/net"))
-            .expect("upstream");
+        let mut cfg = repo.config().expect("cfg");
+        cfg.set_str("branch.feat/net.remote", "origin").expect("cfg");
+        cfg.set_str("branch.feat/net.merge", "refs/heads/feat/net").expect("cfg");
+        drop(cfg);
         cut(&repo, &f);
 
         let v = consult(&repo, "net", "feat", None, &root).expect("consult");
