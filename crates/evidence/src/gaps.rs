@@ -87,10 +87,42 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
             }
         }
     }
+    // the Jira records are issues themselves: their own key, type and repositories (BUG-124)
+    let items = store.jira_items()?;
+    let projects: BTreeSet<String> = items
+        .iter()
+        .flat_map(|i| {
+            [
+                i.project.clone(),
+                crate::issue_project(&i.key).map(str::to_owned),
+            ]
+        })
+        .flatten()
+        .collect();
+    let epics: BTreeSet<Node> = items
+        .iter()
+        .filter(|i| i.is_epic())
+        .map(|i| Node::new("jira_issue", &i.key))
+        .collect();
+    let placed_by_record: BTreeSet<Node> = items
+        .iter()
+        .filter(|i| !i.repositories.is_empty())
+        .map(|i| Node::new("jira_issue", &i.key))
+        .collect();
+    for i in &items {
+        issues.insert(Node::new("jira_issue", &i.key));
+    }
+    // a value an acquirer calls a Jira key is one only when it has a key's shape and, once the store holds Jira records,
+    // belongs to one of their projects: `CA-01` (a criterion) and `PSR-18` (a PHP standard) in a description are not
+    let is_issue = |value: &str| {
+        crate::is_issue_key(value)
+            && (projects.is_empty()
+                || crate::issue_project(value).is_some_and(|p| projects.contains(p)))
+    };
     // records that name an issue; only a record from outside Jira (an email, a meeting) is business evidence for it
     let mut naming: BTreeMap<Node, Vec<String>> = BTreeMap::new();
     for (id, source, kind, value) in &named {
-        if kind == "jira_issue" {
+        if kind == "jira_issue" && is_issue(value) {
             let n = Node::new(kind, value);
             issues.insert(n.clone());
             if source != "jira" {
@@ -98,24 +130,40 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
             }
         }
     }
-    let outside_jira: BTreeSet<String> =
-        store.list()?.into_iter().filter(|s| s.source != "jira").map(|s| s.evidence_id).collect();
-    let mut report = Report { requirements: requirements.len(), issues: issues.len(), ..Report::default() };
+    let outside_jira: BTreeSet<String> = store
+        .list()?
+        .into_iter()
+        .filter(|s| s.source != "jira")
+        .map(|s| s.evidence_id)
+        .collect();
+    let mut report = Report {
+        requirements: requirements.len(),
+        issues: issues.len(),
+        ..Report::default()
+    };
 
     for req in &requirements {
         let covered = rels.iter().any(|r| {
-            r.to == *req && r.from.kind == "jira_issue" && (r.kind == "implements" || r.kind == "documents")
+            r.to == *req
+                && r.from.kind == "jira_issue"
+                && (r.kind == "implements" || r.kind == "documents")
         });
         if covered {
             continue;
         }
         let evidence = support(touching(&rels, req));
         // the mandate the requirement comes from, and the issues that come from the same mandate
-        let sources: Vec<&Node> =
-            touching(&rels, req).filter(|r| r.from == *req && r.kind == "originates_from").map(|r| &r.to).collect();
+        let sources: Vec<&Node> = touching(&rels, req)
+            .filter(|r| r.from == *req && r.kind == "originates_from")
+            .map(|r| &r.to)
+            .collect();
         let parent = rels
             .iter()
-            .find(|r| r.from.kind == "jira_issue" && r.kind == "originates_from" && sources.contains(&&r.to))
+            .find(|r| {
+                r.from.kind == "jira_issue"
+                    && r.kind == "originates_from"
+                    && sources.contains(&&r.to)
+            })
             .map(|r| r.from.clone());
         report.gaps.push(Gap {
             kind: GapKind::RequirementWithoutIssue,
@@ -141,7 +189,10 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
         report.proposals.push(Proposal {
             kind: "testing",
             parent,
-            objective: format!("Definir los criterios de aceptación y las pruebas de {}", req.key),
+            objective: format!(
+                "Definir los criterios de aceptación y las pruebas de {}",
+                req.key
+            ),
             rationale: "Un requisito sin historia tampoco tiene criterios ni pruebas".to_owned(),
             affected: vec![req.clone()],
             evidence: support(touching(&rels, req)),
@@ -162,18 +213,25 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
                 kind: "investigation",
                 parent: Some(issue.clone()),
                 objective: format!("Encontrar el origen de negocio de {}", issue.key),
-                rationale: "La historia no tiene un correo, una reunión ni un mandato que la sostenga".to_owned(),
+                rationale:
+                    "La historia no tiene un correo, una reunión ni un mandato que la sostenga"
+                        .to_owned(),
                 affected: vec![issue.clone()],
                 evidence: Vec::new(),
                 questions: vec![format!("¿Qué decisión o requisito originó {}?", issue.key)],
             });
         }
-        let placed = touching(&rels, issue).any(|r| {
-            (r.from.kind == "repository" && r.to == *issue && r.kind == "implements")
-                || (r.from == *issue && r.to.kind == "repository" && r.kind == "affects")
-        });
-        // an epic (another issue originates from it) is placed through its stories
-        let is_epic = rels.iter().any(|r| r.to == *issue && r.from.kind == "jira_issue" && r.kind == "originates_from");
+        // placed by a relation, or by its own Jira record naming the repository
+        let placed = placed_by_record.contains(issue)
+            || touching(&rels, issue).any(|r| {
+                (r.from.kind == "repository" && r.to == *issue && r.kind == "implements")
+                    || (r.from == *issue && r.to.kind == "repository" && r.kind == "affects")
+            });
+        // an epic (its record says so, or another issue originates from it) is placed through its stories
+        let is_epic = epics.contains(issue)
+            || rels.iter().any(|r| {
+                r.to == *issue && r.from.kind == "jira_issue" && r.kind == "originates_from"
+            });
         if !placed && !is_epic {
             let mut evidence = support(touching(&rels, issue));
             evidence.extend(naming.get(issue).cloned().unwrap_or_default());
@@ -188,8 +246,13 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
             report.proposals.push(Proposal {
                 kind: "implementation",
                 parent: Some(issue.clone()),
-                objective: format!("Ubicar e implementar {} en el repositorio que corresponda", issue.key),
-                rationale: "La historia no tiene un repositorio relacionado: falta la actividad técnica".to_owned(),
+                objective: format!(
+                    "Ubicar e implementar {} en el repositorio que corresponda",
+                    issue.key
+                ),
+                rationale:
+                    "La historia no tiene un repositorio relacionado: falta la actividad técnica"
+                        .to_owned(),
                 affected: vec![issue.clone()],
                 evidence,
                 questions: vec!["¿Qué repositorio y qué componentes cambian?".to_owned()],
@@ -207,21 +270,36 @@ pub fn analyze(store: &Store) -> Result<Report, EvidenceError> {
                 r.from.key,
                 r.to.kind,
                 r.to.key,
-                r.rationale.as_deref().map(|w| format!(" ({w})")).unwrap_or_default()
+                r.rationale
+                    .as_deref()
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default()
             ),
             evidence: r.support.clone(),
         });
         report.proposals.push(Proposal {
             kind: "blocker",
-            parent: [&r.from, &r.to].into_iter().find(|n| n.kind == "jira_issue").cloned(),
-            objective: format!("Resolver la contradicción entre {} y {}", r.from.key, r.to.key),
-            rationale: "Dos fuentes dicen cosas distintas; implementar cualquiera de las dos es un riesgo".to_owned(),
+            parent: [&r.from, &r.to]
+                .into_iter()
+                .find(|n| n.kind == "jira_issue")
+                .cloned(),
+            objective: format!(
+                "Resolver la contradicción entre {} y {}",
+                r.from.key, r.to.key
+            ),
+            rationale:
+                "Dos fuentes dicen cosas distintas; implementar cualquiera de las dos es un riesgo"
+                    .to_owned(),
             affected: vec![r.from.clone(), r.to.clone()],
             evidence: r.support.clone(),
-            questions: vec!["¿Cuál de las dos fuentes es la vigente, y quién lo decide?".to_owned()],
+            questions: vec![
+                "¿Cuál de las dos fuentes es la vigente, y quién lo decide?".to_owned(),
+            ],
         });
     }
-    report.gaps.sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));
+    report
+        .gaps
+        .sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));
     Ok(report)
 }
 
@@ -248,12 +326,14 @@ fn business_backed(
     if depth > 8 {
         return false; // a cycle of epics: stop
     }
-    rels.iter().filter(|r| r.from == *issue && r.origin == Origin::Evidence).any(|r| {
-        r.support.iter().any(|id| outside_jira.contains(id))
-            || (r.kind == "originates_from"
-                && r.to.kind == "jira_issue"
-                && business_backed(&r.to, rels, naming, outside_jira, depth + 1))
-    })
+    rels.iter()
+        .filter(|r| r.from == *issue && r.origin == Origin::Evidence)
+        .any(|r| {
+            r.support.iter().any(|id| outside_jira.contains(id))
+                || (r.kind == "originates_from"
+                    && r.to.kind == "jira_issue"
+                    && business_backed(&r.to, rels, naming, outside_jira, depth + 1))
+        })
 }
 
 /// The relations that touch `n`, in either direction.

@@ -25,7 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jsonschema::{Draft, Validator};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -116,6 +116,51 @@ impl Origin {
     }
 }
 
+/// A stored Jira record read as the issue it is: see [`Store::jira_items`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JiraItem {
+    pub evidence_id: String,
+    /// `INV-80`.
+    pub key: String,
+    /// The issue type the locator states (`Epic`, `História`, `Story`), when it states one.
+    pub kind: Option<String>,
+    /// The record's `project_context` (`INV`).
+    pub project: Option<String>,
+    /// The `repository` values in its `related_entities`.
+    pub repositories: Vec<String>,
+}
+
+impl JiraItem {
+    /// An epic: placed through its stories, never on a repository of its own.
+    #[must_use]
+    pub fn is_epic(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("epic") || k.eq_ignore_ascii_case("épico"))
+    }
+}
+
+/// A Jira issue key: an upper-case project key (a letter, then letters, digits or `_`), `-`, and a number with no
+/// leading zero. `INV-80` is one; `CA-01` (a criterion's numbering) is not, nor is `inv-80`.
+#[must_use]
+pub fn is_issue_key(s: &str) -> bool {
+    let Some((project, number)) = s.split_once('-') else {
+        return false;
+    };
+    let mut p = project.chars();
+    p.next().is_some_and(|c| c.is_ascii_uppercase())
+        && p.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The project key of an issue key (`INV` of `INV-80`).
+#[must_use]
+pub fn issue_project(key: &str) -> Option<&str> {
+    key.split_once('-').map(|(p, _)| p)
+}
+
 /// One end of a relation: an entity (`jira_issue`, `repository`, `person`, `project`, `document`, `meeting`, …) or
 /// a stored record (`evidence`, keyed by its id).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,7 +171,10 @@ pub struct Node {
 
 impl Node {
     pub fn new(kind: &str, key: &str) -> Node {
-        Node { kind: kind.to_owned(), key: key.to_owned() }
+        Node {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+        }
     }
 }
 
@@ -169,7 +217,9 @@ impl Window {
 
     pub fn between(from: i64, to: i64, basis: Basis) -> Result<Window, EvidenceError> {
         if from > to {
-            return Err(EvidenceError::Rejected("la ventana empieza después de terminar".into()));
+            return Err(EvidenceError::Rejected(
+                "la ventana empieza después de terminar".into(),
+            ));
         }
         Ok(Window { from, to, basis })
     }
@@ -177,7 +227,11 @@ impl Window {
     /// `24h`, `7d`, `30d` (any count of `h` or `d`) back from `now`, or `<from>..<to>` with RFC 3339 instants or
     /// dates (`2026-09-01..2026-12-04`; a date alone is its whole UTC day).
     pub fn parse(spec: &str, now: i64, basis: Basis) -> Result<Window, EvidenceError> {
-        let bad = || EvidenceError::Rejected(format!("ventana «{spec}»: usa 24h, 7d, 30d o <desde>..<hasta>"));
+        let bad = || {
+            EvidenceError::Rejected(format!(
+                "ventana «{spec}»: usa 24h, 7d, 30d o <desde>..<hasta>"
+            ))
+        };
         let spec = spec.trim();
         if let Some((a, b)) = spec.split_once("..") {
             let from = instant(a.trim(), false).ok_or_else(bad)?;
@@ -206,8 +260,16 @@ fn instant(text: &str, end: bool) -> Option<i64> {
         return Some(ts.as_second());
     }
     let date: jiff::civil::Date = text.parse().ok()?;
-    let start = date.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_second();
-    if end { start.checked_add(86_399) } else { Some(start) }
+    let start = date
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second();
+    if end {
+        start.checked_add(86_399)
+    } else {
+        Some(start)
+    }
 }
 
 /// The records of a window, in time order, and how many records had no event time when the window bounds events.
@@ -246,7 +308,11 @@ pub enum EvidenceError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Imported {
     /// Stored as `version` of its item; `supersedes` is the previous version, when there was one.
-    Stored { evidence_id: String, version: i64, supersedes: Option<String> },
+    Stored {
+        evidence_id: String,
+        version: i64,
+        supersedes: Option<String>,
+    },
     /// The same item (source, locator and hash) was already stored under `existing`; nothing was written.
     Duplicate { existing: String },
 }
@@ -254,11 +320,22 @@ pub enum Imported {
 impl fmt::Display for Imported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Imported::Stored { evidence_id, version, supersedes: None } => {
+            Imported::Stored {
+                evidence_id,
+                version,
+                supersedes: None,
+            } => {
                 write!(f, "guardado {evidence_id} (versión {version})")
             }
-            Imported::Stored { evidence_id, version, supersedes: Some(prev) } => {
-                write!(f, "guardado {evidence_id} (versión {version}, reemplaza a {prev}, que se conserva)")
+            Imported::Stored {
+                evidence_id,
+                version,
+                supersedes: Some(prev),
+            } => {
+                write!(
+                    f,
+                    "guardado {evidence_id} (versión {version}, reemplaza a {prev}, que se conserva)"
+                )
             }
             Imported::Duplicate { existing } => write!(f, "ya estaba: {existing}"),
         }
@@ -331,13 +408,22 @@ impl Store {
         let seal = seal::Seal::new(key);
         let objects = dir.join("objects");
         migrate_seal(&mut conn, &seal, &objects)?;
-        Ok(Store { conn, objects, validator: record_validator(), seal })
+        Ok(Store {
+            conn,
+            objects,
+            validator: record_validator(),
+            seal,
+        })
     }
 
     fn reject(&self, reason: &str, record_json: &str) -> Result<(), EvidenceError> {
         self.conn.execute(
             "INSERT INTO rejections (received_at, reason, original_json) VALUES (?1, ?2, ?3)",
-            params![now_unix(), self.seal.seal_text(reason)?, self.seal.seal_text(record_json)?],
+            params![
+                now_unix(),
+                self.seal.seal_text(reason)?,
+                self.seal.seal_text(record_json)?
+            ],
         )?;
         Ok(())
     }
@@ -350,7 +436,11 @@ impl Store {
 
     /// Validates one evidence record (`acquisition/1` JSON) and stores it. `handoff_dir` is the folder the acquirer
     /// named in its response; an artifact's path is read relative to it and must stay inside it.
-    pub fn import(&mut self, record_json: &str, handoff_dir: Option<&Path>) -> Result<Imported, EvidenceError> {
+    pub fn import(
+        &mut self,
+        record_json: &str,
+        handoff_dir: Option<&Path>,
+    ) -> Result<Imported, EvidenceError> {
         match self.check(record_json, handoff_dir) {
             Ok(checked) => self.store(record_json, checked),
             Err(reason) => {
@@ -387,7 +477,11 @@ impl Store {
 
     /// The records inside `window`, oldest first; only the newest version of each item (superseded ones are history,
     /// read with [`Store::original`]). A record with no event time is counted in `undated`, not placed.
-    pub fn timeline(&self, window: Window, source: Option<&str>) -> Result<Timeline, EvidenceError> {
+    pub fn timeline(
+        &self,
+        window: Window,
+        source: Option<&str>,
+    ) -> Result<Timeline, EvidenceError> {
         let column = match window.basis {
             Basis::Event => "event_unix",
             Basis::Acquired => "acquired_unix",
@@ -451,7 +545,10 @@ impl Store {
     ) -> Result<i64, EvidenceError> {
         let refuse = |m: String| Err(EvidenceError::Rejected(m));
         if !RELATION_KINDS.contains(&kind) {
-            return refuse(format!("relación «{kind}» desconocida; las que hay: {}", RELATION_KINDS.join(", ")));
+            return refuse(format!(
+                "relación «{kind}» desconocida; las que hay: {}",
+                RELATION_KINDS.join(", ")
+            ));
         }
         for n in [from, to] {
             if n.kind.trim().is_empty() || n.key.trim().is_empty() {
@@ -460,7 +557,10 @@ impl Store {
         }
         match origin {
             Origin::Evidence if support.is_empty() => {
-                return refuse("una relación por evidencia necesita al menos un registro que la sostenga".into());
+                return refuse(
+                    "una relación por evidencia necesita al menos un registro que la sostenga"
+                        .into(),
+                );
             }
             Origin::Inferred if rationale.is_none_or(|r| r.trim().is_empty()) => {
                 return refuse("una relación inferida necesita su justificación".into());
@@ -469,8 +569,14 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         for id in support {
-            let known: bool =
-                tx.query_row("SELECT 1 FROM evidence WHERE evidence_id = ?1", [id], |_| Ok(true)).optional()?.is_some();
+            let known: bool = tx
+                .query_row(
+                    "SELECT 1 FROM evidence WHERE evidence_id = ?1",
+                    [id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .is_some();
             if !known {
                 return refuse(format!("el registro {id} no está en el almacén"));
             }
@@ -508,7 +614,12 @@ impl Store {
             .collect::<Result<_, _>>()?;
         for (kind, key) in ends {
             for rel in self.relations_of(&Node { kind, key })? {
-                let id = (rel.from.clone(), rel.kind.clone(), rel.to.clone(), rel.origin.as_str());
+                let id = (
+                    rel.from.clone(),
+                    rel.kind.clone(),
+                    rel.to.clone(),
+                    rel.origin.as_str(),
+                );
                 if seen.insert(id) {
                     out.push(rel);
                 }
@@ -531,12 +642,62 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut out = Vec::new();
         for (id, source, json) in rows {
-            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            let v: Value =
+                serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
             for e in v["related_entities"].as_array().into_iter().flatten() {
                 if let (Some(k), Some(val)) = (e["kind"].as_str(), e["value"].as_str()) {
                     out.push((id.clone(), source.clone(), k.to_owned(), val.to_owned()));
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// The Jira records themselves, newest version of each: the issue each one is (the key and the type in parentheses
+    /// that open its `source_locator`, `INV-80 (História) …`), its `project_context`, and the repositories it names.
+    /// A record whose locator does not open with a key is left out.
+    pub fn jira_items(&self) -> Result<Vec<JiraItem>, EvidenceError> {
+        let rows: Vec<(String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT evidence_id, source_locator, original_json FROM evidence e
+                 WHERE source = 'jira'
+                   AND NOT EXISTS (SELECT 1 FROM evidence n WHERE n.supersedes = e.evidence_id)
+                 ORDER BY evidence_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, sealed_locator, json) in rows {
+            let locator = self.seal.open_text(&sealed_locator)?;
+            let Some(key) = locator
+                .split_whitespace()
+                .next()
+                .filter(|k| is_issue_key(k))
+            else {
+                continue;
+            };
+            let kind = locator[key.len()..]
+                .trim_start()
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(')'))
+                .map(|(t, _)| t.to_owned());
+            let v: Value =
+                serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            let repositories = v["related_entities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["kind"] == "repository")
+                .filter_map(|e| e["value"].as_str().map(str::to_owned))
+                .collect();
+            out.push(JiraItem {
+                evidence_id: id,
+                key: key.to_owned(),
+                kind,
+                project: v["project_context"].as_str().map(str::to_owned),
+                repositories,
+            });
         }
         Ok(out)
     }
@@ -555,7 +716,8 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut out = Vec::new();
         for (id, source, locator, json) in rows {
-            let v: Value = serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
+            let v: Value =
+                serde_json::from_str(&self.seal.open_text(&json)?).unwrap_or(Value::Null);
             if let Some(text) = v["content"]["text"].as_str() {
                 out.push((id, source, self.seal.open_text(&locator)?, text.to_owned()));
             }
@@ -576,21 +738,34 @@ impl Store {
                 Ok((
                     r.get::<_, i64>(0)?,
                     Relation {
-                        from: Node { kind: r.get(1)?, key: r.get(2)? },
+                        from: Node {
+                            kind: r.get(1)?,
+                            key: r.get(2)?,
+                        },
                         kind: r.get(3)?,
-                        to: Node { kind: r.get(4)?, key: r.get(5)? },
-                        origin: if origin == "inferred" { Origin::Inferred } else { Origin::Evidence },
+                        to: Node {
+                            kind: r.get(4)?,
+                            key: r.get(5)?,
+                        },
+                        origin: if origin == "inferred" {
+                            Origin::Inferred
+                        } else {
+                            Origin::Evidence
+                        },
                         rationale: r.get(7)?,
                         support: Vec::new(),
                     },
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        let mut support =
-            self.conn.prepare("SELECT evidence_id FROM relation_support WHERE relation_id = ?1 ORDER BY evidence_id")?;
+        let mut support = self.conn.prepare(
+            "SELECT evidence_id FROM relation_support WHERE relation_id = ?1 ORDER BY evidence_id",
+        )?;
         let mut out = Vec::with_capacity(rows.len());
         for (id, mut rel) in rows {
-            rel.support = support.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            rel.support = support
+                .query_map([id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
             out.push(rel);
         }
         Ok(out)
@@ -600,15 +775,23 @@ impl Store {
     pub fn original(&self, evidence_id: &str) -> Result<Option<String>, EvidenceError> {
         let stored: Option<String> = self
             .conn
-            .query_row("SELECT original_json FROM evidence WHERE evidence_id = ?1", [evidence_id], |r| r.get(0))
+            .query_row(
+                "SELECT original_json FROM evidence WHERE evidence_id = ?1",
+                [evidence_id],
+                |r| r.get(0),
+            )
             .optional()?;
         stored.map(|s| self.seal.open_text(&s)).transpose()
     }
 
     /// How many records were refused, with their reasons, newest first.
     pub fn rejections(&self) -> Result<Vec<String>, EvidenceError> {
-        let mut stmt = self.conn.prepare("SELECT reason FROM rejections ORDER BY id DESC")?;
-        let rows: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT reason FROM rejections ORDER BY id DESC")?;
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         rows.iter().map(|s| self.seal.open_text(s)).collect()
     }
 
@@ -618,10 +801,18 @@ impl Store {
     }
 
     fn check(&self, record_json: &str, handoff_dir: Option<&Path>) -> Result<Checked, String> {
-        let record: Value = serde_json::from_str(record_json).map_err(|e| format!("no es JSON: {e}"))?;
-        let errors: Vec<String> = self.validator.iter_errors(&record).map(|e| format!("{} ({})", e, e.instance_path())).collect();
+        let record: Value =
+            serde_json::from_str(record_json).map_err(|e| format!("no es JSON: {e}"))?;
+        let errors: Vec<String> = self
+            .validator
+            .iter_errors(&record)
+            .map(|e| format!("{} ({})", e, e.instance_path()))
+            .collect();
         if !errors.is_empty() {
-            return Err(format!("no cumple {PROTOCOL_VERSION}: {}", errors.join("; ")));
+            return Err(format!(
+                "no cumple {PROTOCOL_VERSION}: {}",
+                errors.join("; ")
+            ));
         }
         let text = |key: &str| record[key].as_str().unwrap_or_default().to_owned();
         let declared = text("content_sha256");
@@ -631,23 +822,34 @@ impl Store {
                 let body = content["text"].as_str().unwrap_or_default();
                 let actual = hex_sha256(body.as_bytes());
                 if actual != declared {
-                    return Err(format!("content_sha256 no es el SHA-256 del texto (declarado {declared}, calculado {actual})"));
+                    return Err(format!(
+                        "content_sha256 no es el SHA-256 del texto (declarado {declared}, calculado {actual})"
+                    ));
                 }
                 None
             }
             Some("artifact") => {
-                let dir = handoff_dir.ok_or("el registro trae un artefacto y no se indicó la carpeta de entrega")?;
+                let dir = handoff_dir
+                    .ok_or("el registro trae un artefacto y no se indicó la carpeta de entrega")?;
                 let relative = content["artifact"].as_str().unwrap_or_default();
                 let path = inside(dir, relative)?;
-                let bytes = std::fs::read(&path).map_err(|e| format!("artefacto {}: {e}", path.display()))?;
-                let declared_size = content["size_bytes"].as_u64().ok_or("size_bytes no es un entero sin signo")?;
-                let actual_size = u64::try_from(bytes.len()).map_err(|_| "artefacto demasiado grande".to_owned())?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("artefacto {}: {e}", path.display()))?;
+                let declared_size = content["size_bytes"]
+                    .as_u64()
+                    .ok_or("size_bytes no es un entero sin signo")?;
+                let actual_size = u64::try_from(bytes.len())
+                    .map_err(|_| "artefacto demasiado grande".to_owned())?;
                 if actual_size != declared_size {
-                    return Err(format!("el artefacto mide {actual_size} bytes y el registro dice {declared_size}"));
+                    return Err(format!(
+                        "el artefacto mide {actual_size} bytes y el registro dice {declared_size}"
+                    ));
                 }
                 let actual = hex_sha256(&bytes);
                 if actual != declared {
-                    return Err(format!("content_sha256 no es el SHA-256 del artefacto (declarado {declared}, calculado {actual})"));
+                    return Err(format!(
+                        "content_sha256 no es el SHA-256 del artefacto (declarado {declared}, calculado {actual})"
+                    ));
                 }
                 Some(bytes)
             }
@@ -673,7 +875,11 @@ impl Store {
         let mac = self.seal.locator_mac(&c.source, &c.source_locator);
         let sealed_locator = self.seal.seal_text(&c.source_locator)?;
         let sealed_record = self.seal.seal_text(record_json)?;
-        let artifact_bytes = c.artifact.as_deref().map(|b| self.seal.seal_object(b)).transpose()?;
+        let artifact_bytes = c
+            .artifact
+            .as_deref()
+            .map(|b| self.seal.seal_object(b))
+            .transpose()?;
         let tx = self.conn.transaction()?;
         let same: Option<String> = tx
             .query_row(
@@ -686,7 +892,11 @@ impl Store {
             return Ok(Imported::Duplicate { existing });
         }
         let taken: bool = tx
-            .query_row("SELECT 1 FROM evidence WHERE evidence_id = ?1", [&c.evidence_id], |_| Ok(true))
+            .query_row(
+                "SELECT 1 FROM evidence WHERE evidence_id = ?1",
+                [&c.evidence_id],
+                |_| Ok(true),
+            )
             .optional()?
             .unwrap_or(false);
         if taken {
@@ -704,7 +914,9 @@ impl Store {
             )
             .optional()?;
         let version = match &previous {
-            Some((_, v)) => v.checked_add(1).ok_or_else(|| EvidenceError::Rejected("demasiadas versiones".into()))?,
+            Some((_, v)) => v
+                .checked_add(1)
+                .ok_or_else(|| EvidenceError::Rejected("demasiadas versiones".into()))?,
             None => 1,
         };
         let artifact_object = match &artifact_bytes {
@@ -746,11 +958,15 @@ impl Store {
             ],
         )?;
         tx.commit()?;
-        Ok(Imported::Stored { evidence_id: c.evidence_id, version, supersedes })
+        Ok(Imported::Stored {
+            evidence_id: c.evidence_id,
+            version,
+            supersedes,
+        })
     }
 
-/// Writes the artifact (already sealed) under the hash of its plain bytes (a temporary name, then a rename), unless the same bytes are there.
-fn put_object(objects: &Path, sha256: &str, bytes: &[u8]) -> Result<String, EvidenceError> {
+    /// Writes the artifact (already sealed) under the hash of its plain bytes (a temporary name, then a rename), unless the same bytes are there.
+    fn put_object(objects: &Path, sha256: &str, bytes: &[u8]) -> Result<String, EvidenceError> {
         let path = objects.join(&sha256[..2]).join(sha256);
         if !path.exists() {
             let dir = path.parent().expect("an object has a folder");
@@ -796,7 +1012,11 @@ fn migrate_times(conn: &Connection) -> Result<(), EvidenceError> {
     for (id, event, acquired) in rows {
         conn.execute(
             "UPDATE evidence SET event_unix = ?2, acquired_unix = ?3 WHERE evidence_id = ?1",
-            params![id, event.as_deref().and_then(|e| instant(e, false)), instant(&acquired, false).unwrap_or(0)],
+            params![
+                id,
+                event.as_deref().and_then(|e| instant(e, false)),
+                instant(&acquired, false).unwrap_or(0)
+            ],
         )?;
     }
     Ok(())
@@ -804,7 +1024,8 @@ fn migrate_times(conn: &Connection) -> Result<(), EvidenceError> {
 
 /// The validator of `evidence-record.v1`, formats asserted, no network.
 fn record_validator() -> Validator {
-    let schema: Value = serde_json::from_str(EVIDENCE_RECORD_SCHEMA).expect("the vendored schema is JSON");
+    let schema: Value =
+        serde_json::from_str(EVIDENCE_RECORD_SCHEMA).expect("the vendored schema is JSON");
     jsonschema::options()
         .with_draft(Draft::Draft202012)
         .should_validate_formats(true)
@@ -817,13 +1038,18 @@ fn record_validator() -> Validator {
 fn inside(dir: &Path, relative: &str) -> Result<PathBuf, String> {
     let rel = Path::new(relative);
     if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(format!("la ruta del artefacto «{relative}» sale de la carpeta de entrega"));
+        return Err(format!(
+            "la ruta del artefacto «{relative}» sale de la carpeta de entrega"
+        ));
     }
     Ok(dir.join(rel))
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn now_unix() -> i64 {
@@ -836,15 +1062,21 @@ fn now_unix() -> i64 {
 
 /// The store's own random id (its key's account in the Credential Manager), made the first time.
 fn store_id(conn: &Connection) -> Result<String, EvidenceError> {
-    if let Some(id) =
-        conn.query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| r.get::<_, String>(0)).optional()?
+    if let Some(id) = conn
+        .query_row("SELECT value FROM meta WHERE key = 'store_id'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
     {
         return Ok(id);
     }
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| EvidenceError::Seal(format!("sin azar: {e}")))?;
     let id = seal::hex(&raw);
-    conn.execute("INSERT INTO meta (key, value) VALUES ('store_id', ?1)", [&id])?;
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('store_id', ?1)",
+        [&id],
+    )?;
     Ok(id)
 }
 
@@ -861,8 +1093,14 @@ fn holds_sealed(conn: &Connection) -> Result<bool, EvidenceError> {
 /// Seals what a store from before sealing kept in clear: each record's original and locator (with its keyed
 /// fingerprint), each refusal, each artifact file. Idempotent: a sealed value is left as it is. Lookups move from
 /// the locator to its fingerprint.
-fn migrate_seal(conn: &mut Connection, seal: &seal::Seal, objects: &Path) -> Result<(), EvidenceError> {
-    let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'locator_mac'")?.exists([])?;
+fn migrate_seal(
+    conn: &mut Connection,
+    seal: &seal::Seal,
+    objects: &Path,
+) -> Result<(), EvidenceError> {
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('evidence') WHERE name = 'locator_mac'")?
+        .exists([])?;
     if !has {
         conn.execute_batch("ALTER TABLE evidence ADD COLUMN locator_mac TEXT")?;
     }
