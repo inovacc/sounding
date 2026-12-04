@@ -548,10 +548,20 @@ const REGENERABLE: [&str; 9] = [
 /// The config files a Cloudflare Worker's folder holds; the `build/` beside one is `worker-build`'s output.
 const WRANGLER_CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
+/// The file names Task looks for; the `.task/` beside one is its own cache.
+const TASKFILES: [&str; 6] = [
+    "Taskfile.yml",
+    "Taskfile.yaml",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "Taskfile.dist.yml",
+    "Taskfile.dist.yaml",
+];
+
 /// Whether `rel` (a path under the checkout `root`, as git reports an ignored entry) lies inside a folder that a
 /// build, a package manager or a generator makes again. By rule: the folder's name is a known generated shape AND the
 /// marker that makes it that shape stands beside it: `node_modules` beside a `package.json`; `build` beside a
-/// `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`; `src-tauri/gen` with `src-tauri/tauri.conf.json` or
+/// `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`; `.task` beside a Taskfile; `src-tauri/gen` with `src-tauri/tauri.conf.json` or
 /// `Tauri.toml` (`tauri-build` writes `gen/schemas` at every compile); and the [`REGENERABLE`] names anywhere.
 /// Anything else is work no build brings back.
 fn rebuildable(root: &Path, rel: &str) -> bool {
@@ -563,6 +573,8 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             c if REGENERABLE.contains(&c) => true,
             "node_modules" => has("package.json"),
             "build" => WRANGLER_CONFIGS.iter().any(|f| has(f)),
+            // Task's checksum and fingerprint cache (`sources:`/`generates:`), rebuilt by the next `task` run
+            ".task" => TASKFILES.iter().any(|f| has(f)),
             "gen" => {
                 i > 0
                     && parts[i - 1] == "src-tauri"
@@ -1935,6 +1947,7 @@ mod tests {
             !rebuildable(&root, "other/node_modules/"),
             "its marker is not beside it"
         );
+// .task (Task's cache) needs a Taskfile beside it        assert!(!rebuildable(&root, "svc/.task/"));        touch(&root, "svc/Taskfile.yml");        assert!(rebuildable(&root, "svc/.task/checksum/build"));        assert!(!rebuildable(&root, "lone/.task/"), "no Taskfile beside it");
         // build needs a wrangler config beside it, any of the three
         for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
             .iter()
