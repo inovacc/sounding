@@ -9,6 +9,7 @@ pub mod newproject;
 pub mod plugin;
 pub mod repocmd;
 pub mod sessions;
+pub mod shims;
 pub mod workspace;
 
 use std::ffi::OsString;

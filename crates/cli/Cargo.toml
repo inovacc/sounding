@@ -36,3 +36,6 @@ serde_json.workspace = true
 rusqlite.workspace = true
 update.workspace = true
 
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
