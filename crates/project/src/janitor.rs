@@ -1276,16 +1276,15 @@ fn remove_finished(
     out: &mut Acts,
 ) {
     // Sounding's own lock from an earlier held attempt is lifted for this one; any other lock was refused before
-    if let Ok(wt) = repo.find_worktree(&f.name) {
-        if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
-            if let Err(e) = wt.unlock() {
-                out.refuse(
-                    label,
-                    format!("no se pudo quitar el bloqueo de Sounding: {e}"),
-                );
-                return;
-            }
-        }
+    if let Ok(wt) = repo.find_worktree(&f.name)
+        && matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_)))
+        && let Err(e) = wt.unlock()
+    {
+        out.refuse(
+            label,
+            format!("no se pudo quitar el bloqueo de Sounding: {e}"),
+        );
+        return;
     }
     match removal(repo, f, tip, &field, now) {
         Ok(()) => out.done.push(Act {
