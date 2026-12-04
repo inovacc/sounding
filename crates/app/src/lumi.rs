@@ -818,6 +818,8 @@ pub(crate) fn ask(
                 "github_issues" => Some("Lumi consultó issues"),
                 "add_folder" => Some("Lumi añadió una carpeta al índice local"),
                 "duplicates_report" => Some("Lumi calculó las copias repetidas del índice"),
+                "request_evidence" => Some("Lumi pidió evidencia a Motus"),
+                "check_coherence" => Some("Lumi cotejó lo dicho con Jira y el código"),
                 "repository_states" => Some("Lumi clasificó el estado de los repositorios"),
                 "organize_plan" => Some("Lumi calculó el plan de destino de Organizar"),
                 "organize_release" => Some("Lumi revisó si una carpeta de origen se puede liberar"),
@@ -951,6 +953,24 @@ pub(crate) fn function_declarations() -> serde_json::Value {
                 "path": { "type": "STRING", "description": "Ruta absoluta de la carpeta." },
                 "depth": { "type": "INTEGER", "minimum": 0, "maximum": 12, "description": "Niveles de carpeta a recorrer; sin límite por defecto (0 también es sin límite)." }
             }, "required": ["path"] }
+        },
+        {
+            "name": "request_evidence",
+            "description": "Pide a Motus que lea Gmail, Google Chat o Jira en el navegador del usuario (solo navegar, buscar, abrir, leer, desplazarse; nunca escribe) y guarda lo que devuelva en el almacén de evidencias, con su procedencia. Usa participants para «lo que comentó tal usuario». Puede tardar minutos.",
+            "parameters": { "type": "OBJECT", "properties": {
+                "source": { "type": "STRING", "enum": ["gmail", "google_chat", "jira"], "description": "Dónde leer." },
+                "objective": { "type": "STRING", "description": "Para qué se pide, en una frase." },
+                "instruction": { "type": "STRING", "description": "Qué debe buscar y leer Motus, en lenguaje natural." },
+                "participants": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Personas cuyos mensajes interesan." },
+                "keywords": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Palabras o claves de Jira a buscar." },
+                "projects": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Proyectos de Jira o espacios." },
+                "days": { "type": "INTEGER", "description": "Cuántos días hacia atrás; por defecto 7." }
+            }, "required": ["source", "objective"] }
+        },
+        {
+            "name": "check_coherence",
+            "description": "Coteja lo que dicen los registros guardados (Chat, Gmail) con Jira y con el código de los repositorios indexados: por cada historia de Jira mencionada dice si es coherente, si falta en Jira, si falta en el código o si hay una contradicción, con los registros que lo respaldan, y propone subtareas. No crea ni cambia nada en Jira.",
+            "parameters": { "type": "OBJECT", "properties": {} }
         },
         {
             "name": "duplicates_report",
@@ -1124,6 +1144,12 @@ pub(crate) fn run_tool(
             args["path"].as_str().unwrap_or_default(),
             args["depth"].as_u64(),
         ),
+        "request_evidence" => {
+            crate::evidence_tools::request_evidence(&app.state::<crate::AppState>().index_path, args)
+        }
+        "check_coherence" => {
+            crate::evidence_tools::check_coherence(&app.state::<crate::AppState>().index_path, repositories)
+        }
         "duplicates_report" => {
             crate::organize_tools::duplicates_report(&app.state::<crate::AppState>().index)
         }

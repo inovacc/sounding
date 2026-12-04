@@ -14,6 +14,7 @@ mod capture;
 mod console;
 mod effect;
 mod effort;
+mod evidence_tools;
 mod github;
 mod http;
 mod kb;
