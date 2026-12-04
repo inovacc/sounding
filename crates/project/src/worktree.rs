@@ -1947,7 +1947,11 @@ mod tests {
             !rebuildable(&root, "other/node_modules/"),
             "its marker is not beside it"
         );
-// .task (Task's cache) needs a Taskfile beside it        assert!(!rebuildable(&root, "svc/.task/"));        touch(&root, "svc/Taskfile.yml");        assert!(rebuildable(&root, "svc/.task/checksum/build"));        assert!(!rebuildable(&root, "lone/.task/"), "no Taskfile beside it");
+        // .task (Task's cache) needs a Taskfile beside it
+        assert!(!rebuildable(&root, "svc/.task/"));
+        touch(&root, "svc/Taskfile.yml");
+        assert!(rebuildable(&root, "svc/.task/checksum/build"));
+        assert!(!rebuildable(&root, "lone/.task/"), "no Taskfile beside it");
         // build needs a wrangler config beside it, any of the three
         for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
             .iter()
