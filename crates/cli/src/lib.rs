@@ -7,6 +7,7 @@ pub mod almanac;
 mod app_install;
 pub mod newproject;
 pub mod plugin;
+pub mod remote;
 pub mod repocmd;
 pub mod sessions;
 pub mod workspace;
@@ -264,6 +265,24 @@ enum Cmd {
         /// Rename `master` to `main` where there is no `main` and no worktree has `master` checked out.
         #[arg(long)]
         rename_master: bool,
+        /// Read the remote instead of the local clones (read only): for each `--repo <owner/name>` or every
+        /// repository of `--org`, the open pull requests and the branches besides the default one, each classed
+        /// (already in the base, with a pull request, with work and no pull request, no history in common, and on a
+        /// fork: the upstream's or its own). Through the GitHub CLI.
+        #[arg(long)]
+        remote: bool,
+        /// With `--remote`: every repository of this owner that is not archived (repeatable).
+        #[arg(long, requires = "remote")]
+        org: Vec<String>,
+        /// With `--remote`: act on it (operator's rule, 2026-12-04: only the default branch stays, no work lost). Each
+        /// tip is written to `%LOCALAPPDATA%\Sounding\remote-janitor.log` first. A branch with work and no pull request
+        /// gets one; a pull request is merged (merge commit, its branch deleted, the pull requests stacked on it moved
+        /// to the default branch first) only when GitHub can merge it, its checks passed and the leak scan of its diff
+        /// is clean, and it is not a `copia/` one; any other is left open and listed with its reason. A branch the
+        /// default branch holds is deleted; one with no history in common is kept as a tag `archive/<name>`. On a fork
+        /// no pull request is ever opened: its own branches become tags and the upstream's are deleted.
+        #[arg(long, requires = "remote")]
+        apply: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1522,8 +1541,20 @@ fn execute(cli: Cli) -> Result<()> {
             gone,
             stale,
             rename_master,
+            remote,
+            org,
+            apply,
             json,
         } => {
+            if remote {
+                let answer = if apply {
+                    remote::apply(&repo, &org, json)
+                } else {
+                    remote::run(&repo, &org, json)
+                };
+                println!("{}", answer.map_err(anyhow::Error::msg)?);
+                return Ok(());
+            }
             let home = newproject::home(&db, None).ok();
             let opts = workspace::JanitorOpts {
                 all,
