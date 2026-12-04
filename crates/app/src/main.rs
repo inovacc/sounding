@@ -343,19 +343,27 @@ fn set_repository_folders(
             return Err(format!("{folder} existe y no es una carpeta."));
         }
     }
-    let mut created: Vec<&str> = Vec::new();
+    // What a creation may leave is the first missing folder of its path and what is below it (`create_dir_all` can stop
+    // partway), so that is what a failure names (Codex review of PR #34, pass 28).
+    let first_missing = |folder: &str| {
+        std::path::Path::new(folder)
+            .ancestors()
+            .take_while(|a| !a.exists())
+            .last()
+            .map(|a| a.to_string_lossy().into_owned())
+    };
+    let mut touched: Vec<String> = Vec::new();
     for folder in [&repositories, &workspace].into_iter().filter(|f| !f.is_empty()) {
-        let new = !std::path::Path::new(folder.as_str()).exists();
-        if let Err(e) = std::fs::create_dir_all(folder) {
-            let left = if created.is_empty() {
+        let top = first_missing(folder);
+        let result = std::fs::create_dir_all(folder);
+        touched.extend(top.filter(|t| std::path::Path::new(t).exists()));
+        if let Err(e) = result {
+            let left = if touched.is_empty() {
                 String::new()
             } else {
-                format!(" Se creó, vacía, {}; no se guardó ninguna carpeta.", created.join(" y "))
+                format!(" Pueden haber quedado carpetas vacías en {}.", touched.join(" y "))
             };
-            return Err(format!("No se pudo crear {folder}: {e}.{left}"));
-        }
-        if new {
-            created.push(folder);
+            return Err(format!("No se pudo crear {folder}: {e}.{left} No se guardó ninguna carpeta."));
         }
     }
     // Both folders in one transaction, and the answer is what was written: no read after the write can fail and leave
