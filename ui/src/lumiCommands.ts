@@ -20,6 +20,7 @@ export const COMMANDS: Command[] = [
   { name: "organize", aliases: [], line: "Abre duplicados, plan o estado de organización.", usage: "/organize <duplicates|plan|status>" },
   { name: "worktrees", aliases: [], line: "Lista los worktrees de un repositorio.", usage: "/worktrees <repo>" },
   { name: "worktree", aliases: [], line: "Crea o quita un worktree respetando las reglas de seguridad.", usage: "/worktree <create|remove> …" },
+  { name: "links", aliases: ["agents", "vinculos", "vínculos", "agentes"], line: "Lista las instancias de Lumi de este equipo y los agentes vinculados: si están activos, emparejados o esperando emparejarse.", usage: "/links" },
 ];
 
 export function findCommand(word: string): Command | null {

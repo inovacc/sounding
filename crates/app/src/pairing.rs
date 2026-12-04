@@ -231,6 +231,19 @@ impl Book {
             .collect()
     }
 
+    /// The agents whose request to pair waits for the person now, by name.
+    pub(crate) fn waiting(&self, now: Instant) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .pending
+            .values()
+            .filter(|p| now.duration_since(p.made) < CODE_LIFETIME)
+            .map(|p| p.agent.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
     /// The agent waiting on pairing `id`.
     pub(crate) fn asking(&self, id: &str) -> Option<String> {
         self.pending.get(id).map(|p| p.agent.clone())

@@ -648,6 +648,21 @@ export function App() {
       }
       return "Uso: /organize duplicates, /organize plan o /organize status.";
     }
+    if (name === "links") {
+      type Link = { name: string; instance: string | null; active: boolean; paired: boolean; waiting: boolean };
+      try {
+        const rows = await invoke<Link[]>("lumi_links");
+        if (rows.length === 0) return "No hay otras instancias de Lumi en este equipo ni agentes vinculados.";
+        const line = (l: Link) => [
+          l.name,
+          l.active ? "activo" : "no activo",
+          l.paired ? "vinculado" : l.waiting ? "pide emparejarse: el código está en el panel" : "sin vincular",
+        ].join(" · ");
+        return rows.map(line).join("\n");
+      } catch (e) {
+        return `No se pudo leer el registro de instancias: ${errorText(e)}`;
+      }
+    }
     if (name === "worktrees" && action) {
       try { return await invoke<string>("list_worktrees", { repo: action }); }
       catch (e) { return `No se pudieron leer los worktrees: ${errorText(e)}`; }
