@@ -492,8 +492,8 @@ export function App() {
       setSuggestion(null);
       if (r.found > 0) {
         // Organizar: does the folder hold projects with more than one copy? Read-only; a failure here never blocks the scan.
+        const mine = ++reportReads.current;
         try {
-          const mine = ++reportReads.current;
           const report = await api.duplicatesReport();
           if (mine === reportReads.current) {
             setOrganizeReport(report);
@@ -502,7 +502,7 @@ export function App() {
           const count = projectsUnder(report, picked).length;
           if (count > 0) setSuggestion({ folder: picked, count });
         } catch (e) {
-          setOrganizeError(errorText(e));
+          if (mine === reportReads.current) setOrganizeError(errorText(e));
         }
       }
       return summary.text;
