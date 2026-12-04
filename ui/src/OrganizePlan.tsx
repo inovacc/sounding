@@ -122,6 +122,10 @@ export function PlanSection() {
     // A plan asked before a save (folders or an organization's area) is not shown after it.
     const gen = saves.current;
     setPlanning(true);
+    // The plan on screen is the one being replaced: until the new one comes back, nothing can be applied (Codex review
+    // of PR #34, pass 35).
+    setPlan(null);
+    setPlanDest(null);
     setError(null);
     try {
       const answer = await api.organizePlan(dest);
