@@ -71,7 +71,7 @@ export function RepositoryFoldersSettings() {
       const where = toWorkspace ? saved.workspace : saved.repositories;
       setMessage({
         text: where
-          ? `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.`
+          ? `El plan de Organizar pone ahora ${org} en ${where}. Aplicar crea o pone al día sus repositorios allí; las copias que ya existen se quedan donde están.${saved.repositories ? "" : " Organizar necesita además un destino (la carpeta de repositorios) antes de calcular su plan."}`
           : `${org} ya no tiene carpeta propia. No hay carpeta de repositorios guardada: Organizar necesita un destino antes de calcular su plan.`,
         error: false,
       });
