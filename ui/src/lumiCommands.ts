@@ -13,6 +13,7 @@ export const COMMANDS: Command[] = [
   { name: "help", aliases: ["ayuda"], line: "Lista los comandos; /help <comando> muestra uno.", usage: "/help [comando]" },
   { name: "new", aliases: ["nueva"], line: "Empieza una conversación nueva, como «Nueva conversación».", usage: "/new" },
   { name: "setup", aliases: ["configurar"], line: "Muestra el formulario de la clave de plataforma.", usage: "/setup" },
+  { name: "doctor", aliases: [], line: "Diagnostica la conexión con la plataforma y el estado de la clave local.", usage: "/doctor" },
   { name: "repos", aliases: [], line: "Muestra los repositorios indexados.", usage: "/repos" },
   { name: "repo", aliases: [], line: "Consulta, actualiza o busca en un repositorio indexado.", usage: "/repo <index destination|refresh|status|history|files|diff|search> …" },
   { name: "org", aliases: ["organizacion", "organización"], line: "Agrega e indexa los repositorios públicos de una organización GitHub.", usage: "/org add <nombre|https://github.com/<org>>" },

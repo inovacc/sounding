@@ -296,7 +296,10 @@ enum Cmd {
     /// Search indexed repository names, file paths and commit messages.
     Search { query: String },
     /// Refresh all indexed repositories, or one indexed repository by name.
-    Rescan { #[arg(long)] repo: Option<String> },
+    Rescan {
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Repositories that are the same project, which copy to keep and what each other copy still holds:
     /// own commits, stashes, uncommitted files. Reads the index only; nothing is written anywhere.
     Duplicates {
@@ -938,7 +941,10 @@ where
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     let args = match expand_slash_command(args) {
         Ok(a) => a,
-        Err(e) => { eprintln!("error: {e:#}"); return 1; }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return 1;
+        }
     };
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
@@ -959,32 +965,56 @@ where
 /// Translate the documented slash grammar to the existing CLI operations. The slash form is also accepted in a
 /// terminal; repository names are resolved from this same local index before Clap sees the command.
 fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
-    let Some(start) = args.iter().enumerate().skip(1)
+    let Some(start) = args
+        .iter()
+        .enumerate()
+        .skip(1)
         .find(|(_, s)| s.to_str().is_some_and(|value| value.starts_with('/')))
         .map(|(index, _)| index)
-    else { return Ok(args) };
+    else {
+        return Ok(args);
+    };
     let mut parts = Vec::new();
     let mut skip = false;
     for arg in args.iter().skip(start) {
-        if skip { skip = false; continue; }
-        if arg == "--db" { skip = true; continue; }
-        if let Some(value) = arg.to_str() { parts.push(value.to_owned()); }
+        if skip {
+            skip = false;
+            continue;
+        }
+        if arg == "--db" {
+            skip = true;
+            continue;
+        }
+        if let Some(value) = arg.to_str() {
+            parts.push(value.to_owned());
+        }
     }
-    let db = args.windows(2).find(|w| w[0] == "--db").map(|w| PathBuf::from(&w[1]))
-        .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from)).unwrap_or_else(index::default_path);
+    let db = args
+        .windows(2)
+        .find(|w| w[0] == "--db")
+        .map(|w| PathBuf::from(&w[1]))
+        .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from))
+        .unwrap_or_else(index::default_path);
     let mut out: Vec<OsString> = vec![args[0].clone()];
-    if parts == ["/repos"] { out.push("repos".into()); return Ok(out); }
+    if parts == ["/repos"] {
+        out.push("repos".into());
+        return Ok(out);
+    }
     if parts.len() >= 2 && parts[0] == "/repo" {
         match parts[1].as_str() {
             "index" if parts.get(2).is_some_and(|s| s == "destination") => {
                 let idx = open_index(&db)?;
-                let dest = idx.setting("destination")?.context("no hay un destino configurado (sounding setting destination <ruta>)")?;
+                let dest = idx.setting("destination")?.context(
+                    "no hay un destino configurado (sounding setting destination <ruta>)",
+                )?;
                 out.extend(["scan".into(), dest.into(), "--depth".into(), "2".into()]);
             }
             "refresh" if parts.len() == 3 => {
                 let repo = parts[2].as_str();
                 out.push("rescan".into());
-                if repo != "all" { out.extend(["--repo".into(), repo.into()]); }
+                if repo != "all" {
+                    out.extend(["--repo".into(), repo.into()]);
+                }
             }
             action @ ("status" | "history" | "files" | "diff") if parts.len() == 3 => {
                 let idx = open_index(&db)?;
@@ -995,14 +1025,22 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
                     "files" => out.extend(["files".into(), root.into()]),
                     "diff" => {
                         let id = idx.repository_id(&root)?;
-                        let commit = idx.commits(id, 0, 1)?.first().map(|c| c.id.clone()).context("el repositorio no tiene commits indexados")?;
+                        let commit = idx
+                            .commits(id, 0, 1)?
+                            .first()
+                            .map(|c| c.id.clone())
+                            .context("el repositorio no tiene commits indexados")?;
                         out.extend(["diff".into(), root.into(), commit.into()]);
                     }
                     _ => unreachable!(),
                 }
             }
-            "search" if parts.len() >= 3 => out.extend(["search".into(), parts[2..].join(" ").into()]),
-            _ => anyhow::bail!("uso: /repo index destination | refresh <nombre|all> | status|history|files|diff <nombre> | search <texto>"),
+            "search" if parts.len() >= 3 => {
+                out.extend(["search".into(), parts[2..].join(" ").into()])
+            }
+            _ => anyhow::bail!(
+                "uso: /repo index destination | refresh <nombre|all> | status|history|files|diff <nombre> | search <texto>"
+            ),
         }
     } else if parts == ["/organize", "duplicates"] {
         out.push("duplicates".into());
@@ -1010,7 +1048,9 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
         out.extend(["states".into(), "--json".into()]);
     } else if parts == ["/organize", "plan"] {
         let idx = open_index(&db)?;
-        let dest = idx.setting("destination")?.context("no hay destino configurado (sounding setting destination <ruta>)")?;
+        let dest = idx
+            .setting("destination")?
+            .context("no hay destino configurado (sounding setting destination <ruta>)")?;
         out.extend(["plan".into(), "--dest".into(), dest.into()]);
     } else if parts.len() == 2 && parts[0] == "/worktrees" {
         let idx = open_index(&db)?;
@@ -1019,24 +1059,41 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     } else if parts.len() == 4 && parts[0] == "/worktree" && parts[1] == "create" {
         let idx = open_index(&db)?;
         let repo = resolve_repo_name(&idx, &parts[2])?;
-        out.extend(["feature".into(), parts[3].clone().into(), "--repo".into(), repo.into()]);
+        out.extend([
+            "feature".into(),
+            parts[3].clone().into(),
+            "--repo".into(),
+            repo.into(),
+        ]);
     } else if parts.len() == 3 && parts[0] == "/worktree" && parts[1] == "remove" {
         out.extend(["remove-worktree".into(), parts[2].clone().into()]);
     } else {
         anyhow::bail!("comando slash desconocido: {}", parts.join(" "))
     }
     // Preserve the selected database for the translated invocation.
-    if args.iter().any(|a| a == "--db") { out.extend(["--db".into(), db.into_os_string()]); }
+    if args.iter().any(|a| a == "--db") {
+        out.extend(["--db".into(), db.into_os_string()]);
+    }
     Ok(out)
 }
 
 fn resolve_repo_name(idx: &Index, name: &str) -> Result<String> {
     let needle = name.to_lowercase();
-    let mut matches: Vec<_> = idx.repositories()?.into_iter().filter(|r| {
-        Path::new(&r.root).file_name().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase() == needle)
-    }).collect();
+    let mut matches: Vec<_> = idx
+        .repositories()?
+        .into_iter()
+        .filter(|r| {
+            Path::new(&r.root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_lowercase() == needle)
+        })
+        .collect();
     if matches.len() != 1 {
-        anyhow::bail!("{} repositorios coinciden con «{name}»; usa la ruta completa para identificar uno", matches.len());
+        anyhow::bail!(
+            "{} repositorios coinciden con «{name}»; usa la ruta completa para identificar uno",
+            matches.len()
+        );
     }
     Ok(matches.remove(0).root)
 }
@@ -1109,7 +1166,9 @@ fn execute(cli: Cli) -> Result<()> {
     } = &cli.cmd
     {
         if cli.db.is_some() {
-            anyhow::bail!("sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply");
+            anyhow::bail!(
+                "sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply"
+            );
         }
         return app_install::install(from);
     }
@@ -1118,7 +1177,9 @@ fn execute(cli: Cli) -> Result<()> {
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
-        Cmd::App { .. } => anyhow::bail!("sounding app commands are handled before opening the index"),
+        Cmd::App { .. } => {
+            anyhow::bail!("sounding app commands are handled before opening the index")
+        }
         Cmd::Projects {
             org,
             set_home,
@@ -1231,7 +1292,10 @@ fn execute(cli: Cli) -> Result<()> {
         Cmd::Org { cmd } => match cmd {
             OrgCmd::Add { organization } => {
                 let dest = repocmd::destination(&idx, None)?;
-                println!("{}", repocmd::add_organization(&mut idx, &organization, &dest)?);
+                println!(
+                    "{}",
+                    repocmd::add_organization(&mut idx, &organization, &dest)?
+                );
             }
         },
         Cmd::Setting { key, value } => {
@@ -1431,50 +1495,106 @@ fn execute(cli: Cli) -> Result<()> {
             let roots: Vec<PathBuf> = if let Some(name) = repo {
                 vec![PathBuf::from(resolve_repo_name(&idx, &name)?)]
             } else {
-                idx.repositories()?.into_iter().map(|r| PathBuf::from(r.root)).collect()
+                idx.repositories()?
+                    .into_iter()
+                    .map(|r| PathBuf::from(r.root))
+                    .collect()
             };
-            let mut outcome = ScanOutcome { found: roots.len(), ..ScanOutcome::default() };
+            let mut outcome = ScanOutcome {
+                found: roots.len(),
+                ..ScanOutcome::default()
+            };
             let total = roots.len();
             for (n, root) in roots.iter().enumerate() {
                 print!("[{}/{}] ", n + 1, total);
                 let read = read_repo(root, git::ScanLimits::default());
                 store_read(&mut idx, root, &read, &mut outcome)?;
                 match &read {
-                    Read::Snapshot(s) => println!("ok    {}  commits={}  files={}", root.display(), s.commits.len(), s.files.len()),
-                    Read::Unreadable(u) => println!("skip  {}  {}  {}", root.display(), u.state.as_str(), u.detail),
+                    Read::Snapshot(s) => println!(
+                        "ok    {}  commits={}  files={}",
+                        root.display(),
+                        s.commits.len(),
+                        s.files.len()
+                    ),
+                    Read::Unreadable(u) => println!(
+                        "skip  {}  {}  {}",
+                        root.display(),
+                        u.state.as_str(),
+                        u.detail
+                    ),
                     Read::Failed(e) => println!("fail  {}  {e}", root.display()),
                 }
             }
-            println!("{} repositorios refrescados, {} actualizados, {} fallidos", outcome.found, outcome.indexed, outcome.failed.len());
+            println!(
+                "{} repositorios refrescados, {} actualizados, {} fallidos",
+                outcome.found,
+                outcome.indexed,
+                outcome.failed.len()
+            );
         }
         Cmd::Search { query } => {
             let q = query.trim();
-            if q.is_empty() { anyhow::bail!("escribe el texto que quieres buscar"); }
+            if q.is_empty() {
+                anyhow::bail!("escribe el texto que quieres buscar");
+            }
             for c in idx.search_commits(q, 50)? {
-                let root = idx.repositories()?.into_iter().find(|r| r.id == c.repo_id).map(|r| r.root).unwrap_or_default();
+                let root = idx
+                    .repositories()?
+                    .into_iter()
+                    .find(|r| r.id == c.repo_id)
+                    .map(|r| r.root)
+                    .unwrap_or_default();
                 println!("commit  {}  {}  {}", root, short(&c.oid), c.summary);
             }
             for f in idx.search_files(q, 50)? {
-                let root = idx.repositories()?.into_iter().find(|r| r.id == f.repo_id).map(|r| r.root).unwrap_or_default();
+                let root = idx
+                    .repositories()?
+                    .into_iter()
+                    .find(|r| r.id == f.repo_id)
+                    .map(|r| r.root)
+                    .unwrap_or_default();
                 println!("archivo {}  {}", root, f.path);
             }
         }
         Cmd::RemoveWorktree { name } => {
-            let roots = idx.repositories()?.into_iter().map(|r| PathBuf::from(r.root));
+            let roots = idx
+                .repositories()?
+                .into_iter()
+                .map(|r| PathBuf::from(r.root));
             let mut matches = Vec::<PathBuf>::new();
             for path in roots {
-                let Ok(repo) = project::worktree::main_repository(&path) else { continue };
-                let Some(root) = repo.workdir().map(Path::to_path_buf) else { continue };
-                if matches.iter().any(|p| p == &root) { continue; }
-                if project::worktree::list(&repo)?.iter().any(|f| project::worktree::matches_name(f, &name)) {
+                let Ok(repo) = project::worktree::main_repository(&path) else {
+                    continue;
+                };
+                let Some(root) = repo.workdir().map(Path::to_path_buf) else {
+                    continue;
+                };
+                if matches.iter().any(|p| p == &root) {
+                    continue;
+                }
+                if project::worktree::list(&repo)?
+                    .iter()
+                    .any(|f| project::worktree::matches_name(f, &name))
+                {
                     matches.push(root);
                 }
             }
-            if matches.len() != 1 { anyhow::bail!("{} worktrees se llaman «{name}»; usa un nombre de carpeta único", matches.len()); }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            if matches.len() != 1 {
+                anyhow::bail!(
+                    "{} worktrees se llaman «{name}»; usa un nombre de carpeta único",
+                    matches.len()
+                );
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
             let result = project::janitor::finish_named(&matches[0], &name, now)?;
-            for done in result.done { println!("quitado  {}  {}", done.class, done.what); }
-            for refused in result.refused { println!("conservado  {}  {}", refused.what, refused.reason); }
+            for done in result.done {
+                println!("quitado  {}  {}", done.class, done.what);
+            }
+            for refused in result.refused {
+                println!("conservado  {}  {}", refused.what, refused.reason);
+            }
         }
         Cmd::Duplicates { json } => {
             print!("{}", duplicates_output(&idx, json)?);
@@ -2220,8 +2340,21 @@ mod tests {
             db.as_os_str().to_owned(),
         ])
         .expect("expand slash command");
-        let shown: Vec<String> = expanded.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(shown, ["sounding", "rescan", "--repo", "repo-one", "--db", &db.to_string_lossy()]);
+        let shown: Vec<String> = expanded
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "sounding",
+                "rescan",
+                "--repo",
+                "repo-one",
+                "--db",
+                &db.to_string_lossy()
+            ]
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2245,8 +2378,23 @@ mod tests {
             db.as_os_str().to_owned(),
         ])
         .expect("expand slash command");
-        let shown: Vec<String> = expanded.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(shown, ["sounding", "worktrees", "--repo", &git::canonical_root(&root).expect("canonical").to_string_lossy(), "--db", &db.to_string_lossy()]);
+        let shown: Vec<String> = expanded
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "sounding",
+                "worktrees",
+                "--repo",
+                &git::canonical_root(&root)
+                    .expect("canonical")
+                    .to_string_lossy(),
+                "--db",
+                &db.to_string_lossy()
+            ]
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -1270,6 +1270,88 @@ fn lumi_status() -> bool {
     lumi::configured()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DoctorStatus {
+    Ok,
+    Warning,
+    Error,
+}
+
+#[derive(Serialize)]
+struct DoctorCheck {
+    label: &'static str,
+    status: DoctorStatus,
+    summary: &'static str,
+    detail: String,
+}
+
+#[derive(Serialize)]
+struct DoctorReport {
+    checks: [DoctorCheck; 2],
+    next_step: &'static str,
+}
+
+/// Reports platform reachability and local credential availability for Lumi's `/doctor` command.
+#[tauri::command]
+async fn lumi_check_platform() -> DoctorReport {
+    let credential = tauri::async_runtime::spawn_blocking(|| {
+        lumi::read_credential().map(|key| key.is_some())
+    });
+    let platform = lumi::check_platform_connectivity().await;
+    let (key_status, key_summary, key_detail, key_action) = match credential.await {
+        Ok(Ok(true)) => (
+            DoctorStatus::Ok,
+            "Guardada",
+            "Windows pudo leer la clave. Su validez está sin comprobar.",
+            "Si Lumi sigue fallando, abre /setup para comprobar y guardar tu clave.",
+        ),
+        Ok(Ok(false)) => (
+            DoctorStatus::Warning,
+            "Sin configurar",
+            "Windows no tiene una clave de Lumi guardada.",
+            "Abre /setup para comprobar y guardar tu clave de Lumi.",
+        ),
+        _ => (
+            DoctorStatus::Error,
+            "No se pudo leer",
+            "Sounding no pudo acceder a la clave en Windows.",
+            "Revisa el acceso al Administrador de credenciales de Windows y vuelve a ejecutar /doctor.",
+        ),
+    };
+    let (platform_status, platform_summary, platform_detail, next_step) = match platform {
+        Ok(()) => (
+            DoctorStatus::Ok,
+            "Disponible",
+            "El servicio respondió desde este equipo.".to_owned(),
+            key_action,
+        ),
+        Err(detail) => (
+            DoctorStatus::Error,
+            "Disponibilidad sin confirmar",
+            detail,
+            "Comprueba tu conexión a Internet y repite /doctor. Si el problema persiste, comparte el resultado con el equipo de la plataforma.",
+        ),
+    };
+    DoctorReport {
+        checks: [
+            DoctorCheck {
+                label: "Conexión con la plataforma",
+                status: platform_status,
+                summary: platform_summary,
+                detail: platform_detail,
+            },
+            DoctorCheck {
+                label: "Clave guardada de Lumi",
+                status: key_status,
+                summary: key_summary,
+                detail: key_detail.to_owned(),
+            },
+        ],
+        next_step,
+    }
+}
+
 /// Saves Lumi's API key directly in the Windows Credential Manager.
 #[tauri::command]
 async fn lumi_save_key(api_key: String) -> Result<(), String> {
@@ -1450,8 +1532,16 @@ fn lumi_artifact_export(
         .filename
         .as_deref()
         .and_then(|name| Path::new(name).file_name())
-        .map_or_else(|| "artifact.txt".to_owned(), |name| name.to_string_lossy().into_owned());
-    let Some(selected) = app.dialog().file().set_file_name(filename).blocking_save_file() else {
+        .map_or_else(
+            || "artifact.txt".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_file_name(filename)
+        .blocking_save_file()
+    else {
         return Ok(None);
     };
     let path = selected
@@ -1652,6 +1742,7 @@ fn main() {
             rescan_repositories,
             remove_repository,
             lumi_status,
+            lumi_check_platform,
             lumi_save_key,
             lumi_configure_key,
             lumi_capture_screen,

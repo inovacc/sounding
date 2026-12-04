@@ -124,7 +124,10 @@ pub struct Feature {
 #[must_use]
 pub fn matches_name(feature: &Feature, name: &str) -> bool {
     feature.name == name
-        || feature.path.file_name().is_some_and(|n| n.to_string_lossy() == name)
+        || feature
+            .path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == name)
         || feature.name.ends_with(&format!("_{name}"))
         || feature.name.ends_with(&format!("-{name}"))
 }
@@ -419,16 +422,16 @@ const WRANGLER_CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangle
 fn rebuildable(root: &Path, rel: &str) -> bool {
     let parts: Vec<&str> = rel.trim_end_matches('/').split('/').collect();
     (0..parts.len()).any(|i| {
-        let beside = parts[..i]
-            .iter()
-            .fold(root.to_path_buf(), |p, c| p.join(c));
+        let beside = parts[..i].iter().fold(root.to_path_buf(), |p, c| p.join(c));
         let has = |f: &str| beside.join(f).is_file();
         match parts[i] {
             c if REGENERABLE.contains(&c) => true,
             "node_modules" => has("package.json"),
             "build" => WRANGLER_CONFIGS.iter().any(|f| has(f)),
             "gen" => {
-                i > 0 && parts[i - 1] == "src-tauri" && (has("tauri.conf.json") || has("Tauri.toml"))
+                i > 0
+                    && parts[i - 1] == "src-tauri"
+                    && (has("tauri.conf.json") || has("Tauri.toml"))
             }
             _ => false,
         }
@@ -445,21 +448,20 @@ pub(crate) fn is_empty_tree(p: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir(p) else {
         return false;
     };
-    rd.into_iter().all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
+    rd.into_iter()
+        .all(|e| e.is_ok_and(|e| is_empty_tree(&e.path())))
 }
 
 /// Build outputs specific to Sounding that are ignored but recreated from tracked sources.
-const SOUNDING_BUILD_OUTPUTS: [&str; 3] = [
-    "crates/app/gen",
-    "ui/dist",
-    "ui/tsconfig.tsbuildinfo",
-];
+const SOUNDING_BUILD_OUTPUTS: [&str; 3] = ["crates/app/gen", "ui/dist", "ui/tsconfig.tsbuildinfo"];
 
 fn known_ignored_output(path: &str) -> bool {
     let path = path.trim_end_matches('/').replace('\\', "/");
     path == ".scripts"
         || SOUNDING_BUILD_OUTPUTS.contains(&path.as_str())
-        || path.split('/').any(|component| REGENERABLE.contains(&component))
+        || path
+            .split('/')
+            .any(|component| REGENERABLE.contains(&component))
 }
 
 fn ignored_paths(dir: &Path) -> Option<Vec<String>> {
@@ -518,7 +520,9 @@ fn preserve_analytics_and_clean_build_outputs(
             )));
         }
         let root = repo.workdir().ok_or_else(|| {
-            ProjectError::WorktreeKept("el repositorio principal no tiene carpeta; el worktree se queda".to_owned())
+            ProjectError::WorktreeKept(
+                "el repositorio principal no tiene carpeta; el worktree se queda".to_owned(),
+            )
         })?;
         let scripts_root = root.join(".scripts");
         if std::fs::symlink_metadata(&scripts_root).is_ok() && !is_real_dir(&scripts_root) {
@@ -584,7 +588,10 @@ fn preserve_analytics_and_clean_build_outputs(
                 path: output,
                 source,
             })?;
-        } else if metadata.is_file() && !metadata.file_type().is_symlink() && !is_reparse_point(&metadata) {
+        } else if metadata.is_file()
+            && !metadata.file_type().is_symlink()
+            && !is_reparse_point(&metadata)
+        {
             std::fs::remove_file(&output).map_err(|source| ProjectError::Io {
                 path: output,
                 source,
@@ -853,7 +860,10 @@ fn delete_folder(path: &Path) -> Result<(), ProjectError> {
                 path: aside,
                 source: std::io::Error::new(
                     back.kind(),
-                    format!("no se pudo devolver la carpeta a {}: {back}", path.display()),
+                    format!(
+                        "no se pudo devolver la carpeta a {}: {back}",
+                        path.display()
+                    ),
                 ),
             });
         }
@@ -1143,14 +1153,23 @@ mod tests {
         let (_dir, repo) = main_repo(&base);
         let root = base.join("wts");
         let v = consult(&repo, "login", "fix", None, &root).expect("consult");
-        assert_eq!((v.branch.as_str(), v.refusal.as_deref()), ("fix/login", None));
-        assert!(repo.find_branch("fix/login", BranchType::Local).is_err(), "asking makes nothing");
+        assert_eq!(
+            (v.branch.as_str(), v.refusal.as_deref()),
+            ("fix/login", None)
+        );
+        assert!(
+            repo.find_branch("fix/login", BranchType::Local).is_err(),
+            "asking makes nothing"
+        );
         assert!(!v.folder.exists());
         let f = start_kind(&repo, "login", "fix", None, &root).expect("start");
         assert_eq!(f.branch.as_deref(), Some("fix/login"));
         let again = consult(&repo, "login", "fix", None, &root).expect("consult");
         assert!(again.refusal.is_some_and(|w| w.contains("ya existe")));
-        assert!(consult(&repo, "x", "wip", None, &root).is_err(), "an unknown kind");
+        assert!(
+            consult(&repo, "x", "wip", None, &root).is_err(),
+            "an unknown kind"
+        );
         let gone = consult(&repo, "y", "feat", Some("no-such-base"), &root).expect("consult");
         assert!(gone.refusal.is_some_and(|w| w.contains("no-such-base")));
         let _ = fs::remove_dir_all(base);
@@ -1314,7 +1333,12 @@ mod tests {
 
         assert!(d.removed_folder, "{d:#?}");
         assert!(!f.path.exists());
-        assert!(dir.join(".scripts/analytics").join(&f.name).join("run.log").is_file());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("run.log")
+                .is_file()
+        );
         let archived = dir.join(".scripts/analytics").join(&f.name).join("run.log");
         assert!(ignored_work(&dir).expect("ignored work").is_empty());
         assert!(archived.is_file());
@@ -1382,15 +1406,24 @@ mod tests {
         assert!(!rebuildable(&root, "web/node_modules/"));
         touch(&root, "web/package.json");
         assert!(rebuildable(&root, "web/node_modules/"));
-        assert!(!rebuildable(&root, "other/node_modules/"), "its marker is not beside it");
+        assert!(
+            !rebuildable(&root, "other/node_modules/"),
+            "its marker is not beside it"
+        );
         // build needs a wrangler config beside it, any of the three
-        for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"].iter().enumerate() {
+        for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
+            .iter()
+            .enumerate()
+        {
             let w = format!("w{i}");
             assert!(!rebuildable(&root, &format!("{w}/build/")), "{cfg} absent");
             touch(&root, &format!("{w}/{cfg}"));
             assert!(rebuildable(&root, &format!("{w}/build/")), "{cfg}");
         }
-        assert!(!rebuildable(&root, "plain/build/"), "a build/ with no wrangler config");
+        assert!(
+            !rebuildable(&root, "plain/build/"),
+            "a build/ with no wrangler config"
+        );
         // src-tauri/gen needs tauri.conf.json or Tauri.toml in src-tauri
         assert!(!rebuildable(&root, "src-tauri/gen/"));
         touch(&root, "src-tauri/tauri.conf.json");
@@ -1400,7 +1433,10 @@ mod tests {
         assert!(rebuildable(&root, "t2/src-tauri/gen/"));
         assert!(!rebuildable(&root, "gen/"), "gen is not beside a src-tauri");
         touch(&root, "t3/tauri.conf.json");
-        assert!(!rebuildable(&root, "t3/gen/"), "the marker is not in a src-tauri");
+        assert!(
+            !rebuildable(&root, "t3/gen/"),
+            "the marker is not in a src-tauri"
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1408,7 +1444,12 @@ mod tests {
     fn done_removes_a_worktree_whose_only_ignored_files_are_generated_by_rule() {
         let base = scratch("generated");
         let (dir, repo) = main_repo(&base);
-        commit(&repo, &dir, ".gitignore", ".wrangler/\nbuild/\nnode_modules/\ngen/\nlocal/\n");
+        commit(
+            &repo,
+            &dir,
+            ".gitignore",
+            ".wrangler/\nbuild/\nnode_modules/\ngen/\nlocal/\n",
+        );
         let root = base.join("wts");
         let f = start(&repo, "gen", None, &root).expect("start");
         for rel in [
@@ -1425,17 +1466,25 @@ mod tests {
         // the three marker files are untracked: commit them in the worktree so only ignored files remain
         let wt = Repository::open(&f.path).expect("open");
         let mut idx = wt.index().expect("index");
-        for rel in ["workers/core/wrangler.jsonc", "web/package.json", "src-tauri/tauri.conf.json"] {
+        for rel in [
+            "workers/core/wrangler.jsonc",
+            "web/package.json",
+            "src-tauri/tauri.conf.json",
+        ] {
             idx.add_path(Path::new(rel)).expect("add");
         }
         idx.write().expect("write");
         let tree = wt.find_tree(idx.write_tree().expect("tree")).expect("tree");
         let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
         let head = wt.head().expect("head").peel_to_commit().expect("c");
-        wt.commit(Some("HEAD"), &sig, &sig, "m", &tree, &[&head]).expect("commit");
+        wt.commit(Some("HEAD"), &sig, &sig, "m", &tree, &[&head])
+            .expect("commit");
         drop(tree);
         let d = done(&repo, "gen").expect("done");
-        assert!(d.removed_folder, "generated folders alone do not keep it: {d:#?}");
+        assert!(
+            d.removed_folder,
+            "generated folders alone do not keep it: {d:#?}"
+        );
         assert!(!f.path.exists());
         let _ = fs::remove_dir_all(base);
     }
@@ -1451,8 +1500,14 @@ mod tests {
         // an ignored file inside a folder git does not track at all must not go unseen
         touch(&f.path, "scratch/.env");
         let d = done(&repo, "plus").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("scratch/.env"), "{d:#?}");
-        assert!(f.path.join("scratch/.env").is_file() && f.path.join("workers/core/.wrangler/state/x").is_file());
+        assert!(
+            !d.removed_folder && d.kept[0].contains("scratch/.env"),
+            "{d:#?}"
+        );
+        assert!(
+            f.path.join("scratch/.env").is_file()
+                && f.path.join("workers/core/.wrangler/state/x").is_file()
+        );
         fs::remove_dir_all(f.path.join("scratch")).expect("rm");
         touch(&f.path, "workers/core/local/data.db");
         let d = done(&repo, "plus").expect("done");
@@ -1460,7 +1515,10 @@ mod tests {
         assert!(f.path.join("workers/core/local/data.db").is_file());
         fs::remove_dir_all(f.path.join("workers/core/local")).expect("rm");
         let d = done(&repo, "plus").expect("done");
-        assert!(d.removed_folder, "only the generated folder is left: {d:#?}");
+        assert!(
+            d.removed_folder,
+            "only the generated folder is left: {d:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1473,15 +1531,24 @@ mod tests {
         let f = start(&repo, "nomark", None, &root).expect("start");
         touch(&f.path, "svc/build/out.js");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("svc/build/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("svc/build/"),
+            "{d:#?}"
+        );
         fs::remove_dir_all(f.path.join("svc")).expect("rm");
         touch(&f.path, "src-tauri/gen/schemas/s.json");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("src-tauri/gen/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("src-tauri/gen/"),
+            "{d:#?}"
+        );
         fs::remove_dir_all(f.path.join("src-tauri")).expect("rm");
         touch(&f.path, "node_modules/m/i.js");
         let d = done(&repo, "nomark").expect("done");
-        assert!(!d.removed_folder && d.kept[0].contains("node_modules/"), "{d:#?}");
+        assert!(
+            !d.removed_folder && d.kept[0].contains("node_modules/"),
+            "{d:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1504,18 +1571,32 @@ mod tests {
         assert!(l.leftover && !l.missing && !l.finished(), "{l:#?}");
         assert_eq!(l.state(), "resto vacío");
         assert_eq!(keep_reason(l), None);
-        assert!(open_names(&repo).expect("open").is_empty(), "not counted as open");
+        assert!(
+            open_names(&repo).expect("open").is_empty(),
+            "not counted as open"
+        );
         // not counted against the maximum: MAX_OPEN real ones still fit beside it
         for i in 0..MAX_OPEN {
             start(&repo, &format!("real{i}"), None, &root).expect("start beside a leftover");
         }
-        assert!(matches!(start(&repo, "over", None, &root), Err(ProjectError::WorktreeRule(_))));
+        assert!(matches!(
+            start(&repo, "over", None, &root),
+            Err(ProjectError::WorktreeRule(_))
+        ));
         // `done` clears the folder and the record
         let d = done(&repo, "half").expect("done");
-        assert!(d.cleared_leftover && d.removed_folder && d.kept.is_empty(), "{d:#?}");
+        assert!(
+            d.cleared_leftover && d.removed_folder && d.kept.is_empty(),
+            "{d:#?}"
+        );
         assert!(!gone.exists());
         assert!(repo.find_worktree(&record).is_err(), "the record is pruned");
-        assert!(list(&repo).expect("list").iter().all(|f| !f.name.ends_with("_half")));
+        assert!(
+            list(&repo)
+                .expect("list")
+                .iter()
+                .all(|f| !f.name.ends_with("_half"))
+        );
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1585,12 +1666,17 @@ mod tests {
         let d = done(&repo, "held").expect("done");
         assert!(!d.removed_folder && !d.cleared_leftover, "{d:#?}");
         assert!(
-            d.kept[0].contains("vacía") && d.kept[0].contains("inofensiva") && d.kept[0].contains("held"),
+            d.kept[0].contains("vacía")
+                && d.kept[0].contains("inofensiva")
+                && d.kept[0].contains("held"),
             "{d:#?}"
         );
         assert!(path.exists(), "the folder is still there");
         let l = &list(&repo).expect("list")[0];
-        assert!(l.leftover && open_names(&repo).expect("open").is_empty(), "{l:#?}");
+        assert!(
+            l.leftover && open_names(&repo).expect("open").is_empty(),
+            "{l:#?}"
+        );
         drop(handle);
         let d = done(&repo, "held").expect("done");
         assert!(d.cleared_leftover, "{d:#?}");
@@ -1616,11 +1702,23 @@ mod tests {
         let listed = list(&repo).expect("list");
         let d = done(&repo, "busy").expect("done");
         assert!(!d.removed_folder, "{d:#?}");
-        assert!(d.kept[0].contains("en uso") && d.kept[0].contains("no se borró nada"), "{d:#?}");
-        assert!(f.path.join("a.txt").is_file(), "the checkout is intact: {listed:#?}");
-        assert!(f.path.join(".git").is_file(), "the link to the record is intact");
+        assert!(
+            d.kept[0].contains("en uso") && d.kept[0].contains("no se borró nada"),
+            "{d:#?}"
+        );
+        assert!(
+            f.path.join("a.txt").is_file(),
+            "the checkout is intact: {listed:#?}"
+        );
+        assert!(
+            f.path.join(".git").is_file(),
+            "the link to the record is intact"
+        );
         assert!(held_file.is_file());
-        assert!(repo.find_worktree(&listed[0].name).is_ok(), "the record stays");
+        assert!(
+            repo.find_worktree(&listed[0].name).is_ok(),
+            "the record stays"
+        );
         assert!(list(&repo).expect("list")[0].dirty == Some(0));
         drop(handle);
         let d = done(&repo, "busy").expect("done");
@@ -1632,7 +1730,10 @@ mod tests {
     fn the_notice_names_how_many_worktrees_are_open_and_which() {
         assert_eq!(open_notice(&[]), None);
         let one = open_notice(&["a_b_c".to_owned()]).expect("notice");
-        assert!(one.contains("ya tiene 1 abiertos") && one.contains("a_b_c"), "{one}");
+        assert!(
+            one.contains("ya tiene 1 abiertos") && one.contains("a_b_c"),
+            "{one}"
+        );
         let base = scratch("notice");
         let (_dir, repo) = main_repo(&base);
         let root = base.join("wts");

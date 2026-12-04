@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:019 (RFC 3339) 2026-11-30T21:27:10Z -->
+<!-- rev:020 (RFC 3339) 2026-12-01T12:56:25Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -23,7 +23,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
 - `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
-- `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
+- `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi and the app's in-chat slash commands;
 - `ui/`: the React front end.
 
 ## Commands

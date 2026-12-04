@@ -17,6 +17,10 @@ import { helpRows, listFor, parseCommand, unknownCommandWords, type Command, typ
 
 const MAX_CHARS = 4000;
 type SetupState = "idle" | "verifying" | "stored" | "rejected" | "unreachable" | "malformed";
+type DoctorReport = {
+  checks: { label: string; status: "ok" | "warning" | "error"; summary: string; detail: string }[];
+  next_step: string;
+};
 
 async function copyMessage(turn: LumiTurn): Promise<void> {
   const sections: string[] = [];
@@ -59,7 +63,8 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   const end = useRef<HTMLDivElement>(null);
   // H-081: what an action command answered (R-13.34), never stored with the conversation; the list typed "/" opens
   // (R-13.33) and its highlighted row; "/setup" showing the key form while a key is already stored.
-  const [notes, setNotes] = useState<NoteRow[][]>([]);
+  const [notes, setNotes] = useState<(NoteRow[] | DoctorReport)[]>([]);
+  const [doctorPending, setDoctorPending] = useState(false);
   const [cmdIndex, setCmdIndex] = useState(0);
   const [listClosed, setListClosed] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
@@ -152,11 +157,11 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
   }, []);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [turns, busy]);
+  }, [turns, busy, notes, doctorPending]);
 
   const question = draft.trim();
   const commandDraft = question.length > 0 && parseCommand(question).kind !== "send";
-  const canSend = (configured === true || working !== null || commandDraft) && !busy && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
+  const canSend = (configured === true || working !== null || commandDraft) && !busy && !doctorPending && voice.status === "idle" && question.length > 0 && question.length <= MAX_CHARS;
   const commands: Command[] = listClosed ? [] : listFor(draft);
   const highlighted = Math.min(cmdIndex, Math.max(commands.length - 1, 0));
 
@@ -164,7 +169,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     setNotes((n) => [...n, rows].slice(-10));
   }
 
-  /** The action commands of the registry (lumiCommands.ts): they act here and send nothing to the platform. */
+  /** Dispatches registered commands without sending them as chat messages to the model. */
   async function runCommand(name: string, args: string) {
     if (name === "help") {
       const word = args.split(/\s+/)[0] ?? "";
@@ -172,6 +177,19 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
     }
     if (name === "new") return onNewConversation ? onNewConversation() : setTurns([]);
     if (name === "setup") { setShowSetup(true); return; }
+    if (name === "doctor") {
+      if (args) return note([{ command: "/doctor", line: "Este comando se ejecuta sin argumentos." }]);
+      setDoctorPending(true);
+      try {
+        const report = await invoke<DoctorReport>("lumi_check_platform");
+        setNotes((n) => [...n, report].slice(-10));
+      } catch {
+        note([{ command: "/doctor", line: "Sounding no pudo iniciar el diagnóstico. Reinicia la aplicación y vuelve a intentarlo." }]);
+      } finally {
+        setDoctorPending(false);
+      }
+      return;
+    }
     if (onSlashCommand) {
       const output = await onSlashCommand(name, args);
       if (output) note(output.split("\n").map((line, index) => ({ command: index === 0 ? `/${name}` : "", line })));
@@ -360,7 +378,7 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
             <AgentIcon size={12} /> Lumi trabaja para la sesión «{working.name}» · lo que escribas entra en su conversación y Lumi lo tendrá en su próximo turno
           </div>
         )}
-        {notes.map((rows, i) => (
+        {notes.map((rows, i) => Array.isArray(rows) ? (
           <div key={`note-${i}`} className="lumi-note" role="note">
             <span className="t-label muted">Sounding</span>
             {rows.map((r, j) => (
@@ -370,7 +388,26 @@ export function LumiChat({ agentSteps, agentHandlers, repoId, currentView, onSel
               </div>
             ))}
           </div>
+        ) : (
+          <div key={`note-${i}`} className="lumi-note lumi-doctor" role="note" aria-label="Diagnóstico de Lumi">
+            <code className="t-code muted">/doctor</code>
+            <strong className="t-body">Diagnóstico de Lumi</strong>
+            <ul className="lumi-doctor-checks">
+              {rows.checks.map((check) => (
+                <li key={check.label} className="lumi-doctor-check t-body-sm">
+                  <span className="lumi-doctor-dot" data-status={check.status} aria-hidden="true" />
+                  <div>
+                    <strong>{check.label}</strong>
+                    <p>{check.summary}</p>
+                    <p className="muted">{check.detail}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <p className="lumi-doctor-next t-body-sm"><strong>Siguiente paso</strong><br />{rows.next_step}</p>
+          </div>
         ))}
+        {doctorPending && <div className="t-body-sm muted" role="status">Comprobando el estado de Lumi…</div>}
         {busy && <div className="lumi-msg assistant t-body muted">Lumi está pensando…</div>}
         {error && <div className="t-body-sm err">{error}</div>}
         <div ref={end} />

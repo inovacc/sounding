@@ -251,6 +251,10 @@ pub(crate) fn configure_platform_credential(raw: String) -> SetupResult {
 }
 
 pub(crate) fn credential() -> Result<String, String> {
+    read_credential()?.ok_or_else(|| "Lumi no tiene clave de IA guardada en este equipo.".to_owned())
+}
+
+pub(crate) fn read_credential() -> Result<Option<String>, String> {
     let read = |service: &str| {
         keyring::Entry::new(service, USER)
             .map_err(|_| "No se pudo abrir el Administrador de credenciales.".to_owned())
@@ -266,10 +270,8 @@ pub(crate) fn credential() -> Result<String, String> {
         }
     }
     match found {
-        Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
-        Ok(_) | Err(keyring::Error::NoEntry) => {
-            Err("Lumi no tiene clave de IA guardada en este equipo.".to_owned())
-        }
+        Ok(v) if !v.trim().is_empty() => Ok(Some(v.trim().to_owned())),
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
         Err(_) => Err("No se pudo leer la clave de IA.".to_owned()),
     }
 }

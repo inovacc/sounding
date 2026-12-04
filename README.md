@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:027 (RFC 3339) 2026-11-25T12:53:39Z -->
+<!-- rev:028 (RFC 3339) 2026-12-01T13:14:29Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -113,6 +113,7 @@ section 26.4. Sounding's separate Lumi chat has not yet connected this catalogue
 Enter app commands in the Lumi chat composer; the global search field remains for searching commits and files. The CLI accepts the corresponding command syntax (`sounding /repo status foo`):
 
 - `/repos`
+- `/doctor`
 - `/repo index destination`, `/repo refresh <nombre|all>`, `/repo status <nombre>`, `/repo history <nombre>`, `/repo files <nombre>`, `/repo diff <nombre>`, `/repo search <texto>`
 - `/organize duplicates`, `/organize plan`, `/organize status`
 - `/worktrees <repo>`, `/worktree create <repo> <nombre>`, `/worktree remove <nombre>`
@@ -121,3 +122,6 @@ Enter app commands in the Lumi chat composer; the global search field remains fo
 `/repo refresh all` rereads every indexed repository; `/repo diff <nombre>` shows the newest indexed commit's diff.
 `/worktree remove <nombre>` removes only that named worktree when it is finished, clean, unlocked and safe to remove;
 otherwise Sounding prints why it was kept.
+`/doctor` reports whether Sounding can reach the platform and whether it can read a saved Lumi key from Windows
+Credential Manager. It suggests a next step based on those results. The health request sends no key or repository data.
+Use `/setup` to check a key with the platform.

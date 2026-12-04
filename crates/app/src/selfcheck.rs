@@ -85,8 +85,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("ventana:lumi_status", "Lumi: clave detectada"),
     (
-        "plataforma:connectivity",
-        "Lumi: conectividad con la plataforma",
+        "ventana:lumi_check_platform",
+        "Lumi /doctor: conectividad con la plataforma",
     ),
     ("ventana:lumi_configure_key", "Lumi: configurar la clave"),
     ("ventana:lumi_capture_screen", "Lumi: capturar la pantalla"),
@@ -1209,7 +1209,7 @@ pub(crate) async fn run(
                     Err(e) => fail(e),
                 },
                 "ventana:lumi_status" => pass(format!("clave de la plataforma {}", if crate::lumi_status() { "detectada" } else { "no detectada" })),
-                "plataforma:connectivity" => match &platform_connectivity {
+                "ventana:lumi_check_platform" => match &platform_connectivity {
                     Ok(()) => pass("HTTPS respondió HTTP 200 y status=ok; no valida la clave ni los modelos"),
                     Err(error) => fail(error.clone()),
                 },

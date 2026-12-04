@@ -1143,29 +1143,70 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
 /// Removes exactly one named finished worktree, with the same checks and durable journal as [`finish`].
 pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
-    if repo.is_bare() { return Ok(Acts::default()); }
-    let Some(f) = list(&repo)?.into_iter().find(|f| crate::worktree::matches_name(f, name)) else {
-        return Err(ProjectError::WorktreeRule(format!("no existe un worktree llamado «{name}» en {}", path.display())));
+    if repo.is_bare() {
+        return Ok(Acts::default());
+    }
+    let Some(f) = list(&repo)?
+        .into_iter()
+        .find(|f| crate::worktree::matches_name(f, name))
+    else {
+        return Err(ProjectError::WorktreeRule(format!(
+            "no existe un worktree llamado «{name}» en {}",
+            path.display()
+        )));
     };
     let label = format!("worktree {} ({})", f.name, f.path.display());
     if f.missing {
         return match repo.find_worktree(&f.name).and_then(|w| w.prune(None)) {
-            Ok(()) => Ok(Acts { done: vec![Act { class: "worktree-record".to_owned(), what: f.name }], refused: Vec::new() }),
-            Err(e) => { let mut out = Acts::default(); out.refuse(&label, e.to_string()); Ok(out) }
+            Ok(()) => Ok(Acts {
+                done: vec![Act {
+                    class: "worktree-record".to_owned(),
+                    what: f.name,
+                }],
+                refused: Vec::new(),
+            }),
+            Err(e) => {
+                let mut out = Acts::default();
+                out.refuse(&label, e.to_string());
+                Ok(out)
+            }
         };
     }
     let mut out = Acts::default();
-    if !f.finished() { out.refuse(&label, "el worktree no está terminado; no se quitó"); return Ok(out); }
-    let unlocked = repo.find_worktree(&f.name).and_then(|w| w.is_locked()).is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
-    if !unlocked { out.refuse(&label, "bloqueado"); return Ok(out); }
-    if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) { out.refuse(&label, why); return Ok(out); }
-    if let Some(why) = crate::worktree::keep_reason(&f) { out.refuse(&label, why); return Ok(out); }
-    let Some((branch, tip)) = f.branch.as_deref().and_then(|b| tip_of(&repo, b).map(|t| (b, t))) else {
-        out.refuse(&label, "sin rama con commits"); return Ok(out);
+    if !f.finished() {
+        out.refuse(&label, "el worktree no está terminado; no se quitó");
+        return Ok(out);
+    }
+    let unlocked = repo
+        .find_worktree(&f.name)
+        .and_then(|w| w.is_locked())
+        .is_ok_and(|s| matches!(s, git2::WorktreeLockStatus::Unlocked));
+    if !unlocked {
+        out.refuse(&label, "bloqueado");
+        return Ok(out);
+    }
+    if let Some(why) = crate::worktree::foreign_checkout(&repo, &f) {
+        out.refuse(&label, why);
+        return Ok(out);
+    }
+    if let Some(why) = crate::worktree::keep_reason(&f) {
+        out.refuse(&label, why);
+        return Ok(out);
+    }
+    let Some((branch, tip)) = f
+        .branch
+        .as_deref()
+        .and_then(|b| tip_of(&repo, b).map(|t| (b, t)))
+    else {
+        out.refuse(&label, "sin rama con commits");
+        return Ok(out);
     };
     let field = format!("{branch}@{}", f.path.display());
     match log_then_remove(&repo, &f, tip, &field, now) {
-        Ok(()) => out.done.push(Act { class: "worktree".to_owned(), what: field }),
+        Ok(()) => out.done.push(Act {
+            class: "worktree".to_owned(),
+            what: field,
+        }),
         Err(why) => out.refuse(&label, why),
     }
     Ok(out)
@@ -1195,14 +1236,12 @@ fn log_then_remove(
             e @ (ProjectError::NotThisWorktree(_)
             | ProjectError::WorktreeKept(_)
             | ProjectError::Held { .. }),
-        ) => {
-            match write_log(common, now, &tip, "worktree-refused", field) {
-                Ok(()) => Err(e.to_string()),
-                Err(log) => Err(format!(
-                    "{e} (el registro guarda la línea «worktree» de este acto y no se pudo anotar que no se hizo: {log})"
-                )),
-            }
-        }
+        ) => match write_log(common, now, &tip, "worktree-refused", field) {
+            Ok(()) => Err(e.to_string()),
+            Err(log) => Err(format!(
+                "{e} (el registro guarda la línea «worktree» de este acto y no se pudo anotar que no se hizo: {log})"
+            )),
+        },
         Err(e) => Err(e.to_string()),
     }
 }
@@ -1286,7 +1325,6 @@ mod tests {
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_000 * DAY;
-
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sounding-jan-{name}-{}", std::process::id()));

@@ -354,6 +354,14 @@ p { margin: 0; }
 .lumi-cmd[aria-selected="true"] { background: var(--surface-panel-hi); }
 .lumi-note { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--border-border); border-radius: var(--radius-sm); background: var(--surface-panel-hi); }
 .lumi-note-row { display: flex; align-items: baseline; gap: var(--space-3); }
+.lumi-doctor { gap: var(--space-3); }
+.lumi-doctor-checks { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.lumi-doctor-check { display: grid; grid-template-columns: 0.625rem minmax(0, 1fr); gap: var(--space-2); }
+.lumi-doctor-check p, .lumi-doctor-next { margin: 0; }
+.lumi-doctor-dot { width: 0.625rem; height: 0.625rem; margin-top: 0.25rem; border-radius: 50%; background: var(--status-warn); }
+.lumi-doctor-dot[data-status="ok"] { background: var(--status-ok); }
+.lumi-doctor-dot[data-status="error"] { background: var(--status-err); }
+.lumi-doctor-next { padding-top: var(--space-2); border-top: 1px solid var(--border-border); }
 .lumi-composer { display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-4); border-top: 1px solid var(--border-border); }
 /* grows with its content from 3.2 to 8 rem (spec/13 R-13.7) */
 .lumi-composer textarea { field-sizing: content; min-height: 3.2rem; max-height: 8rem; resize: none; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); border: 1px solid var(--border-border); background: var(--surface-panel); color: var(--content-text); }
