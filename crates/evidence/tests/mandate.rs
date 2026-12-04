@@ -22,7 +22,7 @@ fn node(text: &str) -> Node {
 fn loaded(name: &str) -> Store {
     let dir: PathBuf = std::env::temp_dir().join(format!("sounding-mandate-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut store = Store::open(&dir).unwrap();
+    let mut store = Store::open_with_key(&dir, [7u8; 32]).unwrap();
     let base: Value = serde_json::from_str(
         &std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/acquisition/cases/evidence-record/valid-text-complete.json"),

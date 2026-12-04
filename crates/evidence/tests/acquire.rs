@@ -117,7 +117,7 @@ fn quick(page: u32) -> Waiting {
 
 #[test]
 fn records_are_stored_page_by_page_and_motus_is_told_they_were_delivered() {
-    let mut store = Store::open(&scratch("pages")).unwrap();
+    let mut store = Store::open_with_key(&scratch("pages"), [7u8; 32]).unwrap();
     let records: Vec<Value> = (1..=5).map(|n| record(n, &format!("message {n} body"))).collect();
     let mut motus = Double::new(&["accepted", "executing", "completed"], records);
     let out = acquire(&mut motus, &mut store, &request(), quick(2)).unwrap();
@@ -137,7 +137,7 @@ fn records_are_stored_page_by_page_and_motus_is_told_they_were_delivered() {
 
 #[test]
 fn a_record_the_store_refuses_keeps_motuss_copy() {
-    let mut store = Store::open(&scratch("refused")).unwrap();
+    let mut store = Store::open_with_key(&scratch("refused"), [7u8; 32]).unwrap();
     let mut bad = record(2, "two");
     bad["content"]["text"] = json!("tampered");
     let mut motus = Double::new(&["completed"], vec![record(1, "one"), bad]);
@@ -150,7 +150,7 @@ fn a_record_the_store_refuses_keeps_motuss_copy() {
 
 #[test]
 fn a_request_that_breaks_the_contract_is_never_sent() {
-    let mut store = Store::open(&scratch("bad-request")).unwrap();
+    let mut store = Store::open_with_key(&scratch("bad-request"), [7u8; 32]).unwrap();
     let mut motus = Double::new(&["completed"], vec![]);
     let bad = case("request", "invalid-action-that-changes-the-source.json");
     assert!(matches!(acquire(&mut motus, &mut store, &bad, quick(10)), Err(AcquireError::Request(_))));
@@ -160,7 +160,7 @@ fn a_request_that_breaks_the_contract_is_never_sent() {
 #[test]
 fn motuss_refusals_are_reported_with_their_code() {
     for code in ["requester_unnamed", "request_id_reused", "field_not_allowed"] {
-        let mut store = Store::open(&scratch("refusal")).unwrap();
+        let mut store = Store::open_with_key(&scratch("refusal"), [7u8; 32]).unwrap();
         let mut motus = Double::new(&["completed"], vec![]);
         motus.refuse = Some(code);
         match acquire(&mut motus, &mut store, &request(), quick(10)) {
@@ -181,7 +181,7 @@ fn a_failed_execution_is_reported_with_its_errors_and_stores_nothing() {
             Ok(report(r))
         }
     }
-    let mut store = Store::open(&scratch("failed")).unwrap();
+    let mut store = Store::open_with_key(&scratch("failed"), [7u8; 32]).unwrap();
     let out = acquire(&mut Failing, &mut store, &request(), quick(10)).unwrap();
     assert_eq!((out.status.as_str(), out.errors.clone()), ("failed", vec!["acquirer_not_built".to_owned()]));
     assert!(!out.delivered && store.list().unwrap().is_empty());
@@ -189,7 +189,7 @@ fn a_failed_execution_is_reported_with_its_errors_and_stores_nothing() {
 
 #[test]
 fn an_execution_that_does_not_end_in_time_is_left_running_and_said_so() {
-    let mut store = Store::open(&scratch("slow")).unwrap();
+    let mut store = Store::open_with_key(&scratch("slow"), [7u8; 32]).unwrap();
     let mut motus = Double::new(&["executing"], vec![record(1, "one")]);
     let w = Waiting { poll: Duration::from_millis(5), at_most: Duration::from_millis(30), page: 10 };
     let out = acquire(&mut motus, &mut store, &request(), w).unwrap();
@@ -201,7 +201,7 @@ fn an_execution_that_does_not_end_in_time_is_left_running_and_said_so() {
 
 #[test]
 fn records_already_held_count_as_delivered() {
-    let mut store = Store::open(&scratch("again")).unwrap();
+    let mut store = Store::open_with_key(&scratch("again"), [7u8; 32]).unwrap();
     store.import(&record(1, "one").to_string(), None).unwrap();
     let mut motus = Double::new(&["completed"], vec![record(1, "one"), record(2, "two")]);
     let out = acquire(&mut motus, &mut store, &request(), quick(10)).unwrap();
