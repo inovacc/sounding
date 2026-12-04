@@ -1307,11 +1307,12 @@ pub(crate) async fn run(
                 }
                 "ventana:agent_peers" => pass(format!("{} agentes emparejados", crate::agent_peers().len())),
                 "ventana:lumi_links" => match crate::lumi_links(state()).await {
-                    Ok(rows) => pass(format!(
-                        "{} filas: {} activas, {} vinculadas",
-                        rows.len(),
-                        rows.iter().filter(|l| l.active).count(),
-                        rows.iter().filter(|l| l.paired).count()
+                    Ok(l) => pass(format!(
+                        "{} filas: {} activas, {} vinculadas; {} entradas del registro sin poder leer",
+                        l.rows.len(),
+                        l.rows.iter().filter(|r| r.active).count(),
+                        l.rows.iter().filter(|r| r.paired).count(),
+                        l.unreadable
                     )),
                     Err(e) => fail(e),
                 },

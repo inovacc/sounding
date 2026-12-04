@@ -43,6 +43,7 @@ getrandom.workspace = true
 sha2.workspace = true
 codegraph.workspace = true
 gate.workspace = true
+peers.workspace = true
 update.workspace = true
 thiserror.workspace = true
 

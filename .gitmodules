@@ -13,3 +13,6 @@
 [submodule "shared/net"]
 	path = shared/net
 	url = https://github.com/inovacc-shared/net
+[submodule "shared/peers"]
+	path = shared/peers
+	url = https://github.com/inovacc-shared/peers.git
