@@ -3,8 +3,12 @@
 //! A snapshot is persisted in one transaction, so a reader never sees a
 //! repository half-replaced.
 
+mod text;
+
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use text::{match_query, words};
 
 use domain::origin::normalize_origin;
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
@@ -314,6 +318,8 @@ CREATE TABLE lumi_artifact_revisions (
     PRIMARY KEY (artifact_id, revision)
 );
 ",
+    // The strings of the indexed files: the words of each distinct content (see `text`).
+    text::MIGRATION,
 ];
 
 /// The account Organizar puts a repository with no `origin` under ([`Index::setting`]).

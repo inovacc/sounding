@@ -11,6 +11,7 @@ pub mod plugin;
 pub mod remote;
 pub mod repocmd;
 pub mod sessions;
+pub mod strings;
 pub mod workspace;
 
 use std::ffi::OsString;
@@ -323,8 +324,11 @@ enum Cmd {
     Search { query: String },
     /// A question in plain words, answered from the code: `sounding ask "qué aplicaciones usan base64 o en qué
     /// partes se hace encoding"` takes the terms the question asks about (`base64`, `encoding`; text between
-    /// quotes is kept whole) and names every project under the home whose HEAD holds each one, with lines, files
-    /// and `path:line`. The terms are printed first; `--term` replaces them. Matching is literal.
+    /// quotes is kept whole) and names every project under the home that holds each one. The terms are printed
+    /// first; `--term` replaces them. It answers from the index of strings (`sounding strings`): the files whose
+    /// content holds the term as a whole word (`base64` is also found inside `base64Encode`), by project, with
+    /// their paths. With `--scan`, or while that index is empty, it reads the HEAD of every repository instead and
+    /// looks for the term as a literal: lines, files and `path:line`.
     Ask {
         question: String,
         /// Look for exactly this instead of the question's own terms; repeat for several.
@@ -339,9 +343,27 @@ enum Cmd {
         /// Places listed per project and term.
         #[arg(long, default_value_t = 3)]
         locations: usize,
-        /// Upper and lower case differ.
+        /// Upper and lower case differ (with `--scan`; the index of strings does not keep the case).
         #[arg(long)]
         case_sensitive: bool,
+        /// Read the repositories instead of the index of strings.
+        #[arg(long)]
+        scan: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The index of strings: for every project under the home, stores the words of each file content the index
+    /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
+    /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
+    /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names (`sounding
+    /// scan`, `sounding rescan`); writes only the index.
+    Strings {
+        /// Only this organization.
+        #[arg(long)]
+        org: Option<String>,
+        /// The home folder for this run only.
+        #[arg(long)]
+        home: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -1389,15 +1411,27 @@ fn execute(cli: Cli) -> Result<()> {
                 println!();
             }
         }
-        Cmd::Ask { question, terms, org, home, locations, case_sensitive, json } => {
+        Cmd::Ask { question, terms, org, home, locations, case_sensitive, scan, json } => {
             let home = newproject::home(&db, home)?;
             let asked = ask::Ask { question: &question, terms: &terms, org: org.as_deref(), locations, case_sensitive };
-            let answer = ask::answer(&home, &asked)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&answer)?);
+            let indexed = !scan && idx.text_counts()?.0 > 0;
+            if indexed {
+                let answer = strings::answer(&idx, &home, &asked)?;
+                if json { println!("{}", serde_json::to_string_pretty(&answer)?); } else { print!("{}", strings::text(&answer)); }
             } else {
-                print!("{}", ask::text(&answer));
+                if !scan && !json {
+                    println!("el índice de strings está vacío (`sounding strings` lo llena): leo los repositorios");
+                }
+                let answer = ask::answer(&home, &asked)?;
+                if json { println!("{}", serde_json::to_string_pretty(&answer)?); } else { print!("{}", ask::text(&answer)); }
             }
+        }
+        Cmd::Strings { org, home, json } => {
+            let home = newproject::home(&db, home)?;
+            let done = strings::index(&mut idx, &home, org.as_deref(), |name, n| {
+                if !json { println!("{name}  {n} contenidos"); }
+            })?;
+            if json { println!("{}", serde_json::to_string_pretty(&done)?); } else { print!("{}", strings::indexed_text(&done)); }
         }
         Cmd::New {
             name,

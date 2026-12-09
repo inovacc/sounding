@@ -313,11 +313,11 @@ pub struct Ask<'a> {
     pub case_sensitive: bool,
 }
 
-/// Looks for the question's terms in the HEAD of every project under `home`.
+/// The terms to look for: the person's own, else the question's ([`terms`]).
 ///
 /// # Errors
-/// Fails when the question leaves no term to look for, or `home` holds no project.
-pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
+/// Fails when there is none, more than [`MAX_TERMS`], or one is not 2 to 200 characters on one line.
+pub fn asked_terms(ask: &Ask<'_>) -> Result<Vec<String>> {
     let terms: Vec<String> = if ask.terms.is_empty() {
         terms(ask.question)
     } else {
@@ -337,6 +337,15 @@ pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
             "pasa entre 1 y {MAX_TERMS} términos, cada uno de 2 a 200 caracteres en una sola línea"
         );
     }
+    Ok(terms)
+}
+
+/// Looks for the question's terms in the HEAD of every project under `home`, reading each repository.
+///
+/// # Errors
+/// Fails when the question leaves no term to look for, or `home` holds no project.
+pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
+    let terms = asked_terms(ask)?;
     let repos: Vec<(String, PathBuf)> = project::orgs(home)
         .into_iter()
         .filter(|o| ask.org.is_none_or(|want| o.name.eq_ignore_ascii_case(want)))
