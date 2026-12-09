@@ -146,9 +146,12 @@ fn refusal(s: &Saved) -> Option<String> {
 /// Whether `text` reaches the harness as written when PowerShell reads it after `-Command`: none of the characters
 /// PowerShell gives a meaning to. The folder does not go through the shell, so only the arguments are asked this.
 fn travels_powershell(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| matches!(c, '$' | '`' | '\'' | '(' | ')' | '{' | '}' | '#' | '@' | ','))
+    !text.chars().any(|c| {
+        matches!(
+            c,
+            '$' | '`' | '\'' | '(' | ')' | '{' | '}' | '#' | '@' | ','
+        )
+    })
 }
 
 /// The shells a tab can run the harness in.
@@ -513,7 +516,9 @@ const SESSION_MARKERS: [&str; 10] = [
 
 /// The names among `names` that identify the calling claude session ([`SESSION_MARKERS`], whatever their case,
 /// as Windows compares variable names). A tab opened for another session must not receive them.
-fn harness_session_vars(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+fn harness_session_vars(
+    names: impl Iterator<Item = std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
     names
         .filter(|name| {
             name.to_str().is_some_and(|n| {
@@ -892,21 +897,34 @@ mod tests {
         let s = saved("prumo", "claude", &[]);
         let open = vec![
             ("docket".to_owned(), 9, r"B:\other".to_owned()),
-            ("some-other-name".to_owned(), 7, "b:/somewhere/A folder/".to_owned()),
+            (
+                "some-other-name".to_owned(),
+                7,
+                "b:/somewhere/A folder/".to_owned(),
+            ),
         ];
         assert_eq!(opened_as(&s, &open).map(|l| l.1), Some(7));
         assert_eq!(registered_since(&[9], &open, &s).map(|l| l.1), Some(7));
         let all = [s];
         assert!(table(&all, &open).contains("abierta"));
         assert!(table(&all, &open).contains("claude la llama some-other-name"));
-        assert_eq!(unsaved(&all, &open), [("docket".to_owned(), r"B:\other".to_owned())]);
+        assert_eq!(
+            unsaved(&all, &open),
+            [("docket".to_owned(), r"B:\other".to_owned())]
+        );
         assert!(opened_as(&saved("prumo", "codex", &[]), &open).is_none());
     }
 
     #[test]
     fn one_tasklist_line_gives_a_claude_process_id_and_no_other() {
-        assert_eq!(claude_pid(r#""claude.exe","15352","Console","1","7 K""#), Some(15352));
-        assert_eq!(claude_pid(r#""notepad.exe","15352","Console","1","7 K""#), None);
+        assert_eq!(
+            claude_pid(r#""claude.exe","15352","Console","1","7 K""#),
+            Some(15352)
+        );
+        assert_eq!(
+            claude_pid(r#""notepad.exe","15352","Console","1","7 K""#),
+            None
+        );
         assert_eq!(claude_pid("INFO: No tasks are running."), None);
     }
 

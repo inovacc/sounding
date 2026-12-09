@@ -44,10 +44,22 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:gate_events", "Configuración: eventos de seguridad"),
     ("ventana:list_repositories", "Lista de repositorios"),
     ("ventana:repository_destination", "Repositorios: destino"),
-    ("ventana:repository_folders", "Repositorios: las dos carpetas"),
-    ("ventana:set_repository_folders", "Repositorios: guardar las dos carpetas"),
-    ("ventana:organization_areas", "Repositorios: el área de cada organización"),
-    ("ventana:set_organization_area", "Repositorios: mover una organización de área"),
+    (
+        "ventana:repository_folders",
+        "Repositorios: las dos carpetas",
+    ),
+    (
+        "ventana:set_repository_folders",
+        "Repositorios: guardar las dos carpetas",
+    ),
+    (
+        "ventana:organization_areas",
+        "Repositorios: el área de cada organización",
+    ),
+    (
+        "ventana:set_organization_area",
+        "Repositorios: mover una organización de área",
+    ),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
     ("ventana:range_diff", "Conocimiento: diff entre dos commits"),
@@ -59,7 +71,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
     ("ventana:duplicates_report", "Organizar: copias repetidas"),
-    ("ventana:add_github_organization", "GitHub: agregar organización"),
+    (
+        "ventana:add_github_organization",
+        "GitHub: agregar organización",
+    ),
     ("ventana:attempt_r2_update", "Actualización"),
     ("ventana:lumi_artifact_compare", "Lumi: artefactos"),
     ("ventana:lumi_artifact_create", "Lumi: artefactos"),
@@ -97,7 +112,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Conocimiento: escribir un documento",
     ),
     ("ventana:lumi_status", "Lumi: clave detectada"),
-    ("ventana:lumi_key_session_only", "Lumi: clave solo para esta sesión"),
+    (
+        "ventana:lumi_key_session_only",
+        "Lumi: clave solo para esta sesión",
+    ),
     (
         "plataforma:connectivity",
         "Lumi: conectividad con la plataforma",
@@ -116,7 +134,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Agentes: rechazar un emparejamiento",
     ),
     ("ventana:agent_peers", "Agentes emparejados"),
-    ("ventana:lumi_links", "Lumi: /links, instancias y agentes vinculados"),
+    (
+        "ventana:lumi_links",
+        "Lumi: /links, instancias y agentes vinculados",
+    ),
     ("ventana:agent_forget", "Agentes: olvidar"),
     ("ventana:agent_clock", "Agentes: reloj de la persona"),
     ("ventana:agent_focus", "Agentes: repositorio abierto"),
@@ -181,6 +202,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("herramienta:repository_effort", "MCP"),
     ("herramienta:estimate_change", "MCP"),
     ("herramienta:search_code", "MCP"),
+    ("herramienta:ask_code", "MCP"),
     ("herramienta:map_repository", "MCP"),
     ("herramienta:ask_lumi", "MCP"),
     ("herramienta:github_pull_requests", "MCP"),
@@ -194,6 +216,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("lumi:select_repository", "Lumi: herramienta propia"),
     ("lumi:repository_code_search", "Lumi: herramienta propia"),
+    ("lumi:ask_code", "Lumi: herramienta propia"),
     ("lumi:github_pull_requests", "Lumi: herramienta propia"),
     ("lumi:github_issues", "Lumi: herramienta propia"),
     ("lumi:github_issue_comments", "Lumi: herramienta propia"),
@@ -244,6 +267,8 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:evidence", "Línea de órdenes"),
     ("cli:app", "Línea de órdenes"),
     ("cli:org", "Línea de órdenes"),
+    ("cli:ask", "Línea de órdenes"),
+    ("cli:strings", "Línea de órdenes"),
     ("cli:sessions", "Línea de órdenes"),
     ("cli:rescan", "Línea de órdenes"),
     ("cli:search", "Línea de órdenes"),
@@ -332,9 +357,13 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:splash_installing" => {
             "solo la usa una actualización en curso: cambia la pantalla de inicio"
         }
-        "lumi:knowledge_index" => "detenida: publicar en la plataforma necesita un permiso de escritura que no existe",
+        "lumi:knowledge_index" => {
+            "detenida: publicar en la plataforma necesita un permiso de escritura que no existe"
+        }
         "lumi:knowledge_search" => "envía la consulta a la plataforma de IA",
-        "lumi:request_evidence" => "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos",
+        "lumi:request_evidence" => {
+            "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos"
+        }
         "lumi:check_coherence" => "escribe relaciones en el almacén de evidencias del usuario",
         "lumi:github_add_organization" | "ventana:add_github_organization" => {
             "agrega una organización de GitHub al índice y clona sus repositorios"
@@ -347,7 +376,9 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "ventana:lumi_artifact_read"
         | "ventana:lumi_artifact_restore"
         | "ventana:lumi_artifact_update"
-        | "ventana:lumi_artifact_validate" => "opera sobre un artefacto concreto de Lumi, que el chequeo no tiene",
+        | "ventana:lumi_artifact_validate" => {
+            "opera sobre un artefacto concreto de Lumi, que el chequeo no tiene"
+        }
         _ => return None,
     })
 }
@@ -1434,6 +1465,21 @@ pub(crate) async fn run(
                         }
                     }
                 }
+                "herramienta:ask_code" => {
+                    // the tool against the index it reads: the files the index of strings gives for one word, under
+                    // the home, are the files the tool counts
+                    let p = crate::index_location(state());
+                    let expected = index::Index::open(Path::new(&p)).map_err(|e| e.to_string()).and_then(|idx| {
+                        let home = cli::newproject::home(Path::new(&p), None).map_err(|e| format!("{e:#}"))?;
+                        let asked = cli::ask::Ask { question: "", terms: &["readme".to_owned()], org: None, locations: 0, case_sensitive: false };
+                        cli::strings::answer(&idx, &home, false, &asked).map(|a| a.answers[0].files).map_err(|e| format!("{e:#}"))
+                    });
+                    match (crate::tools::run(app, "ask_code", &json!({ "terms": ["readme"], "locations": 0 }), offset).await, expected) {
+                        (Ok(v), Ok(n)) => compare("archivos con «readme»", v["answers"][0]["files"].as_u64().unwrap_or(0), n),
+                        (Err(e), Err(_)) => pass(format!("sin proyectos del índice bajo el home: {e}")),
+                        (Err(e), _) | (_, Err(e)) => fail(e),
+                    }
+                }
                 "herramienta:map_repository" => match (crate::tools::run(app, "map_repository", &json!({ "repository": r.id }), offset).await, &o.blobs) {
                     (Ok(v), Ok(b)) => {
                         let tests = b.iter().filter(|(p, _)| crate::tools::is_test_path(p)).count();
@@ -1459,7 +1505,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:evidence" | "cli:app" | "cli:org" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();
@@ -1882,6 +1928,16 @@ pub(crate) async fn run(
                                 Err(e) => fail(e),
                             }
                         }
+                    }
+                }
+                "lumi:ask_code" => {
+                    // the same answer by both doors: Lumi's tool and the agents' tool read one function
+                    let args = json!({ "terms": ["readme"], "locations": 0 });
+                    match (lumi_tool(app, &rows, r.id, "ask_code", args.clone()).await, crate::tools::ask_code(app, &args)) {
+                        (Ok((v, ..)), Ok(t)) if v["error"].is_null() => compare("archivos con «readme»", v["answers"][0]["files"].as_u64().unwrap_or(0), t["answers"][0]["files"].as_u64().unwrap_or(0)),
+                        (Ok((v, ..)), Err(e)) if !v["error"].is_null() => pass(format!("sin proyectos del índice bajo el home: {e}")),
+                        (Ok((v, ..)), _) => fail(format!("Lumi y la herramienta no coinciden: {}", v["error"])),
+                        (Err(e), _) => fail(e),
                     }
                 }
                 "lumi:knowledge_map" => match saved_graph(app, r.id, &head) {

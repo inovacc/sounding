@@ -102,7 +102,11 @@ impl RemoteInventory {
 /// The first question the remote does not answer, with its message.
 pub fn inventory(src: &dyn Source, repo: &str) -> Result<RemoteInventory, String> {
     let meta = src.meta(repo)?;
-    let prs = if meta.fork { Vec::new() } else { src.open_prs(repo)? };
+    let prs = if meta.fork {
+        Vec::new()
+    } else {
+        src.open_prs(repo)?
+    };
     let mut branches = Vec::new();
     for (name, tip) in src.branches(repo)? {
         if name == meta.default_branch {
@@ -120,7 +124,10 @@ pub fn inventory(src: &dyn Source, repo: &str) -> Result<RemoteInventory, String
                 (BranchClass::ForkOwn, None)
             }
         } else if pr.is_some() {
-            (BranchClass::WithPr, src.ahead(repo, &meta.default_branch, &tip)?)
+            (
+                BranchClass::WithPr,
+                src.ahead(repo, &meta.default_branch, &tip)?,
+            )
         } else {
             match src.ahead(repo, &meta.default_branch, &tip)? {
                 Some(0) => (BranchClass::InBase, Some(0)),
@@ -228,7 +235,10 @@ mod tests {
 
     impl Source for Fake {
         fn meta(&self, repo: &str) -> Result<RepoMeta, String> {
-            self.meta.get(repo).cloned().ok_or_else(|| "no repo".to_owned())
+            self.meta
+                .get(repo)
+                .cloned()
+                .ok_or_else(|| "no repo".to_owned())
         }
         fn branches(&self, _: &str) -> Result<Vec<(String, String)>, String> {
             Ok(self.branches.clone())
@@ -291,7 +301,13 @@ mod tests {
         assert_eq!(class("open"), Some(BranchClass::WithPr));
         assert_eq!(class("work"), Some(BranchClass::NeedsPr));
         assert_eq!(class("orphan"), Some(BranchClass::Unrelated));
-        assert_eq!(inv.branches.iter().find(|r| r.name == "open").and_then(|r| r.pr), Some(7));
+        assert_eq!(
+            inv.branches
+                .iter()
+                .find(|r| r.name == "open")
+                .and_then(|r| r.pr),
+            Some(7)
+        );
         assert_eq!(inv.prs.len(), 1);
         assert!(!inv.clean());
     }
@@ -351,20 +367,56 @@ mod tests {
     #[test]
     fn only_a_clean_proven_pull_request_is_merged_and_the_rest_is_listed_with_its_reason() {
         let ok = check(Some(true), Ci::Passed, false);
-        assert_eq!(verdict(&pr("feat/x", "main", "feat: x"), "main", &ok), Verdict::Merge);
+        assert_eq!(
+            verdict(&pr("feat/x", "main", "feat: x"), "main", &ok),
+            Verdict::Merge
+        );
         let listed = |p: &OpenPr, c: &PrCheck| match verdict(p, "main", c) {
             Verdict::List(r) => r,
             Verdict::Merge => panic!("merged {p:?} with {c:?}"),
         };
         assert!(listed(&pr("", "main", "t"), &ok).contains("otro repositorio"));
         assert!(listed(&pr("feat/x", "feat/base", "t"), &ok).contains("apilado"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Passed, true)).contains("secreto"));
+        assert!(
+            listed(
+                &pr("feat/x", "main", "t"),
+                &check(Some(true), Ci::Passed, true)
+            )
+            .contains("secreto")
+        );
         assert!(listed(&pr("copia/a/b", "main", "t"), &ok).contains("copia"));
         assert!(listed(&pr("feat/x", "main", "copia: d"), &ok).contains("copia"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(false), Ci::Passed, false)).contains("conflicto"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(None, Ci::Passed, false)).contains("no calculó"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Failed, false)).contains("fallan"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::Pending, false)).contains("no terminaron"));
-        assert!(listed(&pr("feat/x", "main", "t"), &check(Some(true), Ci::None, false)).contains("sin CI"));
+        assert!(
+            listed(
+                &pr("feat/x", "main", "t"),
+                &check(Some(false), Ci::Passed, false)
+            )
+            .contains("conflicto")
+        );
+        assert!(
+            listed(&pr("feat/x", "main", "t"), &check(None, Ci::Passed, false))
+                .contains("no calculó")
+        );
+        assert!(
+            listed(
+                &pr("feat/x", "main", "t"),
+                &check(Some(true), Ci::Failed, false)
+            )
+            .contains("fallan")
+        );
+        assert!(
+            listed(
+                &pr("feat/x", "main", "t"),
+                &check(Some(true), Ci::Pending, false)
+            )
+            .contains("no terminaron")
+        );
+        assert!(
+            listed(
+                &pr("feat/x", "main", "t"),
+                &check(Some(true), Ci::None, false)
+            )
+            .contains("sin CI")
+        );
     }
 }

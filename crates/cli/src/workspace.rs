@@ -149,8 +149,12 @@ pub fn feature(
             .status();
         match st {
             Ok(s) if s.success() => println!("submódulos traídos"),
-            Ok(s) => println!("los submódulos no se trajeron (git terminó con {s}): corre «git submodule update --init --recursive» en la carpeta"),
-            Err(e) => println!("los submódulos no se trajeron ({e}): corre «git submodule update --init --recursive» en la carpeta"),
+            Ok(s) => println!(
+                "los submódulos no se trajeron (git terminó con {s}): corre «git submodule update --init --recursive» en la carpeta"
+            ),
+            Err(e) => println!(
+                "los submódulos no se trajeron ({e}): corre «git submodule update --init --recursive» en la carpeta"
+            ),
         }
     }
     if let Some(h @ ("claude" | "codex")) = harness.map(str::to_lowercase).as_deref() {
@@ -414,10 +418,13 @@ pub fn deliver(
     let path = resolve_repo(home, repo)?;
     let main = worktree::main_repository(&path)?;
     let all = worktree::list(&main)?;
-    let f = find_feature(&all, name, kind)
-        .with_context(|| format!("no hay un worktree «{name}»"))?;
+    let f =
+        find_feature(&all, name, kind).with_context(|| format!("no hay un worktree «{name}»"))?;
     let Some(branch) = f.branch.clone().filter(|_| !f.missing) else {
-        bail!("el worktree {} no tiene carpeta o rama que entregar", f.name);
+        bail!(
+            "el worktree {} no tiene carpeta o rama que entregar",
+            f.name
+        );
     };
     match f.dirty {
         Some(0) => {}
@@ -445,7 +452,9 @@ pub fn deliver(
         &["ls-remote", "origin", &format!("refs/heads/{branch}")],
     )?;
     if remote.split_whitespace().next() != Some(tip.as_str()) {
-        bail!("la rama {branch} no está en origin con la misma punta: falta `git push origin {branch}`");
+        bail!(
+            "la rama {branch} no está en origin con la misma punta: falta `git push origin {branch}`"
+        );
     }
     let mut lines = Vec::new();
     // only a pull request whose head is in this repository: a fork's branch of the same name is someone else's
@@ -468,10 +477,7 @@ pub fn deliver(
             .unwrap_or(&branch)
             .to_owned();
         let p = forge.create_pr(&branch, &base, &title, &subjects.join("\n"))?;
-        lines.push(format!(
-            "pull request: abierto contra {base}, {}",
-            p.url
-        ));
+        lines.push(format!("pull request: abierto contra {base}, {}", p.url));
         p
     };
     if merge {
@@ -494,14 +500,11 @@ pub fn deliver(
             .as_deref()
             == Some(base.as_str());
         if clean && on_base {
-            let step = git_in(&main_dir, &[
-                    "pull",
-                    "--ff-only",
-                    "origin",
-                    &format!("refs/heads/{base}"),
-                ],
+            let step = git_in(
+                &main_dir,
+                &["pull", "--ff-only", "origin", &format!("refs/heads/{base}")],
             )
-                .and_then(|_| git_in(&main_dir, &["submodule", "update", "--init"]));
+            .and_then(|_| git_in(&main_dir, &["submodule", "update", "--init"]));
             lines.push(match step {
                 Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
                 Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
@@ -1506,7 +1509,7 @@ mod tests {
             Some("fix/other")
         );
         assert!(find_feature(&only, "missing", "fix").is_none());
-// two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
+        // two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
     }
 
     #[test]
@@ -1537,7 +1540,10 @@ mod tests {
             assert_eq!(created[0].0, "feat/login");
             assert_eq!(created[0].1, "main");
             assert_eq!(created[0].2, "c");
-            assert_eq!(created[0].3, "c", "the commits the base lacks, one per line");
+            assert_eq!(
+                created[0].3, "c",
+                "the commits the base lacks, one per line"
+            );
         }
         assert!(said.contains("pull/7"), "{said}");
         let _ = fs::remove_dir_all(&base);
@@ -1564,7 +1570,10 @@ mod tests {
         let said = deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
         assert_eq!(forge.merges.get(), 0);
         assert!(!wt.exists(), "{said}");
-        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(has(
+            &git2::Repository::open(&dir).expect("open"),
+            "feat/login"
+        ));
         assert!(said.contains("se queda"), "{said}");
         let _ = fs::remove_dir_all(base);
     }
@@ -1577,9 +1586,15 @@ mod tests {
         let forge = FakeForge::new(&remote, None, false);
         let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
         assert_eq!(forge.merges.get(), 1);
-        assert!(dir.join("login.txt").exists(), "base fast-forwarded: {said}");
+        assert!(
+            dir.join("login.txt").exists(),
+            "base fast-forwarded: {said}"
+        );
         assert!(!wt.exists(), "{said}");
-        assert!(!has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(!has(
+            &git2::Repository::open(&dir).expect("open"),
+            "feat/login"
+        ));
         assert_eq!(idx.repositories().expect("rows").len(), 1, "{said}");
         let _ = fs::remove_dir_all(base);
     }
@@ -1593,7 +1608,10 @@ mod tests {
         let err = deliver_in(&dir, true, &forge, &mut idx).expect_err("refused");
         assert!(format!("{err}").contains("checks pendientes"), "{err}");
         assert!(wt.exists());
-        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(has(
+            &git2::Repository::open(&dir).expect("open"),
+            "feat/login"
+        ));
         assert!(!dir.join("login.txt").exists());
         let _ = fs::remove_dir_all(base);
     }
@@ -1628,7 +1646,10 @@ mod tests {
         assert!(said.contains("checkout base: se salta"), "{said}");
         assert!(!dir.join("login.txt").exists(), "{said}");
         assert!(!wt.exists(), "the worktree goes by --done's rules: {said}");
-        assert!(has(&git2::Repository::open(&dir).expect("open"), "feat/login"));
+        assert!(has(
+            &git2::Repository::open(&dir).expect("open"),
+            "feat/login"
+        ));
         let _ = fs::remove_dir_all(base);
     }
 

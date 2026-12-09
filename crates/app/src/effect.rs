@@ -39,6 +39,8 @@ pub(crate) const TOOLS: &[(&str, Effect)] = &[
     // Moves the window's selection; the index is untouched.
     ("select_repository", Effect::ReadOnly),
     ("repository_code_search", Effect::ReadOnly),
+    // Reads the local index of strings and, for the lines, the files it names.
+    ("ask_code", Effect::ReadOnly),
     ("github_pull_requests", Effect::ReadOnly),
     ("github_issues", Effect::ReadOnly),
     ("github_issue_comments", Effect::ReadOnly),

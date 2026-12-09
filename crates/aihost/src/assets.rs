@@ -6,7 +6,7 @@
 use crate::Asset;
 
 const SKILL: &str = r#"name: sounding
-description: Use when the person wants to create a new project or repository (where it goes, its bootstrap, opening Claude or Codex in it), list their projects and organizations, start or finish a feature branch with its own worktree, clean the branches and worktrees a repository has piled up, or find projects that hold the same code under other names. Everything goes through the `sounding` command line."#;
+description: Use when the person wants to create a new project or repository (where it goes, its bootstrap, opening Claude or Codex in it), list their projects and organizations, start or finish a feature branch with its own worktree, clean the branches and worktrees a repository has piled up, find projects that hold the same code under other names, or ask which projects use something or where in the code something is done (answered from Sounding's index of the strings of every file). Everything goes through the `sounding` command line."#;
 
 const SKILL_BODY: &str = r#"# Sounding
 
@@ -140,6 +140,26 @@ harness; tell the person to open the folder in a new session when they want to s
   (`--include-copies` shows them); Organizar brings those together. It reads the index only and writes the full report
   next to it as `synergy.json`. It takes about a minute on a large index; run it in the background and report the
   groups with two or more histories first.
+
+## A question about the code of every project
+
+When the person asks which applications or projects use something, or where in the code something is done
+("which applications use base64", "where do we do encoding"), do not grep the disk and do not open repositories one by
+one: ask Sounding, which answers from its index of the strings of every file.
+
+- `sounding ask "<the question, as the person asked it>" --json` takes the terms the question asks about (text between
+  quotes is kept whole) and returns, per term, the projects under the home that hold it, how many files, the folders
+  with most of them and the first `path:line` of each. Read `terms` first: when they are not what the person meant,
+  ask again with `--term <text>` (repeatable), which replaces them.
+- A term is a whole word, and the parts of a camel-case name count (`base64` is found in `base64Encode`). `encod*`
+  finds the words that begin so (`encode`, `encoder`, `encoding`); use it when the whole word finds little.
+- `--org <org>` asks one organization; `--all` every repository the index holds, also outside the home;
+  `--locations <n>` sets how many files are listed per project (3 by default).
+- `pending` above zero means that many file contents are not in the index of strings yet: run `sounding strings` (it
+  continues where it stopped) and ask again. `sounding scan` and `sounding rescan` fill it for what they read.
+- `--scan` reads the HEAD of every repository instead of the index and looks for the term as a literal, with exact
+  line counts. It takes minutes on a large home: use it only when the person wants a literal or the lines counted.
+- Answer with the projects, most files first, and the paths; say which terms were searched.
 "#;
 
 const NEW: &str = r#"description: Create a new project in the right organization, after a questionnaire about what it is
@@ -168,6 +188,11 @@ argument-hint: "[min share, e.g. 0.6]""#;
 const SYNERGY_BODY: &str =
     "Use the `sounding` skill, section \"Projects doing the same thing\", for $ARGUMENTS.\n";
 
+const ASK: &str = r#"description: Ask which projects use something, or where in the code something is done
+argument-hint: "<question>""#;
+const ASK_BODY: &str = "Use the `sounding` skill, section \"A question about the code of every project\", for \
+$ARGUMENTS.\n";
+
 /// Every asset of the plugin.
 #[must_use]
 pub fn all() -> Vec<Asset> {
@@ -178,5 +203,6 @@ pub fn all() -> Vec<Asset> {
         Asset::new("commands/feature.md", FEATURE, FEATURE_BODY),
         Asset::new("commands/janitor.md", JANITOR, JANITOR_BODY),
         Asset::new("commands/synergy.md", SYNERGY, SYNERGY_BODY),
+        Asset::new("commands/ask.md", ASK, ASK_BODY),
     ]
 }

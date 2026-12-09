@@ -19,7 +19,8 @@ use domain::{
 };
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
 pub use search::{
-    Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
+    BlobText, Location, PatternReport, SearchLimits, SearchReport, SearchRequest, read_texts,
+    search_literals,
 };
 
 // libgit2 exposes owner validation as a process-wide option, not a per-repository

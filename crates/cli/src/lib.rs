@@ -5,11 +5,13 @@
 
 pub mod almanac;
 mod app_install;
+pub mod ask;
 pub mod newproject;
 pub mod plugin;
 pub mod remote;
 pub mod repocmd;
 pub mod sessions;
+pub mod strings;
 pub mod workspace;
 
 use std::ffi::OsString;
@@ -320,8 +322,64 @@ enum Cmd {
     Repos,
     /// Search indexed repository names, file paths and commit messages.
     Search { query: String },
+    /// A question in plain words, answered from the code: `sounding ask "qué aplicaciones usan base64 o en qué
+    /// partes se hace encoding"` takes the terms the question asks about (`base64`, `encoding`; text between
+    /// quotes is kept whole) and names every project under the home that holds each one. The terms are printed
+    /// first; `--term` replaces them. It answers from the index of strings (`sounding strings`): the files whose
+    /// content holds the term as a whole word (`base64` is also found inside `base64Encode`), by project, with
+    /// their paths. With `--scan`, or while that index is empty, it reads the HEAD of every repository instead and
+    /// looks for the term as a literal: lines, files and `path:line`.
+    Ask {
+        question: String,
+        /// Look for exactly this instead of the question's own terms; repeat for several.
+        #[arg(long = "term", value_name = "TEXT")]
+        terms: Vec<String>,
+        /// Only this organization.
+        #[arg(long)]
+        org: Option<String>,
+        /// The home folder for this run only.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Places listed per project and term.
+        #[arg(long, default_value_t = 3)]
+        locations: usize,
+        /// Upper and lower case differ (with `--scan`; the index of strings does not keep the case).
+        #[arg(long)]
+        case_sensitive: bool,
+        /// Read the repositories instead of the index of strings.
+        #[arg(long)]
+        scan: bool,
+        /// Every repository the index holds, not only the projects under the home; one outside it is named by its
+        /// folder. From the index of strings only.
+        #[arg(long, conflicts_with_all = ["scan", "org"])]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The index of strings: for every project under the home, stores the words of each file content the index
+    /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
+    /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
+    /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names; writes only the
+    /// index. `sounding scan` and `sounding rescan` do the same for what they read, so this command is for an index
+    /// made before it existed, or a run that was stopped.
+    Strings {
+        /// Only this organization.
+        #[arg(long)]
+        org: Option<String>,
+        /// Every repository the index holds, not only the projects under the home.
+        #[arg(long, conflicts_with = "org")]
+        all: bool,
+        /// The home folder for this run only.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Refresh all indexed repositories, or one indexed repository by name.
-    Rescan { #[arg(long)] repo: Option<String> },
+    Rescan {
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// Repositories that are the same project, which copy to keep and what each other copy still holds:
     /// own commits, stashes, uncommitted files. Reads the index only; nothing is written anywhere.
     Duplicates {
@@ -643,13 +701,17 @@ enum EvidenceCmd {
 fn evidence_node(text: &str) -> Result<evidence::Node> {
     match text.split_once(':') {
         Some((k, v)) if !k.is_empty() && !v.is_empty() => Ok(evidence::Node::new(k, v)),
-        _ => anyhow::bail!("«{text}»: escribe el nodo como <tipo>:<clave>, por ejemplo jira_issue:PAY-100"),
+        _ => anyhow::bail!(
+            "«{text}»: escribe el nodo como <tipo>:<clave>, por ejemplo jira_issue:PAY-100"
+        ),
     }
 }
 
 /// The evidence store beside the index: `<index folder>\evidence\`.
 fn evidence_dir(db: &Path) -> PathBuf {
-    db.parent().unwrap_or_else(|| Path::new(".")).join("evidence")
+    db.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("evidence")
 }
 
 fn open_index(db: &Path) -> Result<Index> {
@@ -658,6 +720,21 @@ fn open_index(db: &Path) -> Result<Index> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     Index::open(db).with_context(|| format!("opening index {}", db.display()))
+}
+
+/// After a scan or a rescan: the words of the file contents it brought go into the index of strings, so `sounding
+/// ask` sees them without a second command.
+fn strings_after(idx: &mut Index, db: &Path, scope: strings::Scope<'_>) -> Result<()> {
+    let home = newproject::home(db, None).ok();
+    let done = strings::index(idx, home.as_deref(), scope, |_, _| {})?;
+    println!(
+        "índice de strings: {} contenidos nuevos, {} con palabras en total",
+        done.read, done.total_read
+    );
+    for u in &done.unreadable {
+        println!("índice de strings: no se pudo leer {u}");
+    }
+    Ok(())
 }
 
 fn repo_id(idx: &Index, repo: &Path) -> Result<i64> {
@@ -1037,7 +1114,10 @@ where
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
     let args = match expand_slash_command(args) {
         Ok(a) => a,
-        Err(e) => { eprintln!("error: {e:#}"); return 1; }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return 1;
+        }
     };
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
@@ -1058,32 +1138,56 @@ where
 /// Translate the documented slash grammar to the existing CLI operations. The slash form is also accepted in a
 /// terminal; repository names are resolved from this same local index before Clap sees the command.
 fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
-    let Some(start) = args.iter().enumerate().skip(1)
+    let Some(start) = args
+        .iter()
+        .enumerate()
+        .skip(1)
         .find(|(_, s)| s.to_str().is_some_and(|value| value.starts_with('/')))
         .map(|(index, _)| index)
-    else { return Ok(args) };
+    else {
+        return Ok(args);
+    };
     let mut parts = Vec::new();
     let mut skip = false;
     for arg in args.iter().skip(start) {
-        if skip { skip = false; continue; }
-        if arg == "--db" { skip = true; continue; }
-        if let Some(value) = arg.to_str() { parts.push(value.to_owned()); }
+        if skip {
+            skip = false;
+            continue;
+        }
+        if arg == "--db" {
+            skip = true;
+            continue;
+        }
+        if let Some(value) = arg.to_str() {
+            parts.push(value.to_owned());
+        }
     }
-    let db = args.windows(2).find(|w| w[0] == "--db").map(|w| PathBuf::from(&w[1]))
-        .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from)).unwrap_or_else(index::default_path);
+    let db = args
+        .windows(2)
+        .find(|w| w[0] == "--db")
+        .map(|w| PathBuf::from(&w[1]))
+        .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from))
+        .unwrap_or_else(index::default_path);
     let mut out: Vec<OsString> = vec![args[0].clone()];
-    if parts == ["/repos"] { out.push("repos".into()); return Ok(out); }
+    if parts == ["/repos"] {
+        out.push("repos".into());
+        return Ok(out);
+    }
     if parts.len() >= 2 && parts[0] == "/repo" {
         match parts[1].as_str() {
             "index" if parts.get(2).is_some_and(|s| s == "destination") => {
                 let idx = open_index(&db)?;
-                let dest = idx.setting("destination")?.context("no hay un destino configurado (sounding setting destination <ruta>)")?;
+                let dest = idx.setting("destination")?.context(
+                    "no hay un destino configurado (sounding setting destination <ruta>)",
+                )?;
                 out.extend(["scan".into(), dest.into(), "--depth".into(), "2".into()]);
             }
             "refresh" if parts.len() == 3 => {
                 let repo = parts[2].as_str();
                 out.push("rescan".into());
-                if repo != "all" { out.extend(["--repo".into(), repo.into()]); }
+                if repo != "all" {
+                    out.extend(["--repo".into(), repo.into()]);
+                }
             }
             action @ ("status" | "history" | "files" | "diff") if parts.len() == 3 => {
                 let idx = open_index(&db)?;
@@ -1094,14 +1198,22 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
                     "files" => out.extend(["files".into(), root.into()]),
                     "diff" => {
                         let id = idx.repository_id(&root)?;
-                        let commit = idx.commits(id, 0, 1)?.first().map(|c| c.id.clone()).context("el repositorio no tiene commits indexados")?;
+                        let commit = idx
+                            .commits(id, 0, 1)?
+                            .first()
+                            .map(|c| c.id.clone())
+                            .context("el repositorio no tiene commits indexados")?;
                         out.extend(["diff".into(), root.into(), commit.into()]);
                     }
                     _ => unreachable!(),
                 }
             }
-            "search" if parts.len() >= 3 => out.extend(["search".into(), parts[2..].join(" ").into()]),
-            _ => anyhow::bail!("uso: /repo index destination | refresh <nombre|all> | status|history|files|diff <nombre> | search <texto>"),
+            "search" if parts.len() >= 3 => {
+                out.extend(["search".into(), parts[2..].join(" ").into()])
+            }
+            _ => anyhow::bail!(
+                "uso: /repo index destination | refresh <nombre|all> | status|history|files|diff <nombre> | search <texto>"
+            ),
         }
     } else if parts == ["/organize", "duplicates"] {
         out.push("duplicates".into());
@@ -1109,7 +1221,9 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
         out.extend(["states".into(), "--json".into()]);
     } else if parts == ["/organize", "plan"] {
         let idx = open_index(&db)?;
-        let dest = idx.setting("destination")?.context("no hay destino configurado (sounding setting destination <ruta>)")?;
+        let dest = idx
+            .setting("destination")?
+            .context("no hay destino configurado (sounding setting destination <ruta>)")?;
         out.extend(["plan".into(), "--dest".into(), dest.into()]);
     } else if parts.len() == 2 && parts[0] == "/worktrees" {
         let idx = open_index(&db)?;
@@ -1118,24 +1232,41 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     } else if parts.len() == 4 && parts[0] == "/worktree" && parts[1] == "create" {
         let idx = open_index(&db)?;
         let repo = resolve_repo_name(&idx, &parts[2])?;
-        out.extend(["feature".into(), parts[3].clone().into(), "--repo".into(), repo.into()]);
+        out.extend([
+            "feature".into(),
+            parts[3].clone().into(),
+            "--repo".into(),
+            repo.into(),
+        ]);
     } else if parts.len() == 3 && parts[0] == "/worktree" && parts[1] == "remove" {
         out.extend(["remove-worktree".into(), parts[2].clone().into()]);
     } else {
         anyhow::bail!("comando slash desconocido: {}", parts.join(" "))
     }
     // Preserve the selected database for the translated invocation.
-    if args.iter().any(|a| a == "--db") { out.extend(["--db".into(), db.into_os_string()]); }
+    if args.iter().any(|a| a == "--db") {
+        out.extend(["--db".into(), db.into_os_string()]);
+    }
     Ok(out)
 }
 
 fn resolve_repo_name(idx: &Index, name: &str) -> Result<String> {
     let needle = name.to_lowercase();
-    let mut matches: Vec<_> = idx.repositories()?.into_iter().filter(|r| {
-        Path::new(&r.root).file_name().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase() == needle)
-    }).collect();
+    let mut matches: Vec<_> = idx
+        .repositories()?
+        .into_iter()
+        .filter(|r| {
+            Path::new(&r.root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_lowercase() == needle)
+        })
+        .collect();
     if matches.len() != 1 {
-        anyhow::bail!("{} repositorios coinciden con «{name}»; usa la ruta completa para identificar uno", matches.len());
+        anyhow::bail!(
+            "{} repositorios coinciden con «{name}»; usa la ruta completa para identificar uno",
+            matches.len()
+        );
     }
     Ok(matches.remove(0).root)
 }
@@ -1203,10 +1334,12 @@ fn scan_from_almanac(
 }
 
 fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
-    let mut store = evidence::Store::open(dir).with_context(|| format!("opening the evidence store {}", dir.display()))?;
+    let mut store = evidence::Store::open(dir)
+        .with_context(|| format!("opening the evidence store {}", dir.display()))?;
     match cmd {
         EvidenceCmd::Import { file, handoff } => {
-            let json = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let json = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
             println!("{}", store.import(&json, handoff.as_deref())?);
         }
         EvidenceCmd::List => {
@@ -1232,27 +1365,58 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
             }
             println!("{} rechazados", reasons.len());
         }
-        EvidenceCmd::Timeline { window, acquired, source } => {
-            let basis = if acquired { evidence::Basis::Acquired } else { evidence::Basis::Event };
+        EvidenceCmd::Timeline {
+            window,
+            acquired,
+            source,
+        } => {
+            let basis = if acquired {
+                evidence::Basis::Acquired
+            } else {
+                evidence::Basis::Event
+            };
             let w = evidence::Window::parse(&window, evidence::now(), basis)?;
             let t = store.timeline(w, source.as_deref())?;
             for i in &t.items {
                 let s = &i.summary;
-                let when = if acquired { s.acquired_at.as_str() } else { s.event_at.as_deref().unwrap_or("") };
-                println!("{when}  {}  v{}  {}  {}", s.source, s.version, s.evidence_id, s.source_locator);
+                let when = if acquired {
+                    s.acquired_at.as_str()
+                } else {
+                    s.event_at.as_deref().unwrap_or("")
+                };
+                println!(
+                    "{when}  {}  v{}  {}  {}",
+                    s.source, s.version, s.evidence_id, s.source_locator
+                );
             }
             println!("{} registros", t.items.len());
             if t.undated > 0 {
-                println!("{} sin hora del hecho: fuera de esta línea de tiempo", t.undated);
+                println!(
+                    "{} sin hora del hecho: fuera de esta línea de tiempo",
+                    t.undated
+                );
             }
         }
-        EvidenceCmd::Relate { from, kind, to, support, inferred } => {
+        EvidenceCmd::Relate {
+            from,
+            kind,
+            to,
+            support,
+            inferred,
+        } => {
             let (origin, why) = match &inferred {
                 Some(why) => (evidence::Origin::Inferred, Some(why.as_str())),
                 None => (evidence::Origin::Evidence, None),
             };
             let ids: Vec<&str> = support.iter().map(String::as_str).collect();
-            let id = store.relate(&evidence_node(&from)?, &kind, &evidence_node(&to)?, origin, why, &ids)?;
+            let id = store.relate(
+                &evidence_node(&from)?,
+                &kind,
+                &evidence_node(&to)?,
+                origin,
+                why,
+                &ids,
+            )?;
             println!("relación {id}: {from} {kind} {to}");
         }
         EvidenceCmd::Relations { node } => {
@@ -1260,9 +1424,14 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
             for r in &rels {
                 let basis = match r.origin {
                     evidence::Origin::Evidence => format!("evidencia: {}", r.support.join(", ")),
-                    evidence::Origin::Inferred => format!("inferida: {}", r.rationale.as_deref().unwrap_or("")),
+                    evidence::Origin::Inferred => {
+                        format!("inferida: {}", r.rationale.as_deref().unwrap_or(""))
+                    }
                 };
-                println!("{}:{} {} {}:{}  ({basis})", r.from.kind, r.from.key, r.kind, r.to.kind, r.to.key);
+                println!(
+                    "{}:{} {} {}:{}  ({basis})",
+                    r.from.kind, r.from.key, r.kind, r.to.kind, r.to.key
+                );
             }
             println!("{} relaciones", rels.len());
         }
@@ -1270,11 +1439,19 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
             let r = evidence::gaps::analyze(&store)?;
             println!("{} requisitos, {} historias", r.requirements, r.issues);
             for g in &r.gaps {
-                println!("- {}: {}  [registros: {}]", g.kind.label(), g.detail, g.evidence.join(", "));
+                println!(
+                    "- {}: {}  [registros: {}]",
+                    g.kind.label(),
+                    g.detail,
+                    g.evidence.join(", ")
+                );
             }
             println!("\nSubtareas propuestas (no se crea nada en Jira):");
             for p in &r.proposals {
-                let parent = p.parent.as_ref().map_or_else(|| "sin padre".to_owned(), |n| n.key.clone());
+                let parent = p
+                    .parent
+                    .as_ref()
+                    .map_or_else(|| "sin padre".to_owned(), |n| n.key.clone());
                 println!("* [{}] {} (padre: {parent})", p.kind, p.objective);
                 println!("  por qué: {}", p.rationale);
                 if !p.evidence.is_empty() {
@@ -1286,10 +1463,16 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
             }
             println!("{} huecos, {} propuestas", r.gaps.len(), r.proposals.len());
         }
-        EvidenceCmd::Acquire { request, motus, motus_home, minutes } => {
-            let text = std::fs::read_to_string(&request).with_context(|| format!("reading {}", request.display()))?;
-            let request: serde_json::Value =
-                serde_json::from_str(&text).with_context(|| format!("{} no es JSON", request.display()))?;
+        EvidenceCmd::Acquire {
+            request,
+            motus,
+            motus_home,
+            minutes,
+        } => {
+            let text = std::fs::read_to_string(&request)
+                .with_context(|| format!("reading {}", request.display()))?;
+            let request: serde_json::Value = serde_json::from_str(&text)
+                .with_context(|| format!("{} no es JSON", request.display()))?;
             evidence::acquire::check_request(&request)?;
             let mut client = evidence::acquire::StdioMotus::start(
                 &motus,
@@ -1321,7 +1504,11 @@ fn evidence_command(dir: &Path, cmd: EvidenceCmd) -> Result<()> {
             }
             println!(
                 "{}",
-                if out.delivered { "Motus borró su copia: entregado" } else { "Motus conserva su copia" }
+                if out.delivered {
+                    "Motus borró su copia: entregado"
+                } else {
+                    "Motus conserva su copia"
+                }
             );
         }
     }
@@ -1334,7 +1521,9 @@ fn execute(cli: Cli) -> Result<()> {
     } = &cli.cmd
     {
         if cli.db.is_some() {
-            anyhow::bail!("sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply");
+            anyhow::bail!(
+                "sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply"
+            );
         }
         return app_install::install(from);
     }
@@ -1347,8 +1536,12 @@ fn execute(cli: Cli) -> Result<()> {
     let mut idx = open_index(&db)?;
 
     match cli.cmd {
-        Cmd::App { .. } => anyhow::bail!("sounding app commands are handled before opening the index"),
-        Cmd::Evidence { .. } => anyhow::bail!("sounding evidence is handled before opening the index"),
+        Cmd::App { .. } => {
+            anyhow::bail!("sounding app commands are handled before opening the index")
+        }
+        Cmd::Evidence { .. } => {
+            anyhow::bail!("sounding evidence is handled before opening the index")
+        }
         Cmd::Projects {
             org,
             set_home,
@@ -1362,6 +1555,79 @@ fn execute(cli: Cli) -> Result<()> {
             print!("{}", newproject::projects(&home, org.as_deref(), json)?);
             if json {
                 println!();
+            }
+        }
+        Cmd::Ask {
+            question,
+            terms,
+            org,
+            home,
+            locations,
+            case_sensitive,
+            scan,
+            all,
+            json,
+        } => {
+            let home = newproject::home(&db, home)?;
+            let asked = ask::Ask {
+                question: &question,
+                terms: &terms,
+                org: org.as_deref(),
+                locations,
+                case_sensitive,
+            };
+            let indexed = !scan && (all || idx.text_counts()?.0 > 0);
+            if indexed {
+                let answer = strings::answer(&idx, &home, all, &asked)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&answer)?);
+                } else {
+                    print!("{}", strings::text(&answer));
+                }
+            } else {
+                if !scan && !json {
+                    println!(
+                        "el índice de strings está vacío (`sounding strings` lo llena): leo los repositorios"
+                    );
+                }
+                let answer = ask::answer(&home, &asked)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&answer)?);
+                } else {
+                    print!("{}", ask::text(&answer));
+                }
+            }
+        }
+        Cmd::Strings {
+            org,
+            all,
+            home,
+            json,
+        } => {
+            let home = newproject::home(&db, home)?;
+            let scope = if all {
+                strings::Scope::All
+            } else {
+                strings::Scope::Home {
+                    org: org.as_deref(),
+                }
+            };
+            let done = strings::index(&mut idx, Some(&home), scope, |name, n| {
+                if !json {
+                    println!("{name}  {n} contenidos");
+                }
+            })?;
+            if done.repositories == 0 {
+                anyhow::bail!(
+                    "el índice no tiene repositorios bajo {}: `sounding scan {} --depth 2` los trae",
+                    home.display(),
+                    home.display()
+                );
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&done)?);
+            } else {
+                print!("{}", strings::indexed_text(&done));
             }
         }
         Cmd::New {
@@ -1461,7 +1727,10 @@ fn execute(cli: Cli) -> Result<()> {
         Cmd::Org { cmd } => match cmd {
             OrgCmd::Add { organization } => {
                 let dest = repocmd::destination(&idx, None)?;
-                println!("{}", repocmd::add_organization(&mut idx, &organization, &dest)?);
+                println!(
+                    "{}",
+                    repocmd::add_organization(&mut idx, &organization, &dest)?
+                );
             }
         },
         Cmd::Setting { key, value } => {
@@ -1656,6 +1925,8 @@ fn execute(cli: Cli) -> Result<()> {
                 outcome.failed.len(),
                 db.display()
             );
+            let folder = std::path::absolute(&path).unwrap_or(path);
+            strings_after(&mut idx, &db, strings::Scope::Under(&folder))?;
         }
         Cmd::Repos => {
             for r in idx.repositories()? {
@@ -1673,50 +1944,110 @@ fn execute(cli: Cli) -> Result<()> {
             let roots: Vec<PathBuf> = if let Some(name) = repo {
                 vec![PathBuf::from(resolve_repo_name(&idx, &name)?)]
             } else {
-                idx.repositories()?.into_iter().map(|r| PathBuf::from(r.root)).collect()
+                idx.repositories()?
+                    .into_iter()
+                    .map(|r| PathBuf::from(r.root))
+                    .collect()
             };
-            let mut outcome = ScanOutcome { found: roots.len(), ..ScanOutcome::default() };
+            let mut outcome = ScanOutcome {
+                found: roots.len(),
+                ..ScanOutcome::default()
+            };
             let total = roots.len();
             for (n, root) in roots.iter().enumerate() {
                 print!("[{}/{}] ", n + 1, total);
                 let read = read_repo(root, git::ScanLimits::default());
                 store_read(&mut idx, root, &read, &mut outcome)?;
                 match &read {
-                    Read::Snapshot(s) => println!("ok    {}  commits={}  files={}", root.display(), s.commits.len(), s.files.len()),
-                    Read::Unreadable(u) => println!("skip  {}  {}  {}", root.display(), u.state.as_str(), u.detail),
+                    Read::Snapshot(s) => println!(
+                        "ok    {}  commits={}  files={}",
+                        root.display(),
+                        s.commits.len(),
+                        s.files.len()
+                    ),
+                    Read::Unreadable(u) => println!(
+                        "skip  {}  {}  {}",
+                        root.display(),
+                        u.state.as_str(),
+                        u.detail
+                    ),
                     Read::Failed(e) => println!("fail  {}  {e}", root.display()),
                 }
             }
-            println!("{} repositorios refrescados, {} actualizados, {} fallidos", outcome.found, outcome.indexed, outcome.failed.len());
+            println!(
+                "{} repositorios refrescados, {} actualizados, {} fallidos",
+                outcome.found,
+                outcome.indexed,
+                outcome.failed.len()
+            );
+            match roots.as_slice() {
+                [one] => strings_after(&mut idx, &db, strings::Scope::Under(one))?,
+                _ => strings_after(&mut idx, &db, strings::Scope::All)?,
+            }
         }
         Cmd::Search { query } => {
             let q = query.trim();
-            if q.is_empty() { anyhow::bail!("escribe el texto que quieres buscar"); }
+            if q.is_empty() {
+                anyhow::bail!("escribe el texto que quieres buscar");
+            }
             for c in idx.search_commits(q, 50)? {
-                let root = idx.repositories()?.into_iter().find(|r| r.id == c.repo_id).map(|r| r.root).unwrap_or_default();
+                let root = idx
+                    .repositories()?
+                    .into_iter()
+                    .find(|r| r.id == c.repo_id)
+                    .map(|r| r.root)
+                    .unwrap_or_default();
                 println!("commit  {}  {}  {}", root, short(&c.oid), c.summary);
             }
             for f in idx.search_files(q, 50)? {
-                let root = idx.repositories()?.into_iter().find(|r| r.id == f.repo_id).map(|r| r.root).unwrap_or_default();
+                let root = idx
+                    .repositories()?
+                    .into_iter()
+                    .find(|r| r.id == f.repo_id)
+                    .map(|r| r.root)
+                    .unwrap_or_default();
                 println!("archivo {}  {}", root, f.path);
             }
         }
         Cmd::RemoveWorktree { name } => {
-            let roots = idx.repositories()?.into_iter().map(|r| PathBuf::from(r.root));
+            let roots = idx
+                .repositories()?
+                .into_iter()
+                .map(|r| PathBuf::from(r.root));
             let mut matches = Vec::<PathBuf>::new();
             for path in roots {
-                let Ok(repo) = project::worktree::main_repository(&path) else { continue };
-                let Some(root) = repo.workdir().map(Path::to_path_buf) else { continue };
-                if matches.iter().any(|p| p == &root) { continue; }
-                if project::worktree::list(&repo)?.iter().any(|f| project::worktree::matches_name(f, &name)) {
+                let Ok(repo) = project::worktree::main_repository(&path) else {
+                    continue;
+                };
+                let Some(root) = repo.workdir().map(Path::to_path_buf) else {
+                    continue;
+                };
+                if matches.iter().any(|p| p == &root) {
+                    continue;
+                }
+                if project::worktree::list(&repo)?
+                    .iter()
+                    .any(|f| project::worktree::matches_name(f, &name))
+                {
                     matches.push(root);
                 }
             }
-            if matches.len() != 1 { anyhow::bail!("{} worktrees se llaman «{name}»; usa un nombre de carpeta único", matches.len()); }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            if matches.len() != 1 {
+                anyhow::bail!(
+                    "{} worktrees se llaman «{name}»; usa un nombre de carpeta único",
+                    matches.len()
+                );
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
             let result = project::janitor::finish_named(&matches[0], &name, now)?;
-            for done in result.done { println!("quitado  {}  {}", done.class, done.what); }
-            for refused in result.refused { println!("conservado  {}  {}", refused.what, refused.reason); }
+            for done in result.done {
+                println!("quitado  {}  {}", done.class, done.what);
+            }
+            for refused in result.refused {
+                println!("conservado  {}  {}", refused.what, refused.reason);
+            }
         }
         Cmd::Duplicates { json } => {
             print!("{}", duplicates_output(&idx, json)?);
@@ -2462,8 +2793,21 @@ mod tests {
             db.as_os_str().to_owned(),
         ])
         .expect("expand slash command");
-        let shown: Vec<String> = expanded.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(shown, ["sounding", "rescan", "--repo", "repo-one", "--db", &db.to_string_lossy()]);
+        let shown: Vec<String> = expanded
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "sounding",
+                "rescan",
+                "--repo",
+                "repo-one",
+                "--db",
+                &db.to_string_lossy()
+            ]
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2487,8 +2831,23 @@ mod tests {
             db.as_os_str().to_owned(),
         ])
         .expect("expand slash command");
-        let shown: Vec<String> = expanded.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(shown, ["sounding", "worktrees", "--repo", &git::canonical_root(&root).expect("canonical").to_string_lossy(), "--db", &db.to_string_lossy()]);
+        let shown: Vec<String> = expanded
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "sounding",
+                "worktrees",
+                "--repo",
+                &git::canonical_root(&root)
+                    .expect("canonical")
+                    .to_string_lossy(),
+                "--db",
+                &db.to_string_lossy()
+            ]
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
