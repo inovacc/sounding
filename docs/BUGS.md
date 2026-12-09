@@ -1,5 +1,5 @@
 # Bugs
-<!-- rev:083 (RFC 3339) 2026-12-04T21:27:58Z -->
+<!-- rev:084 (RFC 3339) 2026-12-09T17:00:26Z -->
 
 
 Defects to fix. Limitations accepted on purpose go in [`ISSUES.md`](ISSUES.md).
@@ -149,3 +149,4 @@ branch merges.
 | BUG-126 | 2026-12-04 | Sounding did not inventory or clean the remote. `janitor` saw only local branches; no command listed the open pull requests and remote branches of the organizations, nor merged, closed or archived them. On 2026-12-04 the `capitan` and `sounding` sessions did it by hand with `gh search prs`, `gh repo list`, `gh pr create/close` and `gh api` refs: 590 non-archived repositories, 307 open pull requests (149 `copia:` drafts). A forked repository nearly got pull requests against its upstream, because `gh pr create` in a fork targets the upstream by default. **Partly fixed** by `janitor --remote` (read only, B-51 slice 1); the action is B-51 slice 2 | operator, 2026-12-04, relayed by `capitan`: «eso tiene que ser un trabajo interno de la lógica de negocio de sounding»; `%LOCALAPPDATA%\Sounding\remote-cleanup-2026-12-04.log` |
 | BUG-127 | 2026-12-04 | `sounding feature <name> --done` judges a branch against a stale `origin/<base>`: it does not fetch first. Right after warden's PR #56 was merged, `sounding feature key-origin --done` answered "la rama feat/key-origin tiene 11 commits que origin/main no tiene" and kept the branch | `warden` session report, 2026-12-04 |
 | BUG-128 | 2026-12-04 | `--repo B:\platform\inovacc\trazo` reached Sounding as `B:platforminovacctrazo` and was refused («no hay ningún repositorio»), while `feature --check` suggests exactly that path form. The backslashes are removed by the POSIX shell before Sounding sees them; Sounding's suggestion should print `org/repo` (or a quoted or forward-slash path) so it can be pasted into either shell | `trazo` session report, 2026-12-04 |
+| BUG-129 | 2026-12-09 | `main` is not formatted: `task fmt` on a clean checkout of 9811cec rewrites 23 files (`crates/app`, `cli`, `evidence`, `index`, `organize`, `project`), so `task fmt:check` and with it `task check` fail before any change, and a session that runs `task fmt` gets a diff of about 1900 lines that is not its work. Fix: one commit that formats the workspace (or a `rustfmt.toml` that matches how those files are written), then `fmt:check` in the gate | Found on `feat/ask`, 2026-12-09 |

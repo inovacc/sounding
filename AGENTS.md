@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:020 (RFC 3339) 2026-12-04T21:28:10Z -->
+<!-- rev:021 (RFC 3339) 2026-12-09T17:00:26Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -10,7 +10,9 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 - `crates/domain`: pure types (commits, diffs, insights);
 - `crates/git`: the read-only git reader (libgit2);
-- `crates/index`: the SQLite index;
+- `crates/index`: the SQLite index; its `text` module is the index of strings: the words of each distinct file
+  content (FTS5), which lead to the files and their paths through `files.blob`. `sounding strings` fills it and
+  `sounding ask "<question>"` answers from it (`crates/cli/src/strings.rs`, `ask.rs`);
 - `crates/organize`: Organizar: the decisions from the index (which repositories are one project, which copy is canonical,
   what each other copy still holds), the destination plan (`plan`) and the step that writes it (`apply`), which writes only
   under the destination tree and never a source;
