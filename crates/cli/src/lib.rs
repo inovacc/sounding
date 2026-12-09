@@ -5,6 +5,7 @@
 
 pub mod almanac;
 mod app_install;
+pub mod ask;
 pub mod newproject;
 pub mod plugin;
 pub mod remote;
@@ -320,6 +321,30 @@ enum Cmd {
     Repos,
     /// Search indexed repository names, file paths and commit messages.
     Search { query: String },
+    /// A question in plain words, answered from the code: `sounding ask "qué aplicaciones usan base64 o en qué
+    /// partes se hace encoding"` takes the terms the question asks about (`base64`, `encoding`; text between
+    /// quotes is kept whole) and names every project under the home whose HEAD holds each one, with lines, files
+    /// and `path:line`. The terms are printed first; `--term` replaces them. Matching is literal.
+    Ask {
+        question: String,
+        /// Look for exactly this instead of the question's own terms; repeat for several.
+        #[arg(long = "term", value_name = "TEXT")]
+        terms: Vec<String>,
+        /// Only this organization.
+        #[arg(long)]
+        org: Option<String>,
+        /// The home folder for this run only.
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Places listed per project and term.
+        #[arg(long, default_value_t = 3)]
+        locations: usize,
+        /// Upper and lower case differ.
+        #[arg(long)]
+        case_sensitive: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Refresh all indexed repositories, or one indexed repository by name.
     Rescan { #[arg(long)] repo: Option<String> },
     /// Repositories that are the same project, which copy to keep and what each other copy still holds:
@@ -1362,6 +1387,16 @@ fn execute(cli: Cli) -> Result<()> {
             print!("{}", newproject::projects(&home, org.as_deref(), json)?);
             if json {
                 println!();
+            }
+        }
+        Cmd::Ask { question, terms, org, home, locations, case_sensitive, json } => {
+            let home = newproject::home(&db, home)?;
+            let asked = ask::Ask { question: &question, terms: &terms, org: org.as_deref(), locations, case_sensitive };
+            let answer = ask::answer(&home, &asked)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&answer)?);
+            } else {
+                print!("{}", ask::text(&answer));
             }
         }
         Cmd::New {
