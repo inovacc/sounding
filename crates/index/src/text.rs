@@ -130,7 +130,8 @@ impl Index {
     pub fn save_text(&mut self, batch: &[(String, Option<String>)]) -> Result<(), IndexError> {
         let tx = self.conn.transaction()?;
         {
-            let mut blob = tx.prepare("INSERT OR IGNORE INTO text_blobs (blob, read) VALUES (?1, ?2)")?;
+            let mut blob =
+                tx.prepare("INSERT OR IGNORE INTO text_blobs (blob, read) VALUES (?1, ?2)")?;
             let mut body = tx.prepare("INSERT INTO text_terms (rowid, body) VALUES (?1, ?2)")?;
             for (id, text) in batch {
                 let text = text.as_deref().filter(|t| !t.is_empty());
@@ -170,7 +171,12 @@ impl Index {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(read), 0), COALESCE(SUM(1 - read), 0) FROM text_blobs",
             [],
-            |r| Ok((r.get::<_, i64>(0)?.cast_unsigned(), r.get::<_, i64>(1)?.cast_unsigned())),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.cast_unsigned(),
+                    r.get::<_, i64>(1)?.cast_unsigned(),
+                ))
+            },
         )?)
     }
 }
@@ -198,7 +204,10 @@ mod tests {
     #[test]
     fn a_term_asks_for_each_of_its_words() {
         assert_eq!(match_query("Base64").as_deref(), Some("\"base64\""));
-        assert_eq!(match_query("serde_json").as_deref(), Some("\"serde\" AND \"json\""));
+        assert_eq!(
+            match_query("serde_json").as_deref(),
+            Some("\"serde\" AND \"json\"")
+        );
         assert_eq!(match_query("a \"b\" OR *").as_deref(), Some("\"or\""));
         for nothing in ["", "-", "\"", "a", "* ( )"] {
             assert_eq!(match_query(nothing), None, "{nothing:?}");
@@ -206,7 +215,8 @@ mod tests {
     }
 
     #[test]
-    fn a_word_leads_to_every_file_with_that_content_and_a_content_is_stored_once() -> Result<(), IndexError> {
+    fn a_word_leads_to_every_file_with_that_content_and_a_content_is_stored_once()
+    -> Result<(), IndexError> {
         let mut idx = Index::open_in_memory()?;
         idx.conn.execute_batch(
             "INSERT INTO repositories (id, root, commits_truncated, scanned_at) VALUES (1, 'C:/one', 0, 0), (2, 'C:/two', 0, 0);
@@ -231,7 +241,10 @@ mod tests {
         );
         assert_eq!(idx.text_files(&q("BASE64ENCODE"))?.len(), 2);
         assert!(idx.text_files(&q("other"))?.is_empty());
-        assert!(idx.text_files(&q("base"))?.is_empty(), "a whole word, not a prefix");
+        assert!(
+            idx.text_files(&q("base"))?.is_empty(),
+            "a whole word, not a prefix"
+        );
         Ok(())
     }
 }

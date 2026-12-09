@@ -59,7 +59,10 @@ fn placed(idx: &Index, home: &Path, org: Option<&str>) -> Result<Vec<Placed>> {
         // The same tail with the letters as written: the lower-cased key has the same length only for ASCII, so the
         // tail is taken by its parts, not by byte offset.
         let depth = rest_key.split('/').count();
-        let parts: Vec<&str> = shown.trim_end_matches('/').rsplitn(depth + 1, '/').collect();
+        let parts: Vec<&str> = shown
+            .trim_end_matches('/')
+            .rsplitn(depth + 1, '/')
+            .collect();
         let mut parts: Vec<&str> = parts.into_iter().take(depth).collect();
         parts.reverse();
         let [o, name, inner @ ..] = parts.as_slice() else {
@@ -298,8 +301,10 @@ pub fn answer(idx: &Index, home: &Path, ask: &Ask<'_>) -> Result<Answer> {
                         .entry(p.split_once('/').map_or(".", |(first, _)| first))
                         .or_insert(0) += 1;
                 }
-                let mut folders: Vec<(String, u64)> =
-                    folders.into_iter().map(|(f, n)| (f.to_owned(), n)).collect();
+                let mut folders: Vec<(String, u64)> = folders
+                    .into_iter()
+                    .map(|(f, n)| (f.to_owned(), n))
+                    .collect();
                 folders.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 folders.truncate(TOP_FOLDERS);
                 let count = paths.len() as u64;
@@ -313,7 +318,11 @@ pub fn answer(idx: &Index, home: &Path, ask: &Ask<'_>) -> Result<Answer> {
                 }
             })
             .collect();
-        hits.sort_by(|a, b| b.files.cmp(&a.files).then_with(|| a.project.cmp(&b.project)));
+        hits.sort_by(|a, b| {
+            b.files
+                .cmp(&a.files)
+                .then_with(|| a.project.cmp(&b.project))
+        });
         answers.push(TermAnswer {
             term: term.clone(),
             query,
@@ -360,7 +369,12 @@ pub fn text(a: &Answer) -> String {
             t.hits.len(),
             t.files
         ));
-        let width = t.hits.iter().map(|h| h.project.chars().count()).max().unwrap_or(0);
+        let width = t
+            .hits
+            .iter()
+            .map(|h| h.project.chars().count())
+            .max()
+            .unwrap_or(0);
         for h in &t.hits {
             let folders: Vec<String> = h.folders.iter().map(|(f, n)| format!("{f} {n}")).collect();
             out.push_str(&format!(
@@ -400,9 +414,12 @@ mod tests {
             index.add_path(Path::new(rel)).expect("add");
         }
         index.write().expect("write index");
-        let tree = repo.find_tree(index.write_tree().expect("tree")).expect("find tree");
+        let tree = repo
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("find tree");
         let sig = git2::Signature::now("test", "test@example.invalid").expect("signature");
-        repo.commit(Some("HEAD"), &sig, &sig, "test", &tree, &[]).expect("commit");
+        repo.commit(Some("HEAD"), &sig, &sig, "test", &tree, &[])
+            .expect("commit");
         let snap = git::snapshot(dir, git::ScanLimits::default()).expect("snapshot");
         idx.save_snapshot(&snap).expect("save");
     }
@@ -421,13 +438,33 @@ mod tests {
         repo(
             &mut idx,
             &home.join("acme").join("one"),
-            &[("src/a.rs", shared), ("docs/n.md", b"encoding of text\n"), ("img.bin", &binary)],
+            &[
+                ("src/a.rs", shared),
+                ("docs/n.md", b"encoding of text\n"),
+                ("img.bin", &binary),
+            ],
         );
         // A repository nested in a project: its files count for the project, under where it sits.
-        repo(&mut idx, &home.join("acme").join("one").join("shared").join("net"), &[("lib.rs", shared)]);
-        repo(&mut idx, &home.join("acme").join("two"), &[("main.go", b"import \"encoding/base64\"\n")]);
-        repo(&mut idx, &home.join("worktrees").join("acme_one_x"), &[("src/a.rs", shared)]);
-        repo(&mut idx, &home.join("other").join("three"), &[("x.txt", b"nothing here\n")]);
+        repo(
+            &mut idx,
+            &home.join("acme").join("one").join("shared").join("net"),
+            &[("lib.rs", shared)],
+        );
+        repo(
+            &mut idx,
+            &home.join("acme").join("two"),
+            &[("main.go", b"import \"encoding/base64\"\n")],
+        );
+        repo(
+            &mut idx,
+            &home.join("worktrees").join("acme_one_x"),
+            &[("src/a.rs", shared)],
+        );
+        repo(
+            &mut idx,
+            &home.join("other").join("three"),
+            &[("x.txt", b"nothing here\n")],
+        );
 
         let ask = Ask {
             question: "que aplicaciones usan base64 o en que partes se hace encoding",
@@ -443,30 +480,79 @@ mod tests {
         assert!(before.answers.iter().all(|t| t.hits.is_empty()));
 
         let mut told = Vec::new();
-        let done = index(&mut idx, &home, None, |name, n| told.push((name.to_owned(), n))).expect("index");
+        let done = index(&mut idx, &home, None, |name, n| {
+            told.push((name.to_owned(), n))
+        })
+        .expect("index");
         // Four distinct text contents (the shared one once), one binary; the worktrees folder is not a project.
-        assert_eq!((done.repositories, done.read, done.skipped, done.gone), (4, 4, 1, 0));
-        assert_eq!(told, [("acme/one".to_owned(), 2), ("acme/two".to_owned(), 1), ("other/three".to_owned(), 1)]);
+        assert_eq!(
+            (done.repositories, done.read, done.skipped, done.gone),
+            (4, 4, 1, 0)
+        );
+        assert_eq!(
+            told,
+            [
+                ("acme/one".to_owned(), 2),
+                ("acme/two".to_owned(), 1),
+                ("other/three".to_owned(), 1)
+            ]
+        );
         let again = index(&mut idx, &home, None, |_, _| panic!("nothing new")).expect("index");
-        assert_eq!((again.read, again.total_read, again.total_skipped), (0, 4, 1));
+        assert_eq!(
+            (again.read, again.total_read, again.total_skipped),
+            (0, 4, 1)
+        );
 
         let a = answer(&idx, &home, &ask).expect("answer");
         assert_eq!(a.pending, 0);
         let b64 = &a.answers[0];
         assert_eq!(b64.query.as_deref(), Some("\"base64\""));
-        let found: Vec<(&str, u64)> = b64.hits.iter().map(|h| (h.project.as_str(), h.files)).collect();
-        assert_eq!(found, [("acme/one", 2), ("acme/two", 1)], "the camel-case part and the nested repository");
+        let found: Vec<(&str, u64)> = b64
+            .hits
+            .iter()
+            .map(|h| (h.project.as_str(), h.files))
+            .collect();
+        assert_eq!(
+            found,
+            [("acme/one", 2), ("acme/two", 1)],
+            "the camel-case part and the nested repository"
+        );
         assert_eq!(b64.hits[0].paths, ["shared/net/lib.rs"]);
-        assert_eq!(b64.hits[0].folders, [("shared".to_owned(), 1), ("src".to_owned(), 1)]);
-        let enc: Vec<&str> = a.answers[1].hits.iter().map(|h| h.project.as_str()).collect();
+        assert_eq!(
+            b64.hits[0].folders,
+            [("shared".to_owned(), 1), ("src".to_owned(), 1)]
+        );
+        let enc: Vec<&str> = a.answers[1]
+            .hits
+            .iter()
+            .map(|h| h.project.as_str())
+            .collect();
         assert_eq!(enc, ["acme/one", "acme/two"]);
         let shown = text(&a);
         assert!(shown.contains("base64: 2 proyectos, 3 archivos"), "{shown}");
 
-        let only = answer(&idx, &home, &Ask { org: Some("OTHER"), ..ask.clone() }).expect("answer");
+        let only = answer(
+            &idx,
+            &home,
+            &Ask {
+                org: Some("OTHER"),
+                ..ask.clone()
+            },
+        )
+        .expect("answer");
         assert_eq!(only.projects, 1);
         assert!(only.answers[0].hits.is_empty());
-        assert!(answer(&idx, &home, &Ask { org: Some("nobody"), ..ask }).is_err());
+        assert!(
+            answer(
+                &idx,
+                &home,
+                &Ask {
+                    org: Some("nobody"),
+                    ..ask
+                }
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(home);
     }
 }
