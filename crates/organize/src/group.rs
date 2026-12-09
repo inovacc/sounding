@@ -852,12 +852,30 @@ mod tests {
     #[test]
     fn a_copy_under_a_folder_of_repositories_is_canonical_before_a_fuller_one_elsewhere() {
         let rows = [
-            row(1, "C:/Users/u/Downloads/omni", Some(ORIGIN), Some("c5"), Some("c1")),
-            row(2, r"D:\repos\org\omni", Some(ORIGIN), Some("c2"), Some("c1")),
+            row(
+                1,
+                "C:/Users/u/Downloads/omni",
+                Some(ORIGIN),
+                Some("c5"),
+                Some("c1"),
+            ),
+            row(
+                2,
+                r"D:\repos\org\omni",
+                Some(ORIGIN),
+                Some("c2"),
+                Some("c1"),
+            ),
         ];
         let histories = || {
             vec![
-                (1, hist(chain(&["c1", "c2", "c3", "c4", "c5"], 10), &[("main", "c5")])),
+                (
+                    1,
+                    hist(
+                        chain(&["c1", "c2", "c3", "c4", "c5"], 10),
+                        &[("main", "c5")],
+                    ),
+                ),
                 (2, hist(chain(&["c1", "c2"], 10), &[("main", "c2")])),
             ]
         };
@@ -869,15 +887,29 @@ mod tests {
         let prefer = [PathBuf::from(r"B:\platform"), PathBuf::from("d:/repos/")];
         let map: HashMap<i64, History> = histories().into_iter().collect();
         let report = group_preferring(&rows, "2026-12-03T00:00:00Z".to_owned(), 2, &prefer, |r| {
-            map.get(&r.id).cloned().ok_or(format!("no history for {}", r.root))
+            map.get(&r.id)
+                .cloned()
+                .ok_or(format!("no history for {}", r.root))
         })
         .expect("group");
         assert_eq!(the_project(&report).canonical, r"D:\repos\org\omni");
-        assert_eq!(preferred_rank(r"b:\Platform\a\b", &prefer), 0, "the working folder first, any case");
-        assert_eq!(preferred_rank(r"D:\repos2\x", &prefer), 2, "a sibling with the same prefix is not inside");
+        assert_eq!(
+            preferred_rank(r"b:\Platform\a\b", &prefer),
+            0,
+            "the working folder first, any case"
+        );
+        assert_eq!(
+            preferred_rank(r"D:\repos2\x", &prefer),
+            2,
+            "a sibling with the same prefix is not inside"
+        );
         assert_eq!(preferred_rank(r"D:\repos", &prefer), 1, "the folder itself");
         let doubled = [PathBuf::from(r"D:\work\\repos")];
-        assert_eq!(preferred_rank(r"D:\work\repos\org\repo", &doubled), 0, "a repeated separator");
+        assert_eq!(
+            preferred_rank(r"D:\work\repos\org\repo", &doubled),
+            0,
+            "a repeated separator"
+        );
     }
 
     #[test]

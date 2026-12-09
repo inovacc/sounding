@@ -1248,12 +1248,14 @@ pub(crate) fn run_tool(
             args["path"].as_str().unwrap_or_default(),
             args["depth"].as_u64(),
         ),
-        "request_evidence" => {
-            crate::evidence_tools::request_evidence(&app.state::<crate::AppState>().index_path, args)
-        }
-        "check_coherence" => {
-            crate::evidence_tools::check_coherence(&app.state::<crate::AppState>().index_path, repositories)
-        }
+        "request_evidence" => crate::evidence_tools::request_evidence(
+            &app.state::<crate::AppState>().index_path,
+            args,
+        ),
+        "check_coherence" => crate::evidence_tools::check_coherence(
+            &app.state::<crate::AppState>().index_path,
+            repositories,
+        ),
         "duplicates_report" => {
             crate::organize_tools::duplicates_report(&app.state::<crate::AppState>().index)
         }

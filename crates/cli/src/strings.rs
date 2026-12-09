@@ -603,9 +603,12 @@ mod tests {
         assert!(before.answers.iter().all(|t| t.hits.is_empty()));
 
         let mut told = Vec::new();
-        let done = index(&mut idx, Some(&home), Scope::Home { org: None }, |name, n| {
-            told.push((name.to_owned(), n))
-        })
+        let done = index(
+            &mut idx,
+            Some(&home),
+            Scope::Home { org: None },
+            |name, n| told.push((name.to_owned(), n)),
+        )
         .expect("index");
         // Four distinct text contents (the shared one once), one binary; the worktrees folder is not a project.
         assert_eq!(
@@ -721,8 +724,13 @@ mod tests {
             .find(|h| h.project.ends_with("-outside/lib"))
             .expect("the repository outside the home");
         assert_eq!(out_hit.paths, ["enc.py:1"]);
-        let nothing = index(&mut idx, None, Scope::Under(&home.join("nowhere")), |_, _| {})
-            .expect("index");
+        let nothing = index(
+            &mut idx,
+            None,
+            Scope::Under(&home.join("nowhere")),
+            |_, _| {},
+        )
+        .expect("index");
         assert_eq!(nothing.repositories, 0);
 
         assert_eq!(first_line(b"a\nB64 x\n", "b64"), Some(2));

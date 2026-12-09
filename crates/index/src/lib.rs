@@ -1938,16 +1938,34 @@ mod tests {
     #[test]
     fn several_settings_are_written_together_or_not_at_all() -> Result<(), IndexError> {
         let idx = Index::open_in_memory()?;
-        idx.set_settings(&[(SETTING_DESTINATION, r"D:\repos"), (SETTING_WORKSPACE, r"B:\platform")])?;
-        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
-        assert_eq!(idx.setting(SETTING_WORKSPACE)?.as_deref(), Some(r"B:\platform"));
+        idx.set_settings(&[
+            (SETTING_DESTINATION, r"D:\repos"),
+            (SETTING_WORKSPACE, r"B:\platform"),
+        ])?;
+        assert_eq!(
+            idx.setting(SETTING_DESTINATION)?.as_deref(),
+            Some(r"D:\repos")
+        );
+        assert_eq!(
+            idx.setting(SETTING_WORKSPACE)?.as_deref(),
+            Some(r"B:\platform")
+        );
         // The second write fails (a trigger refuses it): the first one is rolled back with it.
         idx.conn.execute_batch(
             "CREATE TEMP TRIGGER refuse_insert BEFORE INSERT ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;
              CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;",
         )?;
-        assert!(idx.set_settings(&[(SETTING_DESTINATION, r"E:\other"), (SETTING_WORKSPACE, r"E:\work")]).is_err());
-        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
+        assert!(
+            idx.set_settings(&[
+                (SETTING_DESTINATION, r"E:\other"),
+                (SETTING_WORKSPACE, r"E:\work")
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            idx.setting(SETTING_DESTINATION)?.as_deref(),
+            Some(r"D:\repos")
+        );
         Ok(())
     }
 

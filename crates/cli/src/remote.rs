@@ -19,7 +19,8 @@ fn gh_json(args: &[&str]) -> Result<Value, String> {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(err.lines().next().unwrap_or("gh failed").trim().to_owned());
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("gh answered something that is not JSON: {e}"))
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("gh answered something that is not JSON: {e}"))
 }
 
 /// `gh api --paginate` prints one JSON array per page back to back; this joins them.
@@ -57,28 +58,35 @@ impl Source for Gh {
     fn branches(&self, repo: &str) -> Result<Vec<(String, String)>, String> {
         Ok(gh_pages(&format!("repos/{repo}/branches?per_page=100"))?
             .iter()
-            .filter_map(|b| Some((b["name"].as_str()?.to_owned(), b["commit"]["sha"].as_str()?.to_owned())))
+            .filter_map(|b| {
+                Some((
+                    b["name"].as_str()?.to_owned(),
+                    b["commit"]["sha"].as_str()?.to_owned(),
+                ))
+            })
             .collect())
     }
 
     fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>, String> {
-        Ok(gh_pages(&format!("repos/{repo}/pulls?state=open&per_page=100"))?
-            .iter()
-            .filter_map(|p| {
-                Some(OpenPr {
-                    number: p["number"].as_u64()?,
-                    // a pull request from another repository's branch has a head this repository does not hold
-                    head: if p["head"]["repo"]["full_name"].as_str() == Some(repo) {
-                        p["head"]["ref"].as_str()?.to_owned()
-                    } else {
-                        String::new()
-                    },
-                    draft: p["draft"].as_bool().unwrap_or(false),
-                    title: p["title"].as_str().unwrap_or_default().to_owned(),
-                    base: p["base"]["ref"].as_str().unwrap_or_default().to_owned(),
+        Ok(
+            gh_pages(&format!("repos/{repo}/pulls?state=open&per_page=100"))?
+                .iter()
+                .filter_map(|p| {
+                    Some(OpenPr {
+                        number: p["number"].as_u64()?,
+                        // a pull request from another repository's branch has a head this repository does not hold
+                        head: if p["head"]["repo"]["full_name"].as_str() == Some(repo) {
+                            p["head"]["ref"].as_str()?.to_owned()
+                        } else {
+                            String::new()
+                        },
+                        draft: p["draft"].as_bool().unwrap_or(false),
+                        title: p["title"].as_str().unwrap_or_default().to_owned(),
+                        base: p["base"]["ref"].as_str().unwrap_or_default().to_owned(),
+                    })
                 })
-            })
-            .collect())
+                .collect(),
+        )
     }
 
     fn ahead(&self, repo: &str, base: &str, sha: &str) -> Result<Option<u64>, String> {
@@ -114,7 +122,11 @@ pub fn org_repos(org: &str) -> Result<Vec<String>, String> {
         "nameWithOwner",
     ])?;
     Ok(v.as_array()
-        .map(|a| a.iter().filter_map(|r| r["nameWithOwner"].as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| r["nameWithOwner"].as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default())
 }
 
@@ -192,7 +204,8 @@ use std::io::Write as _;
 
 /// Where every tip is written before anything on the remote changes.
 fn log_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let base =
+        std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
     base.join("Sounding").join("remote-janitor.log")
 }
 
@@ -223,20 +236,38 @@ fn gh_ok(args: &[&str]) -> Result<Value, String> {
 
 fn delete_branch(repo: &str, name: &str) -> Result<(), String> {
     let st = Command::new("gh")
-        .args(["api", "-X", "DELETE", &format!("repos/{repo}/git/refs/heads/{name}")])
+        .args([
+            "api",
+            "-X",
+            "DELETE",
+            &format!("repos/{repo}/git/refs/heads/{name}"),
+        ])
         .output()
         .map_err(|e| format!("gh: {e}"))?;
     if st.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&st.stderr).lines().next().unwrap_or("delete failed").to_owned())
+        Err(String::from_utf8_lossy(&st.stderr)
+            .lines()
+            .next()
+            .unwrap_or("delete failed")
+            .to_owned())
     }
 }
 
 /// Keeps a branch's tip as `archive/<name>`, checks the tag is there, then deletes the branch.
 fn tag_then_delete(repo: &str, row: &BranchRow) -> Result<(), String> {
     let tag = format!("refs/tags/archive/{}", row.name);
-    let _ = gh_ok(&["api", "-X", "POST", &format!("repos/{repo}/git/refs"), "-f", &format!("ref={tag}"), "-f", &format!("sha={}", row.tip)]);
+    let _ = gh_ok(&[
+        "api",
+        "-X",
+        "POST",
+        &format!("repos/{repo}/git/refs"),
+        "-f",
+        &format!("ref={tag}"),
+        "-f",
+        &format!("sha={}", row.tip),
+    ]);
     let got = gh_ok(&["api", &format!("repos/{repo}/git/{tag}")])?;
     if got["object"]["sha"].as_str() != Some(row.tip.as_str()) {
         return Err(format!("the tag {tag} does not point at {}", row.tip));
@@ -244,10 +275,22 @@ fn tag_then_delete(repo: &str, row: &BranchRow) -> Result<(), String> {
     delete_branch(repo, &row.name)
 }
 
-fn retarget_children(repo: &str, prs: &[OpenPr], branch: &str, default_branch: &str) -> Result<usize, String> {
+fn retarget_children(
+    repo: &str,
+    prs: &[OpenPr],
+    branch: &str,
+    default_branch: &str,
+) -> Result<usize, String> {
     let mut n = 0;
     for child in prs.iter().filter(|p| p.base == branch) {
-        gh_ok(&["api", "-X", "PATCH", &format!("repos/{repo}/pulls/{}", child.number), "-f", &format!("base={default_branch}")])?;
+        gh_ok(&[
+            "api",
+            "-X",
+            "PATCH",
+            &format!("repos/{repo}/pulls/{}", child.number),
+            "-f",
+            &format!("base={default_branch}"),
+        ])?;
         n += 1;
     }
     Ok(n)
@@ -263,20 +306,35 @@ fn pr_check(repo: &str, number: u64) -> Result<(PrCheck, String), String> {
         v = gh_ok(&["api", &format!("repos/{repo}/pulls/{number}")])?;
     }
     let sha = v["head"]["sha"].as_str().unwrap_or_default().to_owned();
-    let runs = gh_ok(&["api", &format!("repos/{repo}/commits/{sha}/check-runs?per_page=100")])?;
+    let runs = gh_ok(&[
+        "api",
+        &format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+    ])?;
     let status = gh_ok(&["api", &format!("repos/{repo}/commits/{sha}/status")])?;
     let mut states: Vec<&str> = runs["check_runs"]
         .as_array()
-        .map(|a| a.iter().map(|r| r["conclusion"].as_str().unwrap_or("pending")).collect())
+        .map(|a| {
+            a.iter()
+                .map(|r| r["conclusion"].as_str().unwrap_or("pending"))
+                .collect()
+        })
         .unwrap_or_default();
     if status["total_count"].as_u64().unwrap_or(0) > 0 {
         states.push(status["state"].as_str().unwrap_or("pending"));
     }
     let ci = if states.is_empty() {
         Ci::None
-    } else if states.iter().any(|s| matches!(*s, "failure" | "error" | "cancelled" | "timed_out" | "action_required")) {
+    } else if states.iter().any(|s| {
+        matches!(
+            *s,
+            "failure" | "error" | "cancelled" | "timed_out" | "action_required"
+        )
+    }) {
         Ci::Failed
-    } else if states.iter().any(|s| matches!(*s, "pending" | "queued" | "in_progress")) {
+    } else if states
+        .iter()
+        .any(|s| matches!(*s, "pending" | "queued" | "in_progress"))
+    {
         Ci::Pending
     } else {
         Ci::Passed
@@ -293,7 +351,10 @@ fn pr_check(repo: &str, number: u64) -> Result<(PrCheck, String), String> {
 
 /// The leak scanner over the pull request's diff; a scan that cannot run counts as a finding.
 fn diff_has_secret(repo: &str, number: u64) -> bool {
-    let Ok(diff) = Command::new("gh").args(["pr", "diff", &number.to_string(), "-R", repo]).output() else {
+    let Ok(diff) = Command::new("gh")
+        .args(["pr", "diff", &number.to_string(), "-R", repo])
+        .output()
+    else {
         return true;
     };
     if !diff.status.success() {
@@ -320,8 +381,18 @@ fn open_pr(repo: &str, branch: &str, base: &str, ahead: Option<u64>) -> Result<O
         ahead.unwrap_or(0)
     );
     let v = gh_ok(&[
-        "api", "-X", "POST", &format!("repos/{repo}/pulls"),
-        "-f", &format!("title=merge: {branch}"), "-f", &format!("head={branch}"), "-f", &format!("base={base}"), "-f", &format!("body={body}"),
+        "api",
+        "-X",
+        "POST",
+        &format!("repos/{repo}/pulls"),
+        "-f",
+        &format!("title=merge: {branch}"),
+        "-f",
+        &format!("head={branch}"),
+        "-f",
+        &format!("base={base}"),
+        "-f",
+        &format!("body={body}"),
     ])?;
     if v["base"]["repo"]["full_name"].as_str() != Some(repo) {
         return Err("the pull request was not opened in this repository".to_owned());
@@ -352,7 +423,10 @@ pub struct Applied {
 /// Applies the rule to one repository, read again first.
 #[must_use]
 pub fn apply_repo(repo: &str) -> Applied {
-    let mut out = Applied { repo: repo.to_owned(), ..Applied::default() };
+    let mut out = Applied {
+        repo: repo.to_owned(),
+        ..Applied::default()
+    };
     let inv = match project::remote::inventory(&Gh, repo) {
         Ok(inv) => inv,
         Err(e) => {
@@ -361,7 +435,8 @@ pub fn apply_repo(repo: &str) -> Applied {
         }
     };
     if inv.archived {
-        out.listed.push((repo.to_owned(), "archivado: solo lectura".to_owned()));
+        out.listed
+            .push((repo.to_owned(), "archivado: solo lectura".to_owned()));
         return out;
     }
     let base = inv.default_branch.clone();
@@ -373,7 +448,10 @@ pub fn apply_repo(repo: &str) -> Applied {
     };
     if inv.fork {
         for row in &inv.branches {
-            step(&mut out, log(&format!("{repo} {} {} {:?}", row.name, row.tip, row.class)));
+            step(
+                &mut out,
+                log(&format!("{repo} {} {} {:?}", row.name, row.tip, row.class)),
+            );
             match row.class {
                 BranchClass::Upstream => match delete_branch(repo, &row.name) {
                     Ok(()) => out.deleted.push(row.name.clone()),
@@ -388,7 +466,11 @@ pub fn apply_repo(repo: &str) -> Applied {
         return out;
     }
     // a pull request for every branch with work and none
-    for row in inv.branches.iter().filter(|r| r.class == BranchClass::NeedsPr) {
+    for row in inv
+        .branches
+        .iter()
+        .filter(|r| r.class == BranchClass::NeedsPr)
+    {
         match open_pr(repo, &row.name, &base, row.ahead) {
             Ok(pr) => {
                 out.opened.push(pr.number);
@@ -406,9 +488,14 @@ pub fn apply_repo(repo: &str) -> Applied {
             }
         };
         match project::remote::verdict(&pr, &base, &check) {
-            Verdict::List(reason) => out.listed.push((format!("#{} {}", pr.number, pr.head), reason)),
+            Verdict::List(reason) => out
+                .listed
+                .push((format!("#{} {}", pr.number, pr.head), reason)),
             Verdict::Merge => {
-                step(&mut out, log(&format!("{repo} #{} {} {sha} merge", pr.number, pr.head)));
+                step(
+                    &mut out,
+                    log(&format!("{repo} #{} {} {sha} merge", pr.number, pr.head)),
+                );
                 match retarget_children(repo, &prs, &pr.head, &base) {
                     Ok(n) => out.retargeted += n,
                     Err(e) => {
@@ -417,8 +504,14 @@ pub fn apply_repo(repo: &str) -> Applied {
                     }
                 }
                 let merged = gh_ok(&[
-                    "api", "-X", "PUT", &format!("repos/{repo}/pulls/{}/merge", pr.number),
-                    "-f", "merge_method=merge", "-f", &format!("sha={sha}"),
+                    "api",
+                    "-X",
+                    "PUT",
+                    &format!("repos/{repo}/pulls/{}/merge", pr.number),
+                    "-f",
+                    "merge_method=merge",
+                    "-f",
+                    &format!("sha={sha}"),
                 ]);
                 match merged {
                     Ok(_) => {
@@ -436,7 +529,10 @@ pub fn apply_repo(repo: &str) -> Applied {
     for row in &inv.branches {
         match row.class {
             BranchClass::InBase => {
-                step(&mut out, log(&format!("{repo} {} {} in-base", row.name, row.tip)));
+                step(
+                    &mut out,
+                    log(&format!("{repo} {} {} in-base", row.name, row.tip)),
+                );
                 match retarget_children(repo, &prs, &row.name, &base) {
                     Ok(n) => out.retargeted += n,
                     Err(e) => {
@@ -450,7 +546,10 @@ pub fn apply_repo(repo: &str) -> Applied {
                 }
             }
             BranchClass::Unrelated => {
-                step(&mut out, log(&format!("{repo} {} {} unrelated", row.name, row.tip)));
+                step(
+                    &mut out,
+                    log(&format!("{repo} {} {} unrelated", row.name, row.tip)),
+                );
                 match tag_then_delete(repo, row) {
                     Ok(()) => out.tagged.push(row.name.clone()),
                     Err(e) => out.errors.push(format!("{}: {e}", row.name)),

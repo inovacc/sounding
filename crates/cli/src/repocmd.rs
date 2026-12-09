@@ -247,7 +247,11 @@ pub fn organization_owner(input: &str) -> Result<String> {
             bail!("usa el perfil de la organización, por ejemplo https://github.com/usestrix");
         }
         path
-    } else if value.contains("://") || value.contains('/') || value.contains('?') || value.contains('#') {
+    } else if value.contains("://")
+        || value.contains('/')
+        || value.contains('?')
+        || value.contains('#')
+    {
         bail!("solo se aceptan nombres de organización o perfiles https://github.com/<org>");
     } else {
         value
@@ -256,7 +260,9 @@ pub fn organization_owner(input: &str) -> Result<String> {
     let valid = (1..=39).contains(&bytes.len())
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
         && !owner.contains("--");
     if !valid {
         bail!("«{input}» no es un nombre válido de organización de GitHub");
@@ -291,7 +297,10 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
         })
         .collect();
     let private = repositories.iter().filter(|repo| repo.is_private).count();
-    let public: Vec<_> = repositories.into_iter().filter(|repo| !repo.is_private).collect();
+    let public: Vec<_> = repositories
+        .into_iter()
+        .filter(|repo| !repo.is_private)
+        .collect();
     if public.is_empty() {
         return Ok(format!(
             "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
@@ -303,7 +312,10 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
     let mut failures = Vec::new();
     for remote in public {
         let Ok(repo) = github::repo::parse_clone_target(&remote.name_with_owner, "") else {
-            failures.push(format!("{}: no se pudo interpretar el nombre", remote.name_with_owner));
+            failures.push(format!(
+                "{}: no se pudo interpretar el nombre",
+                remote.name_with_owner
+            ));
             continue;
         };
         match clone_target(idx, &repo, &client, dest) {
@@ -406,12 +418,19 @@ fn retarget_origin(url: &str, to: &str) -> Option<String> {
     let rest = url.get(host..)?;
     rest.chars().next().filter(|c| matches!(c, '/' | ':'))?;
     let owner = rest[1..].find('/')?;
-    Some(format!("{}{}{to}{}", &url[..host], &rest[..1], &rest[1 + owner..]))
+    Some(format!(
+        "{}{}{to}{}",
+        &url[..host],
+        &rest[..1],
+        &rest[1 + owner..]
+    ))
 }
 
 /// The lowercase, backslash form of `p`, for comparing roots the way Windows does.
 fn folded(p: &str) -> String {
-    p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    p.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 /// Whether `path` is `root` or inside it.
@@ -597,8 +616,8 @@ pub fn move_repo(
         ));
         0
     });
-    if let Err(e) = git2::Repository::open(&new)
-        .and_then(|r| r.remote_set_url("origin", &new_origin))
+    if let Err(e) =
+        git2::Repository::open(&new).and_then(|r| r.remote_set_url("origin", &new_origin))
     {
         failed.push(format!(
             "origin: {e}; se repara con `git -C {} remote set-url origin {new_origin}`",
@@ -659,11 +678,7 @@ pub fn move_repo(
         );
     }
     if !failed.is_empty() {
-        let _ = write!(
-            s,
-            "\n  pasos que fallaron:\n    {}",
-            failed.join("\n    ")
-        );
+        let _ = write!(s, "\n  pasos que fallaron:\n    {}", failed.join("\n    "));
     }
     Ok(s)
 }
@@ -825,15 +840,17 @@ mod tests {
         // a tracked file that mentions the old address, committed so the tree is clean
         std::fs::write(old.join("a.txt"), "see acme/tool\n").expect("write");
         {
-        let repo = Repository::open(&old).expect("open");
-        let mut ix = repo.index().expect("ix");
-        ix.add_path(Path::new("a.txt")).expect("add");
-        ix.write().expect("write");
-        let tree = repo.find_tree(ix.write_tree().expect("tree")).expect("tree");
-        let parent = repo.head().expect("head").peel_to_commit().expect("c");
-        let sig = Signature::now("t", "t@t").expect("sig");
-        repo.commit(Some("HEAD"), &sig, &sig, "b", &tree, &[&parent])
-            .expect("commit");
+            let repo = Repository::open(&old).expect("open");
+            let mut ix = repo.index().expect("ix");
+            ix.add_path(Path::new("a.txt")).expect("add");
+            ix.write().expect("write");
+            let tree = repo
+                .find_tree(ix.write_tree().expect("tree"))
+                .expect("tree");
+            let parent = repo.head().expect("head").peel_to_commit().expect("c");
+            let sig = Signature::now("t", "t@t").expect("sig");
+            repo.commit(Some("HEAD"), &sig, &sig, "b", &tree, &[&parent])
+                .expect("commit");
         }
         crate::sessions::run(
             &idx,
@@ -936,8 +953,8 @@ mod tests {
     }
 
     fn session_dirs(idx: &Index) -> std::collections::BTreeMap<String, String> {
-        let text = crate::sessions::run(idx, crate::sessions::Action::List { json: true })
-            .expect("list");
+        let text =
+            crate::sessions::run(idx, crate::sessions::Action::List { json: true }).expect("list");
         let rows: Vec<serde_json::Value> = serde_json::from_str(&text).expect("json");
         rows.iter()
             .filter(|r| r["saved"] == true)
@@ -1010,13 +1027,20 @@ mod tests {
         let mut idx = Index::open_in_memory().expect("index");
         indexed(&mut idx, &old, "https://github.com/acme/tool.git");
         std::fs::write(old.join(".git").join("info").join("exclude"), "sub\n").expect("exclude");
-        indexed(&mut idx, &old.join("sub"), "https://github.com/acme/sub.git");
+        indexed(
+            &mut idx,
+            &old.join("sub"),
+            "https://github.com/acme/sub.git",
+        );
         assert_eq!(roots(&idx).len(), 2);
         move_repo(&mut idx, "acme/tool", "beta", false, &Fake::new(false)).expect("moved");
         let held: Vec<String> = roots(&idx).iter().map(|r| folded(r)).collect();
         assert_eq!(held.len(), 2, "{held:?}");
         assert!(held.iter().all(|r| r.contains(r"beta\tool")), "{held:?}");
-        assert!(held.iter().any(|r| r.ends_with(r"beta\tool\sub")), "{held:?}");
+        assert!(
+            held.iter().any(|r| r.ends_with(r"beta\tool\sub")),
+            "{held:?}"
+        );
     }
 
     #[test]

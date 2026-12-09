@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{EvidenceError, Node, Origin, Store};
 
@@ -70,10 +70,17 @@ pub struct Mentions {
 /// When the store cannot be read or written.
 pub fn link_mentions(store: &mut Store) -> Result<Mentions, EvidenceError> {
     let texts = store.texts()?;
-    let mut m = Mentions { records_read: texts.len(), relations: 0 };
+    let mut m = Mentions {
+        records_read: texts.len(),
+        relations: 0,
+    };
     for (id, source, locator, text) in texts {
         let record = Node::new("evidence", &id);
-        let own = if source == "jira" { jira_keys(&locator).into_iter().next() } else { None };
+        let own = if source == "jira" {
+            jira_keys(&locator).into_iter().next()
+        } else {
+            None
+        };
         let mut keys = jira_keys(&text);
         for k in jira_keys(&locator) {
             if !keys.contains(&k) {
@@ -83,9 +90,23 @@ pub fn link_mentions(store: &mut Store) -> Result<Mentions, EvidenceError> {
         for key in keys {
             let issue = Node::new("jira_issue", &key);
             if own.as_deref() == Some(key.as_str()) {
-                store.relate(&record, "documents", &issue, Origin::Evidence, None, &[id.as_str()])?;
+                store.relate(
+                    &record,
+                    "documents",
+                    &issue,
+                    Origin::Evidence,
+                    None,
+                    &[id.as_str()],
+                )?;
             } else if source != "jira" {
-                store.relate(&issue, "has_evidence", &record, Origin::Evidence, None, &[id.as_str()])?;
+                store.relate(
+                    &issue,
+                    "has_evidence",
+                    &record,
+                    Origin::Evidence,
+                    None,
+                    &[id.as_str()],
+                )?;
             } else {
                 continue; // a Jira issue naming another is Jira's own link, not business evidence
             }
@@ -110,12 +131,23 @@ pub struct CodeHit {
 ///
 /// # Errors
 /// When the store cannot be read or written.
-pub fn link_code(store: &mut Store, repositories: &[(String, PathBuf)]) -> Result<(Vec<CodeHit>, Vec<String>), EvidenceError> {
+pub fn link_code(
+    store: &mut Store,
+    repositories: &[(String, PathBuf)],
+) -> Result<(Vec<CodeHit>, Vec<String>), EvidenceError> {
     let issues: Vec<String> = known_issues(store)?;
     let mut hits = Vec::new();
     let mut unreadable = Vec::new();
     for (name, root) in repositories {
-        let refs = match git(root, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]) {
+        let refs = match git(
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        ) {
             Some(r) => r,
             None => {
                 unreadable.push(format!("{name}: git no pudo leer {}", root.display()));
@@ -128,10 +160,21 @@ pub fn link_code(store: &mut Store, repositories: &[(String, PathBuf)]) -> Resul
                 .find(|r| jira_keys(r).iter().any(|k| k == key))
                 .map(|r| format!("rama {r}"))
                 .or_else(|| {
-                    git(root, &["log", "--all", "-n", "1", "--format=%h %s", &format!("--grep={key}"), "-F"])
-                        .map(|l| l.trim().to_owned())
-                        .filter(|l| !l.is_empty() && jira_keys(l).iter().any(|k| k == key))
-                        .map(|l| format!("commit {l}"))
+                    git(
+                        root,
+                        &[
+                            "log",
+                            "--all",
+                            "-n",
+                            "1",
+                            "--format=%h %s",
+                            &format!("--grep={key}"),
+                            "-F",
+                        ],
+                    )
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty() && jira_keys(l).iter().any(|k| k == key))
+                    .map(|l| format!("commit {l}"))
                 });
             if let Some(reason) = reason {
                 store.relate(
@@ -142,7 +185,11 @@ pub fn link_code(store: &mut Store, repositories: &[(String, PathBuf)]) -> Resul
                     Some(&reason),
                     &[],
                 )?;
-                hits.push(CodeHit { issue: key.clone(), repository: name.clone(), reason });
+                hits.push(CodeHit {
+                    issue: key.clone(),
+                    repository: name.clone(),
+                    reason,
+                });
             }
         }
     }
@@ -150,8 +197,15 @@ pub fn link_code(store: &mut Store, repositories: &[(String, PathBuf)]) -> Resul
 }
 
 fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn known_issues(store: &Store) -> Result<Vec<String>, EvidenceError> {
@@ -198,7 +252,11 @@ impl IssueCheck {
         if !self.contradicted_by.is_empty() {
             missing.push("hay una contradicción");
         }
-        if missing.is_empty() { "coherente".to_owned() } else { missing.join("; ") }
+        if missing.is_empty() {
+            "coherente".to_owned()
+        } else {
+            missing.join("; ")
+        }
     }
 }
 
@@ -207,8 +265,11 @@ impl IssueCheck {
 /// # Errors
 /// When the store cannot be read.
 pub fn check(store: &Store) -> Result<Vec<IssueCheck>, EvidenceError> {
-    let sources: BTreeMap<String, String> =
-        store.list()?.into_iter().map(|s| (s.evidence_id, s.source)).collect();
+    let sources: BTreeMap<String, String> = store
+        .list()?
+        .into_iter()
+        .map(|s| (s.evidence_id, s.source))
+        .collect();
     let mut by: BTreeMap<String, IssueCheck> = BTreeMap::new();
     for r in store.all_relations()? {
         let (issue, other) = if r.to.kind == "jira_issue" {
@@ -218,7 +279,10 @@ pub fn check(store: &Store) -> Result<Vec<IssueCheck>, EvidenceError> {
         } else {
             continue;
         };
-        let c = by.entry(issue.key.clone()).or_insert_with(|| IssueCheck { key: issue.key.clone(), ..IssueCheck::default() });
+        let c = by.entry(issue.key.clone()).or_insert_with(|| IssueCheck {
+            key: issue.key.clone(),
+            ..IssueCheck::default()
+        });
         match (r.kind.as_str(), other.kind.as_str()) {
             ("documents", "evidence") => c.jira.push(other.key.clone()),
             ("has_evidence", "evidence") => {
@@ -226,13 +290,20 @@ pub fn check(store: &Store) -> Result<Vec<IssueCheck>, EvidenceError> {
                 c.said_in.push((other.key.clone(), source));
             }
             ("implements", "repository") => {
-                c.code.push(format!("{}: {}", other.key, r.rationale.clone().unwrap_or_default()));
+                c.code.push(format!(
+                    "{}: {}",
+                    other.key,
+                    r.rationale.clone().unwrap_or_default()
+                ));
             }
             ("contradicts", _) => c.contradicted_by.push(format!(
                 "{}:{}{}",
                 other.kind,
                 other.key,
-                r.rationale.as_deref().map(|w| format!(" ({w})")).unwrap_or_default()
+                r.rationale
+                    .as_deref()
+                    .map(|w| format!(" ({w})"))
+                    .unwrap_or_default()
             )),
             _ => {}
         }
@@ -256,12 +327,20 @@ pub fn request(
     days: u32,
     now: i64,
 ) -> Result<Value, EvidenceError> {
-    let span = i64::from(days.clamp(1, 365)).checked_mul(86_400).ok_or_else(|| EvidenceError::Rejected("días".into()))?;
+    let span = i64::from(days.clamp(1, 365))
+        .checked_mul(86_400)
+        .ok_or_else(|| EvidenceError::Rejected("días".into()))?;
     let at = |t: i64| {
-        jiff::Timestamp::from_second(t).map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default()
+        jiff::Timestamp::from_second(t)
+            .map(|t| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
+            .unwrap_or_default()
     };
     let mut filters = serde_json::Map::new();
-    for (k, v) in [("participants", participants), ("keywords", keywords), ("projects", projects)] {
+    for (k, v) in [
+        ("participants", participants),
+        ("keywords", keywords),
+        ("projects", projects),
+    ] {
         if !v.is_empty() {
             filters.insert(k.to_owned(), json!(v));
         }
@@ -289,5 +368,12 @@ fn uuid() -> Result<String, EvidenceError> {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h = crate::seal::hex(&b);
-    Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
 }

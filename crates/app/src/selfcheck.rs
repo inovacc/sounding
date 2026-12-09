@@ -44,10 +44,22 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:gate_events", "Configuración: eventos de seguridad"),
     ("ventana:list_repositories", "Lista de repositorios"),
     ("ventana:repository_destination", "Repositorios: destino"),
-    ("ventana:repository_folders", "Repositorios: las dos carpetas"),
-    ("ventana:set_repository_folders", "Repositorios: guardar las dos carpetas"),
-    ("ventana:organization_areas", "Repositorios: el área de cada organización"),
-    ("ventana:set_organization_area", "Repositorios: mover una organización de área"),
+    (
+        "ventana:repository_folders",
+        "Repositorios: las dos carpetas",
+    ),
+    (
+        "ventana:set_repository_folders",
+        "Repositorios: guardar las dos carpetas",
+    ),
+    (
+        "ventana:organization_areas",
+        "Repositorios: el área de cada organización",
+    ),
+    (
+        "ventana:set_organization_area",
+        "Repositorios: mover una organización de área",
+    ),
     ("ventana:list_commits", "Historial"),
     ("ventana:commit_diff", "Historial: diff de un commit"),
     ("ventana:range_diff", "Conocimiento: diff entre dos commits"),
@@ -59,7 +71,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("ventana:search", "Buscar"),
     ("ventana:scan_folder", "Añadir carpeta"),
     ("ventana:duplicates_report", "Organizar: copias repetidas"),
-    ("ventana:add_github_organization", "GitHub: agregar organización"),
+    (
+        "ventana:add_github_organization",
+        "GitHub: agregar organización",
+    ),
     ("ventana:attempt_r2_update", "Actualización"),
     ("ventana:lumi_artifact_compare", "Lumi: artefactos"),
     ("ventana:lumi_artifact_create", "Lumi: artefactos"),
@@ -97,7 +112,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Conocimiento: escribir un documento",
     ),
     ("ventana:lumi_status", "Lumi: clave detectada"),
-    ("ventana:lumi_key_session_only", "Lumi: clave solo para esta sesión"),
+    (
+        "ventana:lumi_key_session_only",
+        "Lumi: clave solo para esta sesión",
+    ),
     (
         "plataforma:connectivity",
         "Lumi: conectividad con la plataforma",
@@ -116,7 +134,10 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
         "Agentes: rechazar un emparejamiento",
     ),
     ("ventana:agent_peers", "Agentes emparejados"),
-    ("ventana:lumi_links", "Lumi: /links, instancias y agentes vinculados"),
+    (
+        "ventana:lumi_links",
+        "Lumi: /links, instancias y agentes vinculados",
+    ),
     ("ventana:agent_forget", "Agentes: olvidar"),
     ("ventana:agent_clock", "Agentes: reloj de la persona"),
     ("ventana:agent_focus", "Agentes: repositorio abierto"),
@@ -336,9 +357,13 @@ fn skipped(id: &str) -> Option<&'static str> {
         "ventana:splash_installing" => {
             "solo la usa una actualización en curso: cambia la pantalla de inicio"
         }
-        "lumi:knowledge_index" => "detenida: publicar en la plataforma necesita un permiso de escritura que no existe",
+        "lumi:knowledge_index" => {
+            "detenida: publicar en la plataforma necesita un permiso de escritura que no existe"
+        }
         "lumi:knowledge_search" => "envía la consulta a la plataforma de IA",
-        "lumi:request_evidence" => "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos",
+        "lumi:request_evidence" => {
+            "arranca Motus, que lee Gmail, Chat o Jira en el navegador del usuario durante minutos"
+        }
         "lumi:check_coherence" => "escribe relaciones en el almacén de evidencias del usuario",
         "lumi:github_add_organization" | "ventana:add_github_organization" => {
             "agrega una organización de GitHub al índice y clona sus repositorios"
@@ -351,7 +376,9 @@ fn skipped(id: &str) -> Option<&'static str> {
         | "ventana:lumi_artifact_read"
         | "ventana:lumi_artifact_restore"
         | "ventana:lumi_artifact_update"
-        | "ventana:lumi_artifact_validate" => "opera sobre un artefacto concreto de Lumi, que el chequeo no tiene",
+        | "ventana:lumi_artifact_validate" => {
+            "opera sobre un artefacto concreto de Lumi, que el chequeo no tiene"
+        }
         _ => return None,
     })
 }
