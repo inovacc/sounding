@@ -8,7 +8,7 @@ mod text;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use text::{match_query, words};
+pub use text::{match_query, query_words, words};
 
 use domain::origin::normalize_origin;
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};

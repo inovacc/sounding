@@ -22,6 +22,9 @@ const EXCLUDED: [&str; 5] = ["node_modules", "target", "dist", "vendor", ".git"]
 /// Terms taken from one question at most.
 const MAX_TERMS: usize = 20;
 
+/// The longest the direct answer reads repositories: one repository has 30 s, all of them together this.
+const WHOLE_ANSWER: Duration = Duration::from_secs(600);
+
 /// Folders named beside a project, the ones with most matching lines.
 const TOP_FOLDERS: usize = 3;
 
@@ -205,9 +208,10 @@ fn keep(out: &mut Vec<String>, term: String) {
 /// vocabulary.
 fn keep_word(out: &mut Vec<String>, word: &str) {
     let lower = word.to_lowercase();
-    let plain: String = lower.chars().map(unaccented).collect();
-    if lower.chars().count() < 3
-        || lower.chars().all(|c| c.is_ascii_digit())
+    let stem = lower.trim_end_matches('*');
+    let plain: String = stem.chars().map(unaccented).collect();
+    if stem.chars().count() < 3
+        || stem.chars().all(|c| c.is_ascii_digit())
         || STOPWORDS.contains(&plain.as_str())
     {
         return;
@@ -219,7 +223,8 @@ fn keep_word(out: &mut Vec<String>, word: &str) {
 ///
 /// Text between a pair of `"`, `'` or `` ` `` is one term, kept as written (2 to 200 characters). Every other word is
 /// a term unless it is shorter than three letters, a number, or one of [`STOPWORDS`]. A word may hold `_`, and `-`,
-/// `.` or `:` between two of its characters (`utf-8`, `serde_json`, `std::fmt`).
+/// `.` or `:` between two of its characters (`utf-8`, `serde_json`, `std::fmt`), and may end in `*` (`encod*`: the
+/// words that begin so).
 #[must_use]
 pub fn terms(question: &str) -> Vec<String> {
     let chars: Vec<char> = question.chars().collect();
@@ -249,6 +254,9 @@ pub fn terms(question: &str) -> Vec<String> {
         if c.is_alphanumeric() || c == '_' || joins {
             word.push(c);
         } else if !word.is_empty() {
+            if c == '*' {
+                word.push(c);
+            }
             keep_word(&mut out, &word);
             word.clear();
         }
@@ -361,8 +369,16 @@ pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
     }
 
     let exclude: Vec<String> = EXCLUDED.iter().map(|d| (*d).to_owned()).collect();
+    // A literal already finds what begins with it: the `*` of a prefix term is not part of what is looked for.
+    let literals: Vec<String> = terms
+        .iter()
+        .map(|t| match t.strip_suffix('*') {
+            Some(stem) if stem.chars().count() >= 2 => stem.to_owned(),
+            _ => t.clone(),
+        })
+        .collect();
     let request = git::SearchRequest {
-        patterns: &terms,
+        patterns: &literals,
         exclude_dirs: &exclude,
         case_sensitive: ask.case_sensitive,
     };
@@ -382,7 +398,9 @@ pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
         for _ in 0..workers {
             scope.spawn(|| {
                 while let Some((name, path)) = repos.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let report = git::search_literals(path, &request, limits);
+                    // Past the limit of the whole answer, the projects left are named as not read.
+                    let report = (started.elapsed() < WHOLE_ANSWER)
+                        .then(|| git::search_literals(path, &request, limits));
                     done.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((name.clone(), report));
@@ -413,8 +431,12 @@ pub fn answer(home: &Path, ask: &Ask<'_>) -> Result<Answer> {
     };
     for (name, report) in done {
         let report = match report {
-            Ok(r) => r,
-            Err(e) => {
+            Some(Ok(r)) => r,
+            None => {
+                out.incomplete.push(format!("{name} (sin leer)"));
+                continue;
+            }
+            Some(Err(e)) => {
                 out.unreadable.push(format!("{name}: {e}"));
                 continue;
             }
@@ -535,6 +557,9 @@ mod tests {
             ["base64", "encoding"]
         );
         assert_eq!(terms("which projects use base64?"), ["base64"]);
+        // A word may end in `*`; a `*` alone, or after a stop word, is nothing.
+        assert_eq!(terms("donde se hace encod* o *"), ["encod*"]);
+        assert!(terms("que* usan* *").is_empty());
     }
 
     #[test]

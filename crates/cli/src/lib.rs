@@ -349,18 +349,26 @@ enum Cmd {
         /// Read the repositories instead of the index of strings.
         #[arg(long)]
         scan: bool,
+        /// Every repository the index holds, not only the projects under the home; one outside it is named by its
+        /// folder. From the index of strings only.
+        #[arg(long, conflicts_with_all = ["scan", "org"])]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
     /// The index of strings: for every project under the home, stores the words of each file content the index
     /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
     /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
-    /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names (`sounding
-    /// scan`, `sounding rescan`); writes only the index.
+    /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names; writes only the
+    /// index. `sounding scan` and `sounding rescan` do the same for what they read, so this command is for an index
+    /// made before it existed, or a run that was stopped.
     Strings {
         /// Only this organization.
         #[arg(long)]
         org: Option<String>,
+        /// Every repository the index holds, not only the projects under the home.
+        #[arg(long, conflicts_with = "org")]
+        all: bool,
         /// The home folder for this run only.
         #[arg(long)]
         home: Option<PathBuf>,
@@ -705,6 +713,21 @@ fn open_index(db: &Path) -> Result<Index> {
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     Index::open(db).with_context(|| format!("opening index {}", db.display()))
+}
+
+/// After a scan or a rescan: the words of the file contents it brought go into the index of strings, so `sounding
+/// ask` sees them without a second command.
+fn strings_after(idx: &mut Index, db: &Path, scope: strings::Scope<'_>) -> Result<()> {
+    let home = newproject::home(db, None).ok();
+    let done = strings::index(idx, home.as_deref(), scope, |_, _| {})?;
+    println!(
+        "índice de strings: {} contenidos nuevos, {} con palabras en total",
+        done.read, done.total_read
+    );
+    for u in &done.unreadable {
+        println!("índice de strings: no se pudo leer {u}");
+    }
+    Ok(())
 }
 
 fn repo_id(idx: &Index, repo: &Path) -> Result<i64> {
@@ -1411,12 +1434,12 @@ fn execute(cli: Cli) -> Result<()> {
                 println!();
             }
         }
-        Cmd::Ask { question, terms, org, home, locations, case_sensitive, scan, json } => {
+        Cmd::Ask { question, terms, org, home, locations, case_sensitive, scan, all, json } => {
             let home = newproject::home(&db, home)?;
             let asked = ask::Ask { question: &question, terms: &terms, org: org.as_deref(), locations, case_sensitive };
-            let indexed = !scan && idx.text_counts()?.0 > 0;
+            let indexed = !scan && (all || idx.text_counts()?.0 > 0);
             if indexed {
-                let answer = strings::answer(&idx, &home, &asked)?;
+                let answer = strings::answer(&idx, &home, all, &asked)?;
                 if json { println!("{}", serde_json::to_string_pretty(&answer)?); } else { print!("{}", strings::text(&answer)); }
             } else {
                 if !scan && !json {
@@ -1426,11 +1449,15 @@ fn execute(cli: Cli) -> Result<()> {
                 if json { println!("{}", serde_json::to_string_pretty(&answer)?); } else { print!("{}", ask::text(&answer)); }
             }
         }
-        Cmd::Strings { org, home, json } => {
+        Cmd::Strings { org, all, home, json } => {
             let home = newproject::home(&db, home)?;
-            let done = strings::index(&mut idx, &home, org.as_deref(), |name, n| {
+            let scope = if all { strings::Scope::All } else { strings::Scope::Home { org: org.as_deref() } };
+            let done = strings::index(&mut idx, Some(&home), scope, |name, n| {
                 if !json { println!("{name}  {n} contenidos"); }
             })?;
+            if done.repositories == 0 {
+                anyhow::bail!("el índice no tiene repositorios bajo {}: `sounding scan {} --depth 2` los trae", home.display(), home.display());
+            }
             if json { println!("{}", serde_json::to_string_pretty(&done)?); } else { print!("{}", strings::indexed_text(&done)); }
         }
         Cmd::New {
@@ -1725,6 +1752,8 @@ fn execute(cli: Cli) -> Result<()> {
                 outcome.failed.len(),
                 db.display()
             );
+            let folder = std::path::absolute(&path).unwrap_or(path);
+            strings_after(&mut idx, &db, strings::Scope::Under(&folder))?;
         }
         Cmd::Repos => {
             for r in idx.repositories()? {
@@ -1757,6 +1786,10 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
             println!("{} repositorios refrescados, {} actualizados, {} fallidos", outcome.found, outcome.indexed, outcome.failed.len());
+            match roots.as_slice() {
+                [one] => strings_after(&mut idx, &db, strings::Scope::Under(one))?,
+                _ => strings_after(&mut idx, &db, strings::Scope::All)?,
+            }
         }
         Cmd::Search { query } => {
             let q = query.trim();

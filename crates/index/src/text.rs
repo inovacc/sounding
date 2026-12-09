@@ -93,15 +93,29 @@ pub fn words(text: &str) -> String {
     out
 }
 
+/// The words of one term of a question, lower case: its runs of letters and digits of at least two characters.
+#[must_use]
+pub fn query_words(term: &str) -> Vec<String> {
+    term.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= MIN_WORD)
+        .map(str::to_lowercase)
+        .collect()
+}
+
 /// The full-text query for one term of a question: every word of the term must be in the file. `base64` asks for
-/// the word `base64`; `serde_json` for `serde` and `json`. `None` when the term holds no word.
+/// the word `base64`; `serde_json` for `serde` and `json`. A term that ends in `*` asks for the words that begin
+/// with its last word: `encod*` finds `encode`, `encoder` and `encoding`. `None` when the term holds no word.
 #[must_use]
 pub fn match_query(term: &str) -> Option<String> {
-    let parts: Vec<String> = term
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= MIN_WORD)
-        .map(|w| format!("\"{}\"", w.to_lowercase()))
+    let mut parts: Vec<String> = query_words(term)
+        .iter()
+        .map(|w| format!("\"{w}\""))
         .collect();
+    if term.trim_end().ends_with('*')
+        && let Some(last) = parts.last_mut()
+    {
+        last.push('*');
+    }
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
 
@@ -146,20 +160,20 @@ impl Index {
         Ok(())
     }
 
-    /// Every indexed file whose content matches `query` ([`match_query`]), as `(repo_id, path)`, repository by
+    /// Every indexed file whose content matches `query` ([`match_query`]), as `(repo_id, path, blob)`, repository by
     /// repository.
     ///
     /// # Errors
     /// Fails on any SQLite error.
-    pub fn text_files(&self, query: &str) -> Result<Vec<(i64, String)>, IndexError> {
+    pub fn text_files(&self, query: &str) -> Result<Vec<(i64, String, String)>, IndexError> {
         let mut stmt = self.conn.prepare(
-            "SELECT f.repo_id, f.path FROM text_terms t
+            "SELECT f.repo_id, f.path, f.blob FROM text_terms t
              JOIN text_blobs b ON b.id = t.rowid
              JOIN files f ON f.blob = b.blob
              WHERE text_terms MATCH ?1
              ORDER BY f.repo_id, f.path",
         )?;
-        let rows = stmt.query_map([query], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map([query], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -208,8 +222,14 @@ mod tests {
             match_query("serde_json").as_deref(),
             Some("\"serde\" AND \"json\"")
         );
-        assert_eq!(match_query("a \"b\" OR *").as_deref(), Some("\"or\""));
-        for nothing in ["", "-", "\"", "a", "* ( )"] {
+        assert_eq!(match_query("a \"b\" OR *").as_deref(), Some("\"or\"*"));
+        assert_eq!(match_query("encod*").as_deref(), Some("\"encod\"*"));
+        assert_eq!(
+            match_query("std::fmt* ").as_deref(),
+            Some("\"std\" AND \"fmt\"*")
+        );
+        assert_eq!(query_words("Base64-URL x"), ["base64", "url"]);
+        for nothing in ["", "-", "\"", "a", "* ( )", "*", "a*"] {
             assert_eq!(match_query(nothing), None, "{nothing:?}");
         }
     }
@@ -237,7 +257,10 @@ mod tests {
         let q = |t: &str| match_query(t).expect("a query");
         assert_eq!(
             idx.text_files(&q("base64"))?,
-            [(1, "src/a.rs".to_owned()), (2, "copy/a.rs".to_owned())]
+            [
+                (1, "src/a.rs".to_owned(), "aa".to_owned()),
+                (2, "copy/a.rs".to_owned(), "aa".to_owned())
+            ]
         );
         assert_eq!(idx.text_files(&q("BASE64ENCODE"))?.len(), 2);
         assert!(idx.text_files(&q("other"))?.is_empty());
@@ -245,6 +268,9 @@ mod tests {
             idx.text_files(&q("base"))?.is_empty(),
             "a whole word, not a prefix"
         );
+        assert_eq!(idx.text_files(&q("base*"))?.len(), 2, "a prefix when asked");
+        assert_eq!(idx.text_files(&q("enco*"))?.len(), 2);
+        assert!(idx.text_files(&q("ncod*"))?.is_empty());
         Ok(())
     }
 }
