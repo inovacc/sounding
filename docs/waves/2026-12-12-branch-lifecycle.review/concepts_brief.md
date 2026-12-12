@@ -48,7 +48,7 @@ have seven rows each; cause 1's oldest row is older.
 - **By seam, not by report.** BUG-117 and BUG-127 each report three defects with three causes; they are split into
   parts (a), (b), (c), each in the wave of its cause. A row counts once in the count line.
 - **Proof-only items.** Where the code already does what a row asks and nobody ran it on real data (BUG-47 (a),
-  BUG-88, BUG-48 (a), BUG-75, BUG-77, BUG-82 (a)), the item is its proof. Those rows have waited between two and three
+  BUG-88, BUG-48 (a), BUG-59, BUG-75, BUG-77, BUG-82 (a)), the item is its proof. Those rows have waited between two and three
   weeks for one command.
 - **"Reproduce, then fix"** for the four defects whose cause is not known: BUG-133, BUG-82 (b), BUG-137, and the
   pull request that `--deliver` does not see (BUG-86, BUG-117 (a), BUG-131), where the code gives a lead and the
@@ -78,7 +78,7 @@ have seven rows each; cause 1's oldest row is older.
 
 ## Left out, and where it is
 
-- 169 open rows are not reached; the count line of the file adds up to 197.
+- 165 open rows are not reached; the count line of the file adds up to 197.
 - `docs/ISSUES.md` I-18 accepts Dependabot alert 1 (GHSA-wrw7-89jp-8q8g, `glib`); GitHub still shows it open.
 - An earlier draft of this plan, in six waves that mixed fixes and features, and its review are in this branch's
   history at `c05c275` (`docs/designs/2026-12-11-lifecycle-gaps.md` and its `.review` folder). This file replaces
@@ -89,3 +89,10 @@ have seven rows each; cause 1's oldest row is older.
 Whether the six causes are causes and not report order; whether an item hides more than one change; whether a
 simpler cut exists for a wave; whether a proof would show the same line without its change; whether a decision
 taken by default should have been the operator's before the file is sealed.
+
+## After the readers
+
+The two readers' findings are in `zoom_out_report.md` and their resolution in `goldfish_review_report.md`. What
+changed in the plan: "merged" is decided against the remote's base (two blockers: a fetch alone moved nothing the
+janitor reads); one fetch helper at the entry of the acting commands; a repository outside the home is found by the
+ranked roots and its worktree goes to Sounding's work area; item 4.1 uses a read the shared crate already has.
