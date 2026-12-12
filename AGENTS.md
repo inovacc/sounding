@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:021 (RFC 3339) 2026-12-09T17:00:26Z -->
+<!-- rev:022 (RFC 3339) 2026-12-12T00:22:23Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -30,12 +30,47 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
 
 ## Commands
 
-| Purpose | Command |
+Every command of this repository is a task of [`Taskfile.yml`](Taskfile.yml); `task --list` names them all.
+
+| Purpose | Task |
 |---|---|
-| Format, lint, test | `cargo fmt --all --check` · `cargo clippy --workspace --all-targets --offline -- -D warnings` · `cargo test --workspace --offline` |
-| Type-check the UI | `npx --prefix ui tsc -b ui` |
-| Run in development | `cargo tauri dev` in `crates/app` |
-| Build the installer | `cargo tauri build --bundles nsis` (output `target\release\bundle\nsis\`) |
+| Format, lint, test (the gate) | `task check` (`fmt:check`, `lint`, `test`, one after another) |
+| One crate or one test | `task test -- -p <crate> <filter>` |
+| Type-check the UI | `task ui:typecheck` |
+| Run the console program from this tree | `task run:cli -- <arguments>` |
+| Install the console program | `task install:cli` (the session sets `CARGO_TARGET_DIR`) |
+| Run the window in development | `task run:dev` |
+| Build the installer | `task package` (output `target\release\bundle\nsis\`) |
+
+## DLV-1 profile
+
+What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
+
+1. **Product path.** The console program `sounding` in a terminal (`~/.local/bin/sounding.exe`, `crates/cli`). An
+   agent observes it by running it: read-only with `sounding worktrees --repo inovacc/sounding` and `sounding
+   feature <name> --repo inovacc/sounding --kind docs --check`; from a worktree, before anything is installed, with
+   `task run:cli -- <arguments>`. The window (`crates/app`) is observed through Motus in agent mode.
+2. **Ship and rollback.** Ship is `task install:cli` in the base checkout at the merged commit: it builds the
+   console program and copies it over `~/.local/bin/sounding.exe` (`Taskfile.yml:54-61`). It keeps no previous copy,
+   so the only way back is to install an earlier commit ([`docs/BACKLOG.md`](docs/BACKLOG.md) B-68), and the program
+   has no version line that names the installed build (B-69). The window ships only by a `vX.Y.Z` tag, on the
+   operator's go for that release.
+3. **Gate.** `task check` (`Taskfile.yml:37`). Slow: clippy and the tests each compile the workspace; it has not
+   been timed end to end. It runs once per change, by Codex; a narrow run is `task test -- -p <crate> <filter>`.
+   The long-command threshold is 20 minutes. The `github` crate is a path dependency (`Cargo.toml:22`): a build
+   compiles the checkout `B:\platform\inovacc-shared\github` as it stands on disk, another session's uncommitted
+   files included, while a release compiles the commit pinned in `.github/workflows/release.yml:56`
+   ([`docs/BUGS.md`](docs/BUGS.md) BUG-51).
+4. **Real data.** A command that only reads runs on the real repositories and the real index. A proof that writes
+   runs in a scratch home under the session's scratch directory: a bare clone of the real repository as `origin`,
+   a clone of that at `<scratch>\home\<org>\<repo>`, and its own index (`sounding --db <scratch>\index.sqlite
+   projects --set-home <scratch>\home`). A proof that needs GitHub uses the pull request of a real change that is
+   wanted anyway.
+5. **Standing go.** Local install and restart: `~/.claude/CLAUDE.md`, *Only destructive questions* (operator,
+   2026-11-05: an install, a restart and a relaunch are done, then reported). Pull requests and merges of this
+   repository: the operator, 2026-12-04: «Sounding, motus y casement están autorizados a fusionar PRs conforme lo
+   necesiten. Eso no debe ser un impedimento para estas aplicaciones.» A release tag, a publish and anything billed
+   are never covered.
 
 ## Boundaries
 
