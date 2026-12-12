@@ -30,6 +30,19 @@ applied in the file; the operator's standing rule answers the approval gate.
 | Z-14 | Nit | PROPOSE FIX | Item 2.4 cites `:19-22` and says what happens when the `Before` already shows the line |
 | C-10 | Nit | DECLINE | The edges follow the skill's same-file rule |
 
+## Codex on the plan (`codex_plan.md`, Codex 0.172.0, read-only, on `83a89dc`)
+
+Five findings and one `CLEAN` line. The answer does not say that the rows were counted or that each `file:line`
+was opened; those two questions of the prompt stay unanswered by Codex.
+
+| Finding | Answer |
+|---|---|
+| `[DEPENDENCY] 1.1`: `--finish` depends on wave 3's cleanup | Not applied. Proof (2) of 1.1 expects the worktree to stay; nothing is removed, so no cleanup of wave 3 is used. The merged worktree of the test holds no build output |
+| `[DEPENDENCY] 1.2`: depends on the fetch of 1.1 | Applied: item 1.2 says it uses the helper of 1.1. Both are in one wave and one branch |
+| `[DEPENDENCY] 1.5`: depends on the fetch | Not applied. The proof of 1.5 moves only the local base; `origin/main` is the one the clone already has. Items of one wave are delivered together |
+| `[PROOF] 4.1`: `gh` by hand is forbidden | Applied as a sentence: `AGENTS.md:77-81` forbids inventory and cleaning by hand; the draft pull request at the first push is the act the operator's rule orders until B-39, and `gh search prs` reads |
+| `[PROOF] 5.1`: inputs not specified | Applied: the wave says how the two sessions are found with `sounding sessions list`, and that the proof waits when there is none |
+
 ## Escalated
 
 - Z-11: decisions 2, 3 and 4 of the file (where a worktree outside the home goes; which commands fetch, with the change to `AGENTS.md:95-99`; "merged" against the remote's base).
