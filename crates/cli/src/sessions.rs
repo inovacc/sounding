@@ -29,6 +29,10 @@ pub struct Saved {
     /// The person's own arguments for the harness, after the ones Sounding gives.
     #[serde(default)]
     pub args: Vec<String>,
+    /// The last time a `sounding sessions` command saw it open, in seconds since 1970 (UTC). What `restore` reads to
+    /// know which sessions were open before the machine restarted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_open: Option<u64>,
 }
 
 /// What `sounding sessions` was asked.
@@ -55,6 +59,69 @@ pub enum Action {
         /// The shell the tab runs: `powershell` or `cmd`.
         shell: String,
     },
+    /// After a restart: the saved sessions, with those seen open in the `hours` before the machine started marked;
+    /// the person confirms or changes the marks, and the marked ones are opened.
+    Restore {
+        /// Open the marked ones without asking.
+        yes: bool,
+        dry_run: bool,
+        shell: String,
+        hours: u64,
+    },
+    /// Records which saved sessions are open now, and says nothing (for a hook at session start).
+    Seen,
+}
+
+/// The clock, in seconds since 1970.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// When the machine started, in seconds since 1970: the clock less the time Windows has been running.
+#[allow(unsafe_code)]
+fn boot_secs() -> u64 {
+    // SAFETY: GetTickCount64 takes no argument and only reads the milliseconds since the system started.
+    let up_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    now_secs().saturating_sub(up_ms / 1000)
+}
+
+/// Writes `at` as the last time each saved session open now was seen open. Returns whether any changed.
+fn note_open(all: &mut [Saved], open: &[Live], at: u64) -> bool {
+    let mut changed = false;
+    for s in all.iter_mut() {
+        if is_open(s, open) {
+            s.last_open = Some(at);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// For each saved session, whether `restore` marks it: it is not open now, and it was last seen open in the `window`
+/// seconds before `boot` (the record of a session seen after the start is of this run, not of the last one).
+fn restore_marks(all: &[Saved], open: &[Live], boot: u64, window: u64) -> Vec<bool> {
+    all.iter()
+        .map(|s| {
+            !is_open(s, open)
+                && s.last_open
+                    .is_some_and(|t| t < boot && t >= boot.saturating_sub(window))
+        })
+        .collect()
+}
+
+/// What the person typed at the restore menu: Enter keeps the marks, `n` marks none, numbers and ranges mark only
+/// those. `None` when it is not understood.
+fn restore_pick(input: &str, marks: &[bool]) -> Option<Vec<usize>> {
+    let t = input.trim();
+    if t.is_empty() {
+        return Some((0..marks.len()).filter(|&i| marks[i]).collect());
+    }
+    if t.eq_ignore_ascii_case("n") {
+        return Some(Vec::new());
+    }
+    pick(t, marks.len())
 }
 
 /// The saved sessions, in the order they were added.
@@ -563,6 +630,11 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
 /// terminal, or a tab cannot be opened.
 pub fn run(idx: &Index, action: Action) -> Result<String> {
     let mut all = load(idx)?;
+    // Every command records which saved sessions are open now: after a restart, `restore` reads that record.
+    let open_now = open_sessions();
+    if note_open(&mut all, &open_now, now_secs()) {
+        store(idx, &all)?;
+    }
     match action {
         Action::List { json } => {
             let open = open_sessions();
@@ -621,6 +693,10 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 dir,
                 harness,
                 args,
+                last_open: all
+                    .iter()
+                    .find(|s| s.name == name)
+                    .and_then(|s| s.last_open),
             };
             if let Some(why) = refusal(&new) {
                 bail!("{why}");
@@ -679,73 +755,135 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 }
                 v
             };
-            if chosen.is_empty() {
-                return Ok("nada elegido".to_owned());
+            open_chosen(&chosen, &open, force, dry_run, &shell)
+        }
+        Action::Restore {
+            yes,
+            dry_run,
+            shell,
+            hours,
+        } => {
+            if !SHELLS.contains(&shell.as_str()) {
+                bail!("shell «{shell}»: usa powershell o cmd");
             }
-            // Each step is said when it happens: opening several tabs and waiting for claude takes seconds.
-            let before: Vec<u64> = registry_dir()
-                .as_deref()
-                .map(registry_names)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(_, pid, _)| pid)
-                .collect();
-            let n = chosen.len();
-            let (mut tabs, mut failed, mut skipped) = (0, 0, 0);
-            let mut pending: Vec<Saved> = Vec::new();
-            for (i, s) in chosen.iter().enumerate() {
-                let at = format!("[{}/{n}] {}", i + 1, s.name);
-                if let Some(live) = opened_as(s, &open).filter(|_| !force) {
-                    skipped += 1;
-                    say(&format!(
-                        "{at}: ya está abierta (proceso {}); --force la abre otra vez",
-                        live.1
-                    ));
-                } else if let Some(why) = refusal(s).filter(|_| dry_run) {
-                    say(&format!("{at}: no se abriría: {why}"));
-                } else if dry_run {
-                    say(&format!(
-                        "{at}: wt {}",
-                        tab_arguments(s, resumes(s), &shell).join(" ")
-                    ));
-                } else {
-                    let resume = resumes(s);
-                    say(&format!(
-                        "{at}: abriendo pestaña ({shell}), {} en {}",
-                        if resume {
-                            "sigue su conversación"
+            let boot = boot_secs();
+            let marks = restore_marks(&all, &open_now, boot, hours.saturating_mul(3600));
+            let chosen: Vec<Saved> = if yes || !std::io::stdin().is_terminal() {
+                all.iter()
+                    .zip(&marks)
+                    .filter(|(_, m)| **m)
+                    .map(|(s, _)| s.clone())
+                    .collect()
+            } else {
+                restore_menu(&all, &open_now, &marks)?
+            };
+            if chosen.is_empty() && !marks.contains(&true) {
+                return Ok(format!(
+                    "ninguna sesión guardada se vio abierta en las {hours} h antes del arranque; elige con: sounding sessions open"
+                ));
+            }
+            open_chosen(&chosen, &open_now, false, dry_run, &shell)
+        }
+        Action::Seen => Ok(String::new()),
+    }
+}
+
+/// Opens `chosen`, one tab each, saying each step as it happens, and waits for claude to register them.
+fn open_chosen(
+    chosen: &[Saved],
+    open: &[Live],
+    force: bool,
+    dry_run: bool,
+    shell: &str,
+) -> Result<String> {
+    {
+        if chosen.is_empty() {
+            return Ok("nada elegido".to_owned());
+        }
+        // Each step is said when it happens: opening several tabs and waiting for claude takes seconds.
+        let before: Vec<u64> = registry_dir()
+            .as_deref()
+            .map(registry_names)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, pid, _)| pid)
+            .collect();
+        let n = chosen.len();
+        let (mut tabs, mut failed, mut skipped) = (0, 0, 0);
+        let mut pending: Vec<Saved> = Vec::new();
+        for (i, s) in chosen.iter().enumerate() {
+            let at = format!("[{}/{n}] {}", i + 1, s.name);
+            if let Some(live) = opened_as(s, &open).filter(|_| !force) {
+                skipped += 1;
+                say(&format!(
+                    "{at}: ya está abierta (proceso {}); --force la abre otra vez",
+                    live.1
+                ));
+            } else if let Some(why) = refusal(s).filter(|_| dry_run) {
+                say(&format!("{at}: no se abriría: {why}"));
+            } else if dry_run {
+                say(&format!(
+                    "{at}: wt {}",
+                    tab_arguments(s, resumes(s), &shell).join(" ")
+                ));
+            } else {
+                let resume = resumes(s);
+                say(&format!(
+                    "{at}: abriendo pestaña ({shell}), {} en {}",
+                    if resume {
+                        "sigue su conversación"
+                    } else {
+                        "conversación nueva"
+                    },
+                    s.dir.display()
+                ));
+                match open_tab(s, &shell) {
+                    Ok(()) => {
+                        tabs += 1;
+                        if s.harness == "claude" {
+                            pending.push(s.clone());
                         } else {
-                            "conversación nueva"
-                        },
-                        s.dir.display()
-                    ));
-                    match open_tab(s, &shell) {
-                        Ok(()) => {
-                            tabs += 1;
-                            if s.harness == "claude" {
-                                pending.push(s.clone());
-                            } else {
-                                say(&format!(
-                                    "  {}: pestaña abierta ({} no deja registro que leer)",
-                                    s.name, s.harness
-                                ));
-                            }
+                            say(&format!(
+                                "  {}: pestaña abierta ({} no deja registro que leer)",
+                                s.name, s.harness
+                            ));
                         }
-                        Err(e) => {
-                            failed += 1;
-                            say(&format!("  {}: no se abrió: {e:#}", s.name));
-                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        say(&format!("  {}: no se abrió: {e:#}", s.name));
                     }
                 }
             }
-            if dry_run {
-                return Ok(String::new());
-            }
-            let waited = pending.len();
-            let registered = wait_registered(pending, &before);
-            Ok(format!(
-                "{tabs} pestañas abiertas; claude registró {registered} de {waited}; {skipped} ya estaban abiertas; {failed} no se abrieron"
-            ))
+        }
+        if dry_run {
+            return Ok(String::new());
+        }
+        let waited = pending.len();
+        let registered = wait_registered(pending, &before);
+        Ok(format!(
+            "{tabs} pestañas abiertas; claude registró {registered} de {waited}; {skipped} ya estaban abiertas; {failed} no se abrieron"
+        ))
+    }
+}
+
+/// The restore menu: the list with a mark on the sessions open before the restart, one question, the ones chosen.
+fn restore_menu(all: &[Saved], open: &[Live], marks: &[bool]) -> Result<Vec<Saved>> {
+    for (line, m) in table(all, open).lines().zip(marks) {
+        println!("{} {line}", if *m { "[x]" } else { "[ ]" });
+    }
+    loop {
+        print!(
+            "¿Cuáles restauro? (Enter = las marcadas [x], n = ninguna, o números y rangos, 2-4, a = todas): "
+        );
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Ok(Vec::new());
+        }
+        match restore_pick(&line, marks) {
+            Some(ix) => return Ok(ix.into_iter().map(|i| all[i].clone()).collect()),
+            None => println!("no lo entendí: Enter, n, o números entre 1 y {}", all.len()),
         }
     }
 }
@@ -780,7 +918,62 @@ mod tests {
             dir: PathBuf::from(r"B:\somewhere\a folder"),
             harness: harness.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
+            last_open: None,
         }
+    }
+
+    fn seen(name: &str, at: Option<u64>) -> Saved {
+        let mut s = saved(name, "claude", &[]);
+        s.dir = PathBuf::from(format!(r"B:\x\{name}"));
+        s.last_open = at;
+        s
+    }
+
+    #[test]
+    fn restore_marks_what_was_seen_open_in_the_window_before_the_start_and_is_closed_now() {
+        let boot = 100_000;
+        let window = 24 * 3600;
+        let all = [
+            seen("before", Some(boot - 60)),
+            seen("edge", Some(boot - window)),
+            seen("past_edge", Some(boot - window - 1)),
+            seen("after_start", Some(boot + 10)),
+            seen("never", None),
+            seen("open_now", Some(boot - 60)),
+        ];
+        let open: Vec<Live> = vec![("open_now".to_owned(), 7, r"B:\x\open_now".to_owned())];
+        assert_eq!(
+            restore_marks(&all, &open, boot, window),
+            [true, true, false, false, false, false]
+        );
+    }
+
+    #[test]
+    fn seeing_sessions_open_writes_the_time_on_those_open_only() {
+        let mut all = [seen("a", None), seen("b", Some(5))];
+        let open: Vec<Live> = vec![("a".to_owned(), 7, String::new())];
+        assert!(note_open(&mut all, &open, 42));
+        assert_eq!(all[0].last_open, Some(42));
+        assert_eq!(all[1].last_open, Some(5));
+        assert!(!note_open(&mut all, &[], 43));
+    }
+
+    #[test]
+    fn the_restore_menu_keeps_the_marks_on_enter_clears_on_n_and_takes_numbers() {
+        let marks = [true, false, true];
+        assert_eq!(restore_pick("\r\n", &marks), Some(vec![0, 2]));
+        assert_eq!(restore_pick("N", &marks), Some(vec![]));
+        assert_eq!(restore_pick("2", &marks), Some(vec![1]));
+        assert_eq!(restore_pick("4", &marks), None);
+    }
+
+    #[test]
+    fn a_saved_session_without_the_record_still_reads_and_does_not_write_it() -> Result<()> {
+        let old: Vec<Saved> =
+            serde_json::from_str(r#"[{"name":"a","dir":"B:\\a","harness":"claude","args":[]}]"#)?;
+        assert_eq!(old[0].last_open, None);
+        assert!(!serde_json::to_string(&old)?.contains("last_open"));
+        Ok(())
     }
 
     #[test]

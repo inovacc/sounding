@@ -596,6 +596,25 @@ enum SessionsCmd {
         #[arg(long, default_value = "powershell")]
         shell: String,
     },
+    /// After a restart: the saved sessions, with [x] on those seen open in the hours before the machine started;
+    /// Enter opens the marked ones, `n` none, numbers only those. Every `sounding sessions` command records which
+    /// sessions are open, so the marks are as fresh as the last one run before the restart.
+    Restore {
+        /// Open the marked ones without asking.
+        #[arg(long)]
+        yes: bool,
+        /// Print the commands and open nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// How many hours before the start a session may have been seen open and still be marked.
+        #[arg(long, default_value_t = 24)]
+        hours: u64,
+        /// The shell the tab runs the harness in: powershell or cmd.
+        #[arg(long, default_value = "powershell")]
+        shell: String,
+    },
+    /// Records which saved sessions are open now and prints nothing; for a hook that runs at each session start.
+    Seen,
 }
 
 #[derive(Subcommand)]
@@ -1778,6 +1797,18 @@ fn execute(cli: Cli) -> Result<()> {
                     dry_run,
                     shell,
                 },
+                SessionsCmd::Restore {
+                    yes,
+                    dry_run,
+                    hours,
+                    shell,
+                } => sessions::Action::Restore {
+                    yes,
+                    dry_run,
+                    shell,
+                    hours,
+                },
+                SessionsCmd::Seen => sessions::Action::Seen,
             };
             let said = sessions::run(&idx, action)?;
             if !said.is_empty() {

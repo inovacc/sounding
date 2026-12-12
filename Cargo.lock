@@ -955,6 +955,7 @@ dependencies = [
  "serde_json",
  "synergy",
  "update",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
