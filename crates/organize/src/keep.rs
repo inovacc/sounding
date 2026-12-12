@@ -409,8 +409,53 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// The verdict for `row` alone, read from the repository as it is now.
+    /// The verdict for `row` alone, read from the repository as it is now. A commit of its own in the last
+    /// [`ACTIVE_DAYS`] keeps it only when the destination does not hold its history: an identical copy goes
+    /// however recent its last commit (BUG-145).
     fn base(&self, row: &RepositoryRow) -> Base {
+        let recent = if self.moving {
+            None
+        } else {
+            git::open_repository(Path::new(&row.root))
+                .ok()
+                .and_then(|r| last_own_commit(&r))
+                .map(|t| (self.now - t) / DAY)
+                .filter(|days| *days <= ACTIVE_DAYS)
+                .map(|days| format!("commit propio hace {} días", days.max(0)))
+        };
+        let base = self.judged(row);
+        match recent {
+            Some(why) if base.verdict != Fate::Goes => {
+                let mut stay = if base.verdict == Fate::Stays {
+                    base.why
+                } else {
+                    Vec::new()
+                };
+                stay.push(why);
+                Base::new(Fate::Stays, stay)
+            }
+            // an identical copy with a recent commit: the reason says the commit is held, not that there is none
+            Some(_) => {
+                let quiet =
+                    format!("sin cambios, sin stashes y sin commit propio en {ACTIVE_DAYS} días");
+                let why = base
+                    .why
+                    .into_iter()
+                    .map(|w| {
+                        w.replace(
+                            &quiet,
+                            "sin cambios, sin stashes; su commit reciente ya está en el destino",
+                        )
+                    })
+                    .collect();
+                Base { why, ..base }
+            }
+            None => base,
+        }
+    }
+
+    /// The verdict for `row` without the recent-commit reason, which [`Self::base`] weighs after it.
+    fn judged(&self, row: &RepositoryRow) -> Base {
         let root = Path::new(&row.root);
         let repo = match git::open_repository(root) {
             Ok(r) => r,
@@ -441,12 +486,6 @@ impl Ctx<'_> {
         }
         if !stashes.is_empty() {
             stay.push(format!("{} stashes", stashes.len()));
-        }
-        if let Some(t) = last_own_commit(&repo) {
-            let days = (self.now - t) / DAY;
-            if days <= ACTIVE_DAYS {
-                stay.push(format!("commit propio hace {} días", days.max(0)));
-            }
         }
         if let Some(home) = root
             .parent()
