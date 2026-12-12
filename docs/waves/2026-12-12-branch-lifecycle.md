@@ -23,7 +23,7 @@ A session that follows Sounding's own commands (`feature`, `--check`, `--done`, 
 last fetch, that lies outside `B:\platform`, or whose pull request is already open, and ends its branch without
 typing `git` or `gh`. The operator's order of 2026-12-11 sets the scope: «Ahora usa EGM para refinar y hacer un
 plan para atacar todos ellos», said of the findings the sessions sent (BUG-127 to BUG-138, B-55 to B-67).
-Checked by: the 20 proofs below, each run from its wave's build; then a `Live:` comment in each merged pull request.
+Checked by: the 21 proofs below, each run from its wave's build; then a `Live:` comment in each merged pull request.
 
 ## Rows in this run
 
@@ -53,6 +53,7 @@ Checked by: the 20 proofs below, each run from its wave's build; then a `Live:` 
 | BUG-82 (a) | `docs/BUGS.md:90` | 3.4 | casement's `dist/`, `src-tauri/gen/` and `src-tauri/watchers-dist/` do not keep the worktree |
 | BUG-48 (a) | `docs/BUGS.md:56` | 3.4 | `ui/dist/`, `*.tsbuildinfo` and `crates/app/gen/` do not keep the worktree |
 | BUG-77 | `docs/BUGS.md:85` | 3.4 | `node_modules/` beside a `package.json` and `src-tauri/gen/` do not keep a real finished worktree (built; the run on a real worktree is what is owed) |
+| BUG-75 | `docs/BUGS.md:83` | 3.5 | `.wrangler/` and the `build/` beside a wrangler config do not keep a real Worker worktree (built; the run on a real folder is what is owed) |
 | BUG-131 | `docs/BUGS.md:152` | 4.1 | `--deliver --merge` with an open pull request for the branch reuses it and merges it |
 | BUG-86 | `docs/BUGS.md:94` | 4.1 | an open pull request for the branch counts as delivered, and `--done` follows |
 | BUG-117 (a) | `docs/BUGS.md:139` | 4.1 | `--deliver --merge` right after `gh pr create` does not fail |
@@ -66,8 +67,8 @@ Checked by: the 20 proofs below, each run from its wave's build; then a `Live:` 
 
 Open rows at ef19700: `docs/BUGS.md` 129 + `docs/BACKLOG.md` 64 + issues 1 = 194.
 Filed in this branch: 3 (BUG-138, B-68, B-69). 194 + 3 = 197.
-In this run 24 · in an undelivered wave of an earlier file 0 · excluded below 3 · not reached 170.
-24 + 0 + 3 + 170 = 197.
+In this run 25 · in an undelivered wave of an earlier file 0 · excluded below 3 · not reached 169.
+25 + 0 + 3 + 169 = 197.
 
 | Row | Class | Why |
 |---|---|---|
@@ -78,7 +79,7 @@ In this run 24 · in an undelivered wave of an earlier file 0 · excluded below 
 | BUG-82 (c) | part left open | `donors/` and `tmp/`: nothing to build until the operator says whether they may go. Its row is counted in this run |
 | BUG-48 (b) | part left open | `tmp/` and `donors/`: the same word. An ignored `.scripts/` is already moved to the main repository and not deleted (`crates/project/src/worktree.rs:684-715`). Its row is counted in this run |
 
-Not reached (170): every other open row. They fill no wave of this run. `git show ef19700:docs/BUGS.md` and
+Not reached (169): every other open row. They fill no wave of this run. `git show ef19700:docs/BUGS.md` and
 `git show ef19700:docs/BACKLOG.md` hold them.
 
 ## Decisions taken by default
@@ -158,8 +159,8 @@ Not reached (170): every other open row. They fill no wave of this run. `git sho
 ### Wave 3: a finished worktree is kept for output a build makes again
 
 * **Kind:** fix · **Depends on:** wave 1 (`crates/project/src/worktree.rs`) · **Branch:** `fix/rebuildable-outputs`
-* **Done-signal:** `--done` removes a clean, pushed worktree that holds only what its own packages' builds write, in the repositories the rows name; checked by the four proofs.
-* **Real data:** one scratch home per repository, made as in wave 1 from the GitHub remote of `inovacc-shared/specs`, `inovacc-core/billing` and `inovacc/casement`; `P` as in wave 1. The outputs are made by each package's own build, typed directly: for specs, on the branch `feat/harness-learning` (its pull request 58 holds the nested packages; `main` does not), `npm install` and `npm run build` in `lumi/core/web/page`, `lumi/core/web/panel` and `lumi/core/web/tokens`, and `npm install`, `npm run build` and `npm run build:watchers` in `lumi/example/browser-host`; for casement, `pnpm install`, `pnpm build` and `pnpm build:watchers`, and `src-tauri/gen` copied from `B:\platform\inovacc\casement\src-tauri\gen`, where `tauri-build` wrote it. `inovacc-core/billing` tracks `.scripts/00-A_gates_ledger.ps1` and `.scripts/01-A_gates_ledger_rerun.ps1` on `main`. Nothing is written outside this machine.
+* **Done-signal:** `--done` removes a clean, pushed worktree that holds only what its own packages' builds write, in the repositories the rows name; checked by the five proofs.
+* **Real data:** one scratch home per repository, made as in wave 1 from the GitHub remote of `inovacc-shared/specs`, `inovacc-core/billing`, `inovacc/casement` and `inovacc-core/connect`; `P` as in wave 1. The outputs are made by each package's own build, typed directly. For specs, on the branch `feat/harness-learning` (its pull request 58 holds the nested packages; `main` does not): `npm ci` and `npm run build` in `lumi/core/web/page`, `lumi/core/web/panel` and `lumi/core/web/tokens` (each has a `package-lock.json`), and `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:watchers` in `lumi/example/browser-host` (it has a `pnpm-lock.yaml`). For casement: `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:watchers`, and `src-tauri/gen` copied from `B:\platform\inovacc\casement\src-tauri\gen`, where `tauri-build` wrote it. For connect: `npx wrangler dev` in `workers/core`, started and stopped once it answers; it runs the build command of `workers/core/wrangler.jsonc` (`worker-build --release`, a compile: the memory verdict and a build slot come first) and writes `workers/core/build/` and `workers/core/.wrangler/`. `inovacc-core/billing` tracks `.scripts/00-A_gates_ledger.ps1` and `.scripts/01-A_gates_ledger_rerun.ps1` on `main` and does not ignore the folder. Nothing is written outside this machine.
 * **Needs the operator:** nothing for the items; his word on `tmp/` and `donors/` is the part left open
 * **Gate:** - · **Judge:** -
 
@@ -169,6 +170,7 @@ Not reached (170): every other open row. They fill no wave of this run. `git sho
 | 3.2 | BUG-80 | `worktree.rs:697-708`: a `.scripts` folder that git does not ignore is not analytics, so the step is skipped for it. What is uncommitted inside it is already counted with the other uncommitted files | a tracked, clean `.scripts/`: `--done` removes the worktree; an untracked file inside it keeps it | `P feature scripts-a --repo inovacc-core/billing --kind docs`, then `P feature scripts-a --repo inovacc-core/billing --done` → `… carpeta quitada, rama docs/scripts-a borrada` |
 | 3.3 | BUG-82 (b) | reproduce, then fix. `watchers-dist` is named on the `outDir` line of `vite.watchers.config.ts` there, which `vite_out_dir` (`worktree.rs:612-626`) reads; nothing read so far names `companion-dist` | the reproduction, as a test | `P feature dist-b --repo inovacc-shared/specs --kind docs --from origin/feat/harness-learning`; the builds of `lumi/example/browser-host`; `P feature dist-b --repo inovacc-shared/specs --done` → `… carpeta quitada, …` |
 | 3.4 | BUG-82 (a), BUG-48 (a), BUG-77 | proof only: `rebuildable` (`worktree.rs:567-588`) and `known_ignored_output` (`:645-652`) name `node_modules` beside a `package.json`, `src-tauri/gen`, `dist` beside a Vite config, a Vite `outDir`, `ui/dist`, `ui/tsconfig.tsbuildinfo` and `crates/app/gen`. A `*.tsbuildinfo` outside `ui/` is not named: if the proof keeps the worktree for one, the item becomes a fix, by amendment | - | `P feature dist-c --repo inovacc/casement --kind docs`; casement's builds and the copy of `src-tauri/gen`; `P feature dist-c --repo inovacc/casement --done` → `… carpeta quitada, rama docs/dist-c borrada` |
+| 3.5 | BUG-75 | proof only: `rebuildable` (`worktree.rs:567-588`) names `.wrangler` anywhere and `build` beside a `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`. If `wrangler dev` does not start in the copy, the item is amended: `worker-build --release` alone makes `build/`, and `.wrangler/` stays without a proof | - | `P feature dist-d --repo inovacc-core/connect --kind docs`; the run of `wrangler dev` in `workers/core`; `P feature dist-d --repo inovacc-core/connect --done` → `… carpeta quitada, rama docs/dist-d borrada` |
 
 **Ledger**
 
@@ -178,6 +180,7 @@ Not reached (170): every other open row. They fill no wave of this run. `git sho
 | 3.2 | - | - | - | open |
 | 3.3 | - | - | - | open |
 | 3.4 | - | - | - | open |
+| 3.5 | - | - | - | open |
 
 **Amendments to wave 3**
 
@@ -188,7 +191,7 @@ Not reached (170): every other open row. They fill no wave of this run. `git sho
 
 * **Kind:** fix · **Depends on:** wave 2 (`crates/cli/src/workspace.rs`); wave 1 (item 4.2 needs its fetch) · **Branch:** `fix/deliver-existing-pr`
 * **Done-signal:** `--deliver` run seconds after `gh pr create` names the open pull request and opens none, and a second `--done` ends a branch whose folder is gone; checked by the two proofs.
-* **Real data:** item 4.1 reads GitHub and, where the defect shows, asks it for a pull request that GitHub refuses. The pull requests it reads are real ones: this wave's own, and the next one this session opens (decision 4). The profile's standing go covers pull requests of this repository (`AGENTS.md`, `DLV-1 profile`, 5). The command runs inside the worktree it would remove, so the folder stays: Windows refuses to rename a folder a process stands in, and `worktree::done` then keeps it (`worktree.rs:1163-1166`). Item 4.2 writes: the scratch home `S` and `P` of wave 1.
+* **Real data:** item 4.1 reads GitHub and, where the defect shows, asks it for a pull request that GitHub refuses. The pull requests it reads are real ones: this wave's own, and the next one this session opens (decision 4). The profile's standing go covers pull requests of this repository (`AGENTS.md`, `DLV-1 profile`, 5). The command runs inside the worktree it would remove, so the folder stays: Windows refuses to rename a folder a process stands in, and `worktree::done` then keeps it (`worktree.rs:1163-1166`). Seen 2026-12-12 with the installed product, inside this file's worktree, on its pull request 90, opened two hours before: `sounding feature lifecycle-plan --repo inovacc/sounding --kind docs --deliver` printed `pull request: ya hay uno abierto, https://github.com/inovacc/sounding/pull/90`, then `worktree: inovacc_sounding_lifecycle-plan: carpeta se queda, rama se queda` and «la tiene en uso otro proceso … no se borró nada». A pull request two hours old is found; the rows report one made seconds before. Item 4.2 writes: the scratch home `S` and `P` of wave 1.
 * **Needs the operator:** nothing. The checkout `B:\platform\inovacc-shared\github` held 22 uncommitted files of another session on 2026-12-12 (`docs/BUGS.md` BUG-51); item 4.1 builds against the worktree of its own branch in that repository, passed to cargo with `CARGO_ARGS`, until that branch is merged and the checkout is clean on it.
 * **Gate:** - · **Judge:** -
 
