@@ -813,7 +813,7 @@ fn open_chosen(
         let mut pending: Vec<Saved> = Vec::new();
         for (i, s) in chosen.iter().enumerate() {
             let at = format!("[{}/{n}] {}", i + 1, s.name);
-            if let Some(live) = opened_as(s, &open).filter(|_| !force) {
+            if let Some(live) = opened_as(s, open).filter(|_| !force) {
                 skipped += 1;
                 say(&format!(
                     "{at}: ya está abierta (proceso {}); --force la abre otra vez",
@@ -824,7 +824,7 @@ fn open_chosen(
             } else if dry_run {
                 say(&format!(
                     "{at}: wt {}",
-                    tab_arguments(s, resumes(s), &shell).join(" ")
+                    tab_arguments(s, resumes(s), shell).join(" ")
                 ));
             } else {
                 let resume = resumes(s);
@@ -837,7 +837,7 @@ fn open_chosen(
                     },
                     s.dir.display()
                 ));
-                match open_tab(s, &shell) {
+                match open_tab(s, shell) {
                     Ok(()) => {
                         tabs += 1;
                         if s.harness == "claude" {

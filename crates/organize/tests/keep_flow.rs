@@ -90,6 +90,17 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
     let recent = src.join("recent");
     repo_at(&recent, 10);
 
+    // a commit of its own today, but held whole and clean: an identical copy, it goes (BUG-145)
+    let twin = src.join("twin");
+    repo_at(&twin, 0);
+    Repository::clone(&url(&twin), dest.join("o").join("twin")).expect("clone");
+
+    // a commit of its own today and a file not committed: stays with both reasons
+    let both = src.join("both");
+    repo_at(&both, 0);
+    Repository::clone(&url(&both), dest.join("o").join("both")).expect("clone");
+    fs::write(both.join("draft.txt"), "wip").expect("write");
+
     // the destination lacks its last commit: waits
     let lacking = src.join("lacking");
     let r = repo_at(&lacking, 400);
@@ -114,14 +125,42 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
     assert_eq!(fate_of(&k, &idle), Fate::Goes, "{:?}", k.repos);
     assert_eq!(fate_of(&k, &busy), Fate::Stays);
     assert_eq!(fate_of(&k, &recent), Fate::Stays);
+    assert_eq!(fate_of(&k, &twin), Fate::Goes, "{:?}", k.repos);
+    let why = |root: &Path| {
+        let want = root.to_string_lossy().to_lowercase();
+        k.repos
+            .iter()
+            .find(|r| r.root.to_lowercase() == want)
+            .map(|r| r.why.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        why(&twin),
+        vec!["sin cambios, sin stashes; su commit reciente ya está en el destino; 1 refs en el destino".to_owned()]
+    );
+    assert_eq!(
+        organize::reason_kind(&why(&twin)[0]),
+        "nada que no esté en el destino"
+    );
+    assert_eq!(fate_of(&k, &both), Fate::Stays);
+    let both_why = why(&both);
+    assert!(
+        both_why
+            .iter()
+            .any(|w| w.starts_with("1 archivos sin commit"))
+            && both_why.iter().any(|w| w == "commit propio hace 0 días"),
+        "{both_why:?}"
+    );
+    assert_eq!(why(&recent), vec!["commit propio hace 10 días".to_owned()]);
     assert_eq!(fate_of(&k, &lacking), Fate::Waits);
     assert_eq!(fate_of(&k, &envy), Fate::Waits);
     assert!(idle.exists(), "without --delete nothing is deleted");
 
     let k = keep(&idx, &src, &dest, NOW, true).expect("keep --delete");
     assert_eq!(fate_of(&k, &idle), Fate::Deleted);
-    assert!(!idle.exists(), "what goes is deleted");
-    for kept in [&busy, &recent, &lacking, &envy] {
+    assert_eq!(fate_of(&k, &twin), Fate::Deleted);
+    assert!(!idle.exists() && !twin.exists(), "what goes is deleted");
+    for kept in [&busy, &recent, &both, &lacking, &envy] {
         assert!(kept.exists(), "{} must stay on disk", kept.display());
     }
     assert!(
