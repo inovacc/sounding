@@ -101,6 +101,15 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
     Repository::clone(&url(&both), dest.join("o").join("both")).expect("clone");
     fs::write(both.join("draft.txt"), "wip").expect("write");
 
+    // a commit of its own today, held whole and clean, but an ignored .env no repository keeps: stays, and the
+    // reason names the .env, not only the commit (BUG-148)
+    let twin_env = src.join("twin_env");
+    let r = repo_at(&twin_env, 0);
+    fs::write(twin_env.join(".gitignore"), ".env\n").expect("write");
+    commit(&r, &twin_env, ".gitignore", NOW);
+    Repository::clone(&url(&twin_env), dest.join("o").join("twin_env")).expect("clone");
+    fs::write(twin_env.join(".env"), "x").expect("write");
+
     // the destination lacks its last commit: waits
     let lacking = src.join("lacking");
     let r = repo_at(&lacking, 400);
@@ -151,7 +160,29 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
             && both_why.iter().any(|w| w == "commit propio hace 0 días"),
         "{both_why:?}"
     );
-    assert_eq!(why(&recent), vec!["commit propio hace 10 días".to_owned()]);
+    let recent_why = why(&recent);
+    assert_eq!(
+        recent_why.last().map(String::as_str),
+        Some("commit propio hace 10 días"),
+        "{recent_why:?}"
+    );
+    assert!(
+        recent_why
+            .iter()
+            .any(|w| w.starts_with("ningún repositorio de ")),
+        "{recent_why:?}"
+    );
+    assert_eq!(fate_of(&k, &twin_env), Fate::Stays);
+    let twin_env_why = why(&twin_env);
+    assert!(
+        twin_env_why
+            .iter()
+            .any(|w| w.starts_with("archivos que git ignora") && w.contains(".env"))
+            && twin_env_why
+                .iter()
+                .any(|w| w == "commit propio hace 0 días"),
+        "{twin_env_why:?}"
+    );
     assert_eq!(fate_of(&k, &lacking), Fate::Waits);
     assert_eq!(fate_of(&k, &envy), Fate::Waits);
     assert!(idle.exists(), "without --delete nothing is deleted");
@@ -160,7 +191,7 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
     assert_eq!(fate_of(&k, &idle), Fate::Deleted);
     assert_eq!(fate_of(&k, &twin), Fate::Deleted);
     assert!(!idle.exists() && !twin.exists(), "what goes is deleted");
-    for kept in [&busy, &recent, &both, &lacking, &envy] {
+    for kept in [&busy, &recent, &both, &twin_env, &lacking, &envy] {
         assert!(kept.exists(), "{} must stay on disk", kept.display());
     }
     assert!(
