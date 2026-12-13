@@ -260,28 +260,56 @@ impl Forge for GithubForge {
         self.repo.owner()
     }
 
+    /// Read from the repository's own pull requests, not from GitHub's search: the search index lags, so a pull
+    /// request opened seconds before (by `gh pr create`) was missed, `--deliver` tried to open a second one and
+    /// failed with «already exists», and nothing was merged (BUG-149).
     fn open_prs(&self, branch: &str) -> Result<Vec<OpenPr>> {
-        let opts = github::pr::PrListOptions {
-            head: Some(branch.to_owned()),
-            ..Default::default()
-        };
-        let list = self
+        const Q: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[OPEN],first:100){nodes{number url isCrossRepository headRefName headRepositoryOwner{login}}}}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        vars.insert("branch".into(), serde_json::json!(branch));
+        let data = self
             .client
-            .pr_list(&self.repo, &opts)
+            .api()
+            .graphql(Q, &vars)
             .context("leyendo los pull requests en GitHub")?;
-        Ok(list
-            .prs
-            .into_iter()
-            .filter(|p| p.state == "OPEN" && p.head_ref_name == branch)
-            .map(|p| OpenPr {
-                head_owner: p.head_repository_owner.as_ref().map(|o| o.login.clone()),
-                cross_repository: p.is_cross_repository,
+        let nodes = data
+            .pointer("/repository/pullRequests/nodes")
+            .and_then(serde_json::Value::as_array)
+            .with_context(|| {
+                format!(
+                    "GitHub no devolvió los pull requests de {}",
+                    self.repo.full_name()
+                )
+            })?;
+        let mut out = Vec::new();
+        for n in nodes {
+            if n.get("headRefName").and_then(serde_json::Value::as_str) != Some(branch) {
+                continue;
+            }
+            let (Some(number), Some(url)) = (
+                n.get("number").and_then(serde_json::Value::as_u64),
+                n.get("url").and_then(serde_json::Value::as_str),
+            ) else {
+                bail!("GitHub devolvió un pull request de {branch} sin número o sin URL");
+            };
+            out.push(OpenPr {
+                head_owner: n
+                    .pointer("/headRepositoryOwner/login")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
+                cross_repository: n
+                    .get("isCrossRepository")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
                 info: PrInfo {
-                    number: p.number,
-                    url: p.url,
+                    number,
+                    url: url.to_owned(),
                 },
-            })
-            .collect())
+            });
+        }
+        Ok(out)
     }
 
     fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo> {
