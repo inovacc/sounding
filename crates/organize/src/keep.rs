@@ -425,12 +425,10 @@ impl Ctx<'_> {
         };
         let base = self.judged(row);
         match recent {
+            // what keeps it besides the commit is said too: a wait reason hidden here left an identical copy
+            // kept for "commit propio" alone (BUG-148)
             Some(why) if base.verdict != Fate::Goes => {
-                let mut stay = if base.verdict == Fate::Stays {
-                    base.why
-                } else {
-                    Vec::new()
-                };
+                let mut stay = base.why;
                 stay.push(why);
                 Base::new(Fate::Stays, stay)
             }
