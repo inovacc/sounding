@@ -1101,6 +1101,20 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
             }
             continue;
         }
+        // BUG-146: a file another process holds open makes the state unreadable (`dirty` is `None`); merged and
+        // pushed otherwise, it is the held worktree of BUG-121 and is locked the same way, never skipped in silence
+        let unreadable =
+            f.dirty.is_none() && f.branch.is_some() && f.merged && (f.pushed || f.gone);
+        if unreadable && may_take(&repo, &f.name) {
+            lock_held(
+                &repo,
+                &f,
+                "no se pudo leer su estado: otro proceso tiene abierto un archivo suyo",
+                &label,
+                &mut out,
+            );
+            continue;
+        }
         if !f.finished() {
             continue;
         }
@@ -1264,6 +1278,31 @@ fn may_take(repo: &Repository, name: &str) -> bool {
         })
 }
 
+/// Locks a worktree another process holds with [`HELD_LOCK`] (it no longer blocks a new one) and refuses it with
+/// `why`; an existing [`HELD_LOCK`] is kept.
+fn lock_held(
+    repo: &Repository,
+    f: &crate::worktree::Feature,
+    why: &str,
+    label: &str,
+    out: &mut Acts,
+) {
+    let locked = repo.find_worktree(&f.name).and_then(|w| {
+        if matches!(w.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+            Ok(())
+        } else {
+            w.lock(Some(HELD_LOCK))
+        }
+    });
+    match locked {
+        Ok(()) => out.refuse(
+            label,
+            format!("{why}; queda bloqueado y ya no impide abrir otro: se quita en el próximo --finish cuando se libere"),
+        ),
+        Err(e) => out.refuse(label, format!("{why}; tampoco se pudo bloquear: {e}")),
+    }
+}
+
 /// Removes a finished worktree for [`finish`] and [`finish_named`]: the act done, or refused with its reason; a
 /// folder held by another process is locked with [`HELD_LOCK`] so it no longer blocks a new worktree.
 fn remove_finished(
@@ -1291,18 +1330,7 @@ fn remove_finished(
             class: "worktree".to_owned(),
             what: field,
         }),
-        Err((why, true)) => {
-            let locked = repo
-                .find_worktree(&f.name)
-                .and_then(|w| w.lock(Some(HELD_LOCK)));
-            match locked {
-                Ok(()) => out.refuse(
-                    label,
-                    format!("{why}; queda bloqueado y ya no impide abrir otro: se quita en el próximo --finish cuando se libere"),
-                ),
-                Err(e) => out.refuse(label, format!("{why}; tampoco se pudo bloquear: {e}")),
-            }
-        }
+        Err((why, true)) => lock_held(repo, f, &why, label, out),
         Err((why, false)) => out.refuse(label, why),
     }
 }
