@@ -276,6 +276,36 @@ pub fn start(
 /// The kinds of branch Sounding makes: the conventional-commit types, each the prefix of its branches.
 pub const KINDS: [&str; 7] = ["feat", "fix", "chore", "docs", "refactor", "test", "perf"];
 
+/// The kind for `name` when none was given: the one whose branch `<kind>/<name>` exists here or on `origin`, so an
+/// open branch is reopened instead of a new `feat/<name>` made beside it (BUG-152); `feat` when none exists; refused
+/// when more than one does, naming them.
+///
+/// # Errors
+/// [`ProjectError::WorktreeRule`] when several kinds have a branch of that name.
+pub fn kind_for(repo: &Repository, name: &str) -> Result<&'static str, ProjectError> {
+    let found: Vec<&'static str> = KINDS
+        .into_iter()
+        .filter(|k| {
+            let branch = format!("{k}/{name}");
+            repo.find_reference(&format!("refs/heads/{branch}")).is_ok()
+                || repo
+                    .find_reference(&format!("refs/remotes/origin/{branch}"))
+                    .is_ok()
+        })
+        .collect();
+    match found.as_slice() {
+        [] => Ok("feat"),
+        [one] => Ok(one),
+        many => Err(ProjectError::WorktreeRule(format!(
+            "hay varias ramas «{name}»: {}; elige una con --kind",
+            many.iter()
+                .map(|k| format!("{k}/{name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
 /// What Sounding answers when asked whether a branch may be made: what it would make, and why not when it may not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Verdict {
@@ -1905,6 +1935,34 @@ mod tests {
         assert!(
             !dir.join(".scripts/analytics").exists(),
             "nothing versioned is archived"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn without_a_kind_the_existing_branch_of_that_name_gives_it() {
+        let base = scratch("kind-for");
+        let (_dir, repo) = main_repo(&base);
+        let head = repo.head().expect("head").peel_to_commit().expect("commit");
+        assert_eq!(kind_for(&repo, "serde").expect("none"), "feat");
+        repo.branch("fix/serde", &head, false).expect("fix branch");
+        assert_eq!(kind_for(&repo, "serde").expect("one"), "fix");
+        // a branch only on origin counts too
+        repo.reference(
+            "refs/remotes/origin/docs/notes",
+            head.id(),
+            false,
+            "remote branch",
+        )
+        .expect("remote ref");
+        assert_eq!(kind_for(&repo, "notes").expect("remote"), "docs");
+        repo.branch("chore/serde", &head, false)
+            .expect("chore branch");
+        let refused = kind_for(&repo, "serde").expect_err("two kinds");
+        assert!(
+            refused.to_string().contains("fix/serde")
+                && refused.to_string().contains("chore/serde"),
+            "{refused}"
         );
         let _ = fs::remove_dir_all(base);
     }
