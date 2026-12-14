@@ -695,7 +695,13 @@ fn preserve_analytics_and_clean_build_outputs(
     })?;
 
     let scripts = f.path.join(".scripts");
-    if std::fs::symlink_metadata(&scripts).is_ok() {
+    // a `.scripts` the repository versions is part of the branch, which the remote holds: nothing to archive. An
+    // ignored file beside the versioned ones is still caught by `ignored_work` (BUG-151)
+    let versioned = checkout.index().is_ok_and(|idx| {
+        idx.iter()
+            .any(|e| e.path.starts_with(b".scripts/") || e.path == b".scripts")
+    });
+    if !versioned && std::fs::symlink_metadata(&scripts).is_ok() {
         if !checkout
             .status_should_ignore(Path::new(".scripts"))
             .unwrap_or(false)
@@ -1879,6 +1885,27 @@ mod tests {
         let archived = dir.join(".scripts/analytics").join(&f.name).join("run.log");
         assert!(ignored_work(&dir).expect("ignored work").is_empty());
         assert!(archived.is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_versioned_scripts_folder_is_part_of_the_branch_and_does_not_keep_the_worktree() {
+        let base = scratch("versioned-scripts");
+        let (dir, repo) = main_repo(&base);
+        fs::create_dir_all(dir.join(".scripts")).expect("scripts dir");
+        commit(&repo, &dir, ".scripts/00-A_gates.ps1", "task check\n");
+        let root = base.join("wts");
+        let f = start(&repo, "versioned", None, &root).expect("start");
+        assert!(f.path.join(".scripts/00-A_gates.ps1").is_file());
+
+        let d = done(&repo, "versioned").expect("done");
+
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            !dir.join(".scripts/analytics").exists(),
+            "nothing versioned is archived"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
