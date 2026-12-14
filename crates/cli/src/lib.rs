@@ -147,9 +147,10 @@ enum Cmd {
         /// claude, codex or none.
         #[arg(long)]
         harness: Option<String>,
-        /// The kind of branch, its prefix: feat, fix, chore, docs, refactor, test or perf.
-        #[arg(long, default_value = "feat")]
-        kind: String,
+        /// The kind of branch, its prefix: feat, fix, chore, docs, refactor, test or perf. Without it, the kind of the
+        /// branch `<kind>/<name>` that already exists here or on origin (refused when several do), else feat.
+        #[arg(long)]
+        kind: Option<String>,
         /// Only ask: says whether the branch may be made now and what would be made, and makes nothing. Exit code 1
         /// when it may not.
         #[arg(long)]
@@ -1695,6 +1696,14 @@ fn execute(cli: Cli) -> Result<()> {
             check,
         } => {
             let home = newproject::home(&db, None).ok();
+            let kind = match kind {
+                Some(k) => k,
+                None => {
+                    let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
+                    let main = project::worktree::main_repository(&path)?;
+                    project::worktree::kind_for(&main, &project::slug(&name))?.to_owned()
+                }
+            };
             if deliver {
                 let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
                 let forge = workspace::GithubForge::new(&workspace::origin_url(&path)?)?;
