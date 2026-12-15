@@ -229,7 +229,8 @@ pub trait Forge {
     /// GitHub refused.
     fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo>;
 
-    /// Merges pull request `number` with a merge commit.
+    /// Merges pull request `number` with the method the repository allows: a merge commit, else squash, else rebase
+    /// ([`project::remote::merge_method`]).
     ///
     /// # Errors
     /// GitHub refused (checks, conflicts, reviews); its reason is in the error.
@@ -327,10 +328,37 @@ impl Forge for GithubForge {
 
     fn merge(&self, number: u64) -> Result<()> {
         use github::pr_write::{MergeMethod, MergeOptions, MergeResult};
+        const Q: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        let data = self
+            .client
+            .api()
+            .graphql(Q, &vars)
+            .context("leyendo en GitHub cómo se fusiona en el repositorio")?;
+        let allowed = |f: &str| {
+            data.pointer(&format!("/repository/{f}"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let method = match project::remote::merge_method(
+            allowed("mergeCommitAllowed"),
+            allowed("squashMergeAllowed"),
+            allowed("rebaseMergeAllowed"),
+        ) {
+            Some("merge") => MergeMethod::Merge,
+            Some("squash") => MergeMethod::Squash,
+            Some(_) => MergeMethod::Rebase,
+            None => bail!(
+                "{} no admite ningún método de fusión",
+                self.repo.full_name()
+            ),
+        };
         let n = github::tracker::PullNumber::new(number)?;
         let out = self
             .client
-            .pr_merge(&self.repo, n, &MergeOptions::now(MergeMethod::Merge))?;
+            .pr_merge(&self.repo, n, &MergeOptions::now(method))?;
         match out.result {
             MergeResult::Merged { .. } | MergeResult::AlreadyMerged => Ok(()),
             other => bail!("GitHub no fusionó: {other:?}"),
