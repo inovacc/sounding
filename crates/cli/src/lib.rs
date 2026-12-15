@@ -141,7 +141,7 @@ enum Cmd {
         /// Deliver the feature: open or reuse its pull request, then `--done` (see above).
         #[arg(long, conflicts_with_all = ["done", "check"])]
         deliver: bool,
-        /// With `--deliver`: merge the pull request (a merge commit) and update the base checkout.
+        /// With `--deliver`: merge the pull request (a merge commit where the repository allows one, else squash, else rebase) and update the base checkout.
         #[arg(long, requires = "deliver")]
         merge: bool,
         /// claude, codex or none.
@@ -279,7 +279,7 @@ enum Cmd {
         org: Vec<String>,
         /// With `--remote`: act on it (operator's rule, 2026-12-04: only the default branch stays, no work lost). Each
         /// tip is written to `%LOCALAPPDATA%\Sounding\remote-janitor.log` first. A branch with work and no pull request
-        /// gets one; a pull request is merged (merge commit, its branch deleted, the pull requests stacked on it moved
+        /// gets one; a pull request is merged (the method the repository allows, its branch deleted, the pull requests stacked on it moved
         /// to the default branch first) only when GitHub can merge it, its checks passed and the leak scan of its diff
         /// is clean, and it is not a `copia/` one; any other is left open and listed with its reason. A branch the
         /// default branch holds is deleted; one with no history in common is kept as a tag `archive/<name>`. On a fork
