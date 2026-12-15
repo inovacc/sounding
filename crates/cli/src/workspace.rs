@@ -229,11 +229,13 @@ pub trait Forge {
     /// GitHub refused.
     fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo>;
 
-    /// Merges pull request `number` with a merge commit.
+    /// Merges pull request `number` with the method the repository allows: a merge commit, else squash, else rebase
+    /// ([`project::remote::merge_method`]).
     ///
     /// # Errors
     /// GitHub refused (checks, conflicts, reviews); its reason is in the error.
-    fn merge(&self, number: u64) -> Result<()>;
+    /// Returns the method used (`merge`, `squash`, `rebase`).
+    fn merge(&self, number: u64) -> Result<&'static str>;
 }
 
 /// [`Forge`] over the shared `github` client.
@@ -325,14 +327,43 @@ impl Forge for GithubForge {
         })
     }
 
-    fn merge(&self, number: u64) -> Result<()> {
+    fn merge(&self, number: u64) -> Result<&'static str> {
         use github::pr_write::{MergeMethod, MergeOptions, MergeResult};
+        const Q: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        let data = self
+            .client
+            .api()
+            .graphql(Q, &vars)
+            .context("leyendo en GitHub cómo se fusiona en el repositorio")?;
+        let allowed = |f: &str| {
+            data.pointer(&format!("/repository/{f}"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        let Some(name) = project::remote::merge_method(
+            allowed("mergeCommitAllowed"),
+            allowed("squashMergeAllowed"),
+            allowed("rebaseMergeAllowed"),
+        ) else {
+            bail!(
+                "{} no admite ningún método de fusión",
+                self.repo.full_name()
+            );
+        };
+        let method = match name {
+            "merge" => MergeMethod::Merge,
+            "squash" => MergeMethod::Squash,
+            _ => MergeMethod::Rebase,
+        };
         let n = github::tracker::PullNumber::new(number)?;
         let out = self
             .client
-            .pr_merge(&self.repo, n, &MergeOptions::now(MergeMethod::Merge))?;
+            .pr_merge(&self.repo, n, &MergeOptions::now(method))?;
         match out.result {
-            MergeResult::Merged { .. } | MergeResult::AlreadyMerged => Ok(()),
+            MergeResult::Merged { .. } | MergeResult::AlreadyMerged => Ok(name),
             other => bail!("GitHub no fusionó: {other:?}"),
         }
     }
@@ -509,13 +540,13 @@ pub fn deliver(
         p
     };
     if merge {
-        forge.merge(pr.number).map_err(|e| {
+        let method = forge.merge(pr.number).map_err(|e| {
             anyhow::anyhow!(
                 "GitHub no fusionó {}: {e:#}; el worktree no se tocó",
                 pr.url
             )
         })?;
-        lines.push(format!("fusión: {} fusionado con un merge commit", pr.url));
+        lines.push(format!("fusión: {} fusionado ({method})", pr.url));
         let clean = {
             let mut o = git2::StatusOptions::new();
             o.include_untracked(true).include_ignored(false);
@@ -1454,7 +1485,7 @@ mod tests {
                 url: "https://example.invalid/pull/7".into(),
             })
         }
-        fn merge(&self, _: u64) -> Result<()> {
+        fn merge(&self, _: u64) -> Result<&'static str> {
             self.merges.set(self.merges.get() + 1);
             if self.refuse_merge {
                 bail!("checks pendientes");
@@ -1464,7 +1495,7 @@ mod tests {
                 &self.remote,
                 &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
             )?;
-            Ok(())
+            Ok("merge")
         }
     }
 

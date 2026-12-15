@@ -234,6 +234,18 @@ fn gh_ok(args: &[&str]) -> Result<Value, String> {
     gh_json(args)
 }
 
+/// The merge method `repo` allows, read from its settings ([`project::remote::merge_method`]).
+fn merge_method_of(repo: &str) -> Result<&'static str, String> {
+    let v = gh_json(&["api", &format!("repos/{repo}")])?;
+    let allowed = |f: &str| v.get(f).and_then(Value::as_bool).unwrap_or(false);
+    project::remote::merge_method(
+        allowed("allow_merge_commit"),
+        allowed("allow_squash_merge"),
+        allowed("allow_rebase_merge"),
+    )
+    .ok_or_else(|| format!("{repo} no admite ningún método de fusión"))
+}
+
 fn delete_branch(repo: &str, name: &str) -> Result<(), String> {
     let st = Command::new("gh")
         .args([
@@ -503,13 +515,20 @@ pub fn apply_repo(repo: &str) -> Applied {
                         continue;
                     }
                 }
+                let method = match merge_method_of(repo) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        out.errors.push(format!("#{}: merge: {e}", pr.number));
+                        continue;
+                    }
+                };
                 let merged = gh_ok(&[
                     "api",
                     "-X",
                     "PUT",
                     &format!("repos/{repo}/pulls/{}/merge", pr.number),
                     "-f",
-                    "merge_method=merge",
+                    &format!("merge_method={method}"),
                     "-f",
                     &format!("sha={sha}"),
                 ]);

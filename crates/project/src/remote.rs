@@ -189,6 +189,17 @@ pub fn is_copy(pr: &OpenPr) -> bool {
     pr.head.starts_with("copia/") || pr.title.to_lowercase().starts_with("copia")
 }
 
+/// The merge method a repository allows, as GitHub names it (`merge`, `squash`, `rebase`): a merge commit when the
+/// repository allows one, then a squash, then a rebase; `None` when it allows none. A repository that allows only
+/// squash answered «HTTP 405: Merge commits are not allowed» to a fixed `merge`, and its reviewed pull request
+/// could not be merged through Sounding (inovacc-core/ai#81, BUG-154).
+#[must_use]
+pub fn merge_method(merge: bool, squash: bool, rebase: bool) -> Option<&'static str> {
+    [(merge, "merge"), (squash, "squash"), (rebase, "rebase")]
+        .into_iter()
+        .find_map(|(allowed, name)| allowed.then_some(name))
+}
+
 /// The rule of 2026-12-04: merge only what merges clean and is proven; everything else is listed with its reason,
 /// never closed. The order of the reasons is the order they are checked in.
 #[must_use]
@@ -223,6 +234,15 @@ pub fn verdict(pr: &OpenPr, default_branch: &str, check: &PrCheck) -> Verdict {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn the_merge_method_is_one_the_repository_allows() {
+        assert_eq!(merge_method(true, true, true), Some("merge"));
+        assert_eq!(merge_method(false, true, false), Some("squash"));
+        assert_eq!(merge_method(false, true, true), Some("squash"));
+        assert_eq!(merge_method(false, false, true), Some("rebase"));
+        assert_eq!(merge_method(false, false, false), None);
+    }
 
     struct Fake {
         meta: HashMap<String, RepoMeta>,
