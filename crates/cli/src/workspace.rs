@@ -229,7 +229,7 @@ pub trait Forge {
     /// GitHub refused.
     fn create_pr(&self, branch: &str, base: &str, title: &str, body: &str) -> Result<PrInfo>;
 
-    /// Merges pull request `number` with the method the repository allows: a merge commit, else squash, else rebase
+    /// Marks pull request `number` ready when it is a draft, then merges it with the method the repository allows: a merge commit, else squash, else rebase
     /// ([`project::remote::merge_method`]).
     ///
     /// # Errors
@@ -359,6 +359,11 @@ impl Forge for GithubForge {
             _ => MergeMethod::Rebase,
         };
         let n = github::tracker::PullNumber::new(number)?;
+        // a pull request is opened as a draft (the rule of 2026-11-27) and GitHub refuses to merge a draft: asking for
+        // the merge is asking for it to be ready (BUG-155). A ready one is left as it is.
+        self.client
+            .pr_ready(&self.repo, n)
+            .context("marcando el pull request como listo")?;
         let out = self
             .client
             .pr_merge(&self.repo, n, &MergeOptions::now(method))?;
