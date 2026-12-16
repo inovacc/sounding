@@ -385,6 +385,22 @@ pub fn consult(
     from: Option<&str>,
     root: &Path,
 ) -> Result<Verdict, ProjectError> {
+    consult_with_remote(repo, name, kind, from, root, false)
+}
+
+/// [`consult`] when `origin` is known to hold the branch `<kind>/<name>` although this clone has not fetched it
+/// (`remote_holds`): the branch exists and would be reopened. Nothing is changed.
+///
+/// # Errors
+/// As [`consult`].
+pub fn consult_with_remote(
+    repo: &Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+    remote_holds: bool,
+) -> Result<Verdict, ProjectError> {
     if !crate::valid_name(name) {
         return Err(ProjectError::BadName(name.to_owned()));
     }
@@ -400,7 +416,7 @@ pub fn consult(
     let folder = root.join(&worktree);
     let features = list(repo)?;
     let existing = reopen_tip(repo, &branch, &features);
-    let reopen = matches!(existing, Ok(Some(_)));
+    let reopen = matches!(existing, Ok(Some(_))) || (remote_holds && matches!(existing, Ok(None)));
     let refusal = if let Some(why) = refusal(repo, &features) {
         Some(why)
     } else if let Err(why) = existing {
@@ -481,8 +497,14 @@ pub fn start_kind(
         b
     } else {
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
+        // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
+        // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
         let start_at = if from.is_some() {
-            base
+            if repo.find_branch(&base, BranchType::Local).is_ok() {
+                base_ref(repo, &base)
+            } else {
+                base
+            }
         } else {
             base_ref(repo, &base)
         };
@@ -551,14 +573,48 @@ fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) 
     refs.flatten().filter_map(|r| r.target()).any(reaches)
 }
 
-/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
+/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files and submodules'
+/// own state do not count. Counted by git itself (`git status --porcelain`): git refreshes the index's stat data,
+/// libgit2 does not, and on a fresh worktree under `core.autocrlf` its `statuses` reports files as modified that git
+/// calls clean. `None` when the checkout has no working folder, git cannot answer, or a path git reports cannot be
+/// opened: git reports a file another process holds open as modified (` M`, exit 0, seen 2026-12-16), and such a
+/// state is unreadable, not uncommitted work (BUG-146).
 pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
-    let mut o = StatusOptions::new();
-    o.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false)
-        .exclude_submodules(true);
-    Some(r.statuses(Some(&mut o)).ok()?.len())
+    let dir = r.workdir()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    for line in &lines {
+        // `XY path` or `XY old -> new`; a quoted path is left to git's own reading
+        let Some(path) = line.get(3..).map(|p| p.rsplit(" -> ").next().unwrap_or(p)) else {
+            continue;
+        };
+        let full = dir.join(path.trim_matches('"'));
+        if full.is_file() && std::fs::File::open(&full).is_err() {
+            return None;
+        }
+    }
+    Some(lines.len())
+}
+
+/// Uncommitted paths of the checkout of `r`, counted by git (see [`dirty_count`]); `None` when it cannot be read.
+#[must_use]
+pub fn uncommitted(r: &Repository) -> Option<usize> {
+    dirty_count(r)
 }
 
 /// Ignored folders a build or a package manager makes again whatever is beside them: removing them loses nothing.
@@ -829,14 +885,10 @@ fn preserve_analytics_and_clean_build_outputs(
     Ok(())
 }
 
-/// How the branch `name` stands against `base`: whether the base holds its tip (locally or on the remote), and how many
+/// How the branch `name` stands against `base`: whether the base holds its tip (the remote base where it exists, else the local one), and how many
 /// commits it has beyond the base on the remote ([`base_ref`]).
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
-    let local_holds = |t: git2::Oid| {
-        repo.revparse_single(base)
-            .and_then(|o| o.peel_to_commit())
-            .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
-    };
+    // `base_ref` is `origin/<base>` where it exists, else the local base: only that one decides (BUG-91 b)
     let (Ok(b), Ok(t)) = (
         repo.revparse_single(&base_ref(repo, base))
             .and_then(|o| o.peel_to_commit()),
@@ -845,9 +897,7 @@ fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id()
-        || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false)
-        || local_holds(t.id());
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
@@ -1255,6 +1305,22 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_worktree_under_autocrlf_counts_no_uncommitted_files() {
+        let base = scratch("autocrlf");
+        let (dir, repo) = main_repo(&base);
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", true)
+            .expect("autocrlf");
+        commit(&repo, &dir, "notes.txt", "one\ntwo\nthree\nfour\n");
+        let f = start_kind(&repo, "crlf", "fix", None, &base.join("wts")).expect("start");
+        assert_eq!(dirty_files(&f.path), Some(0));
+        fs::write(f.path.join("new.txt"), "x\n").expect("write");
+        assert_eq!(dirty_files(&f.path), Some(1));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn a_worktree_name_accepts_the_feature_suffix_and_folder_name() {
         let feature = Feature {
             name: "team-a_repo-one_motus-fixture".to_owned(),
@@ -1357,10 +1423,20 @@ mod tests {
         assert!(!merged);
         assert_eq!(ahead, 1, "counted against origin/main");
 
-        // --from is taken as given
+        // --from <branch> starts at the remote's tip when the remote holds it (BUG-91 a)
         let g = start_kind(&repo, "two", "fix", Some("main"), &base.join("wts")).expect("start");
-        assert_eq!(tip("fix/two"), local);
-        drop((wt, g));
+        assert_eq!(tip("fix/two"), published);
+        // --from <commit id> is taken as given
+        let h = start_kind(
+            &repo,
+            "three",
+            "fix",
+            Some(&local.to_string()),
+            &base.join("wts"),
+        )
+        .expect("start");
+        assert_eq!(tip("fix/three"), local);
+        drop((wt, g, h));
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1854,6 +1930,55 @@ mod tests {
             "an unmerged commit keeps the branch: {d:#?}"
         );
         assert!(repo.find_branch("feat/pay", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A feature with one commit, then the local `main` moved to its tip (a local merge nobody pushed).
+    fn feature_merged_into_local_main(base: &Path, repo: &Repository) -> PathBuf {
+        let f = start_kind(repo, "fetch-f", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f.txt", "feature\n");
+        let tip = repo
+            .find_branch("docs/fetch-f", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        repo.reference("refs/heads/main", tip, true, "t")
+            .expect("local merge");
+        f.path
+    }
+
+    #[test]
+    fn done_keeps_a_branch_merged_only_into_the_local_base_when_origin_base_exists() {
+        let base = scratch("local-merge-origin");
+        let (_dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k.contains(
+                "la rama docs/fetch-f tiene 1 commits que origin/main no tiene: se queda"
+            )),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_deletes_a_branch_merged_into_the_local_base_when_there_is_no_origin() {
+        let base = scratch("local-merge-no-origin");
+        let (_dir, repo) = main_repo(&base);
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/fetch-f"), "{d:#?}");
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_err());
         let _ = fs::remove_dir_all(base);
     }
 

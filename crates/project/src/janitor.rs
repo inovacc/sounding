@@ -238,10 +238,7 @@ fn broken_worktree_records(common: &Path) -> Vec<String> {
 pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
     let (base, base_source) = base_choice(&repo);
-    let base_tip = repo
-        .find_branch(&base, BranchType::Local)
-        .ok()
-        .and_then(|b| b.get().peel_to_commit().ok().map(|c| c.id()));
+    let base_tip = judged_tip(&repo, &base);
     let busy = checked_out(&repo);
     let cfg = repo.config()?;
     let mut j = Janitor {
@@ -479,11 +476,8 @@ pub fn sweep(
 ) -> Result<Swept, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
     let common = repo.commondir().to_path_buf();
-    let base_tip = repo
-        .find_branch(&found.base, BranchType::Local)?
-        .get()
-        .peel_to_commit()?
-        .id();
+    let base_tip = judged_tip(&repo, &found.base)
+        .ok_or_else(|| git2::Error::from_str("la rama base no se puede leer"))?;
     let mut out = Swept {
         deleted_branches: Vec::new(),
         deleted: Vec::new(),
@@ -738,6 +732,16 @@ impl Acts {
             reason: reason.into(),
         });
     }
+}
+
+/// The commit branches are judged against: the tip of `origin/<base>` where it exists, else the local base (what
+/// `worktree::base_ref` names). No fetch moves the local base, the remote's tip is the one the others merge into.
+fn judged_tip(repo: &Repository, base: &str) -> Option<Oid> {
+    let r = crate::worktree::base_ref(repo, base);
+    repo.revparse_single(&r)
+        .ok()
+        .and_then(|o| o.peel_to_commit().ok())
+        .map(|c| c.id())
 }
 
 /// The commit the local branch `name` points at.
@@ -1598,6 +1602,46 @@ mod tests {
             let want = format!("{NOW}\t{t}\t{class}\t{b}");
             assert!(lines.contains(&want.as_str()), "{want} not in {log}");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// `main` at c1 (local), `feat` one commit ahead; HEAD back on `main`. Returns `feat`'s tip.
+    fn feat_off_main(name: &str) -> (PathBuf, Repository, git2::Oid) {
+        let (dir, repo, c1) = with_main(name);
+        let first = repo.find_commit(c1).expect("c");
+        let c2 = own_commit(&repo, &dir, &first, "feat", NOW - 5 * DAY);
+        drop(first);
+        repo.set_head("refs/heads/main").expect("head");
+        (dir, repo, c2)
+    }
+
+    #[test]
+    fn a_branch_held_by_origin_main_but_not_by_a_stale_local_main_is_held_by_the_base_and_swept() {
+        let (dir, repo, c2) = feat_off_main("jan-origin-base");
+        repo.reference("refs/remotes/origin/main", c2, true, "t")
+            .expect("ref");
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        assert_eq!(names(&j.merged), ["feat"], "{j:#?}");
+        let s = sweep(&dir, &j, SweepClasses::default(), NOW).expect("sweep");
+        assert_eq!(s.deleted_branches, ["feat"], "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_held_only_by_a_local_main_ahead_of_origin_main_is_kept() {
+        let (dir, repo, c1) = with_main("jan-local-ahead");
+        repo.reference("refs/remotes/origin/main", c1, true, "t")
+            .expect("ref");
+        let c2 = commit_at(&repo, &dir, "only-local", NOW - DAY);
+        let second = repo.find_commit(c2).expect("c");
+        repo.branch("feat", &second, false).expect("branch");
+        drop(second);
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        assert!(names(&j.merged).is_empty(), "{j:#?}");
+        let s = sweep(&dir, &j, SweepClasses::default(), NOW).expect("sweep");
+        assert!(s.deleted_branches.is_empty(), "{s:#?}");
+        assert!(exists(&repo, "feat"));
         let _ = fs::remove_dir_all(dir);
     }
 

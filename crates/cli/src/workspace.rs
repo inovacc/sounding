@@ -83,6 +83,7 @@ pub fn feature(
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     if done {
+        fetch_origin_warn(&repo);
         println!("{}", done_lines(&worktree::done(&repo, name)?));
         return Ok(());
     }
@@ -96,7 +97,7 @@ pub fn feature(
     let name = project::slug(name);
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
-        let v = worktree::consult(&repo, &name, kind, from, &root)?;
+        let v = check_verdict(&repo, &name, kind, from, &root)?;
         if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
             println!("{n}");
         }
@@ -120,6 +121,15 @@ pub fn feature(
             }
         }
         return Ok(());
+    }
+    // the base is judged against the remote as it stands now, not as of the last fetch (BUG-117 c, BUG-84)
+    fetch_origin_warn(&repo);
+    if let Some(l) = base_lag_line(
+        &repo,
+        from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
+            .as_str(),
+    ) {
+        println!("{l}");
     }
     if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
         println!("{n}");
@@ -162,6 +172,32 @@ pub fn feature(
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())
+}
+
+/// The verdict `--check` gives: [`worktree::consult`] over what this clone knows, plus whether `origin` holds the branch.
+fn check_verdict(
+    repo: &git2::Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+) -> Result<worktree::Verdict> {
+    // a read: `ls-remote` writes nothing here; no `origin`, or a failure, counts as absent
+    let remote_holds = repo.workdir().is_some_and(|dir| {
+        git_in(
+            dir,
+            &["ls-remote", "--heads", "origin", &format!("{kind}/{name}")],
+        )
+        .is_ok_and(|o| !o.trim().is_empty())
+    });
+    Ok(worktree::consult_with_remote(
+        repo,
+        name,
+        kind,
+        from,
+        root,
+        remote_holds,
+    )?)
 }
 
 /// What `--done` says: the folder and the branch, then each reason something stayed.
@@ -437,6 +473,82 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     bail!("git {}: {err}", args.join(" "))
 }
 
+/// Brings `origin` up to date in the checkout `dir` before a command judges a branch against `origin/<base>`. A
+/// repository with no `origin` is skipped silently. A failed fetch returns the warning line for the caller to print on
+/// stderr; the command goes on with what it has.
+fn fetch_origin(dir: &Path) -> Option<String> {
+    let has_origin =
+        git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    if !has_origin {
+        return None;
+    }
+    git_in(dir, &["fetch", "origin"])
+        .err()
+        .map(|e| format!("aviso: no se pudo traer origin: {e:#}"))
+}
+
+/// How far the local branch `base` stands from `origin/<base>`, when they differ; `None` when equal, when either is
+/// missing (`base` may be a ref or a commit id) or when the count cannot be read. A local base ahead of its remote is
+/// named and is not the start.
+fn base_lag_line(repo: &git2::Repository, base: &str) -> Option<String> {
+    let tip = |name: &str, t| {
+        repo.find_branch(name, t)
+            .ok()
+            .and_then(|b| b.get().target())
+    };
+    let local = tip(base, git2::BranchType::Local)?;
+    let remote = tip(&format!("origin/{base}"), git2::BranchType::Remote)?;
+    let (ahead, behind) = repo.graph_ahead_behind(local, remote).ok()?;
+    match (ahead, behind) {
+        (0, 0) => None,
+        (0, n) => Some(format!(
+            "base: {base} local {n} commits detrás de origin/{base}"
+        )),
+        (n, 0) => Some(format!(
+            "base: {base} local {n} commits por delante de origin/{base}: no se usa como inicio"
+        )),
+        (a, b) => Some(format!(
+            "base: {base} local {a} commits por delante y {b} detrás de origin/{base}: no se usa como inicio"
+        )),
+    }
+}
+
+/// The warning line when this checkout's `origin/<base>` is not the tip `origin` holds (`git ls-remote`), so the
+/// listing was judged against an old base. `None` when they match, when there is no `origin` or the remote cannot be
+/// asked (no network message).
+fn stale_origin_line(dir: &Path, base: &str) -> Option<String> {
+    let has_origin =
+        git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    if !has_origin {
+        return None;
+    }
+    let remote_ref = format!("refs/heads/{base}");
+    let theirs = git_in(dir, &["ls-remote", "origin", &remote_ref]).ok()?;
+    let theirs = theirs.split_whitespace().next()?.to_owned();
+    let ours = git_in(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/origin/{base}"),
+        ],
+    )
+    .map(|o| o.trim().to_owned())
+    .unwrap_or_default();
+    (ours != theirs)
+        .then(|| format!("aviso: origin/{base} de esta copia no es la punta del remoto"))
+}
+
+/// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
+fn fetch_origin_warn(repo: &git2::Repository) {
+    if let Some(dir) = repo.workdir()
+        && let Some(w) = fetch_origin(dir)
+    {
+        eprintln!("{w}");
+    }
+}
+
 /// The subjects of the commits of `branch` that `base` does not hold, oldest first.
 fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<Vec<String>> {
     let tip = repo
@@ -513,6 +625,7 @@ pub fn deliver(
 ) -> Result<String> {
     let path = resolve_repo(home, repo)?;
     let main = worktree::main_repository(&path)?;
+    fetch_origin_warn(&main);
     let all = worktree::list(&main)?;
     let Some(f) = find_feature(&all, name, kind) else {
         // `--done` removed the folder and kept the pushed branch while its pull request waits for review: the
@@ -588,6 +701,7 @@ pub fn deliver(
         })?;
         lines.push(format!("fusión: {} fusionado ({method})", pr.url));
         lines.push(update_base(&main, &main_dir, &base)?);
+        lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
     lines.push(format!(
         "worktree: {}",
@@ -648,23 +762,22 @@ fn deliver_without_worktree(
         .map_err(|e| anyhow::anyhow!("GitHub no fusionó {}: {e:#}", pr.url))?;
     lines.push(format!("fusión: {} fusionado ({method})", pr.url));
     lines.push(update_base(main, &main_dir, &base)?);
-    lines.push(
-        match git_in(&main_dir, &["push", "origin", "--delete", &branch]) {
-            Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
-            Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
-        },
-    );
+    lines.push(delete_remote_branch(&main_dir, &branch, &base));
     lines.push(reindex(idx, &main_dir)?);
     Ok(lines.join("\n"))
 }
 
+/// Deletes the merged branch on origin; a refusal is said in one line and does not fail the delivery (BUG-157).
+fn delete_remote_branch(main_dir: &Path, branch: &str, base: &str) -> String {
+    match git_in(main_dir, &["push", "origin", "--delete", branch]) {
+        Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
+        Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
+    }
+}
+
 /// Brings the base checkout up to date after a merge, when it is clean and on the base; says what it did.
 fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<String> {
-    let clean = {
-        let mut o = git2::StatusOptions::new();
-        o.include_untracked(true).include_ignored(false);
-        main.statuses(Some(&mut o))?.is_empty()
-    };
+    let clean = worktree::uncommitted(main) == Some(0);
     let on_base = main
         .head()
         .ok()
@@ -834,6 +947,9 @@ fn worktrees_of_many(
             continue;
         }
         let mut acts = janitor::Acts::default();
+        if finish && let Some(w) = fetch_origin(p) {
+            eprintln!("{w}");
+        }
         if finish {
             match janitor::finish(p, now) {
                 Ok(a) => acts = a,
@@ -1099,6 +1215,11 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
     let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
     for p in &paths {
+        if (sweep || *sync_main)
+            && let Some(w) = fetch_origin(p)
+        {
+            eprintln!("{w}");
+        }
         if *rename_master {
             match janitor::rename_master(p, now) {
                 Ok(mut a) => {
@@ -1266,6 +1387,10 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     } else {
         for j in &found {
             out.push_str(&render(j, now, true));
+            if let Some(w) = stale_origin_line(&j.repo, &j.base) {
+                out.push_str(&w);
+                out.push('\n');
+            }
         }
     }
     for (p, e) in &errors {
@@ -1680,6 +1805,198 @@ mod tests {
         // two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
     }
 
+    /// The branch is merged into `main` on the remote by another clone and this clone has not fetched: `--done` brings
+    /// `origin` up to date before it judges, so the branch is deleted and not kept as "ahead of origin/main".
+    #[test]
+    fn done_fetches_origin_before_judging_a_branch_merged_elsewhere() {
+        let (base, dir, wt, remote) = delivery("done-fetch");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        // another clone merges the branch into main and pushes; here, the same effect on the bare remote
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+        )
+        .expect("merge elsewhere");
+        let ask = FeatureAsk {
+            from: None,
+            done: true,
+            harness: None,
+            kind: "feat",
+            check: false,
+        };
+        feature(None, Some(&dir.to_string_lossy()), "login", &ask).expect("done");
+        let repo = git2::Repository::open(&dir).expect("open");
+        assert!(
+            repo.find_branch("feat/login", git2::BranchType::Local)
+                .is_err(),
+            "la rama feat/login se queda: se juzgó contra un origin/main sin traer"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A branch another clone pushed to `origin` that this clone never fetched: `--check` says it exists and would be
+    /// reopened, and writes nothing (BUG-64).
+    #[test]
+    fn check_sees_a_branch_pushed_by_another_clone_without_fetching() {
+        let (base, dir, wt, remote) = delivery("check-unfetched");
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("remove wt");
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "fetch-c.txt");
+        git_in(&other, &["push", "origin", "HEAD:refs/heads/docs/fetch-c"]).expect("push");
+        let repo = git2::Repository::open(&dir).expect("open");
+        let root = base.join("wts");
+        let v = check_verdict(&repo, "fetch-c", "docs", None, &root).expect("verdict");
+        assert_eq!(v.refusal, None);
+        assert!(
+            v.reopen,
+            "la rama docs/fetch-c está en origin y --check no la vio: {v:?}"
+        );
+        assert!(!v.folder.exists(), "--check hizo la carpeta");
+        assert!(
+            repo.find_branch("docs/fetch-c", git2::BranchType::Local)
+                .is_err(),
+            "--check hizo la rama local"
+        );
+        assert!(
+            repo.find_reference("refs/remotes/origin/docs/fetch-c")
+                .is_err(),
+            "--check trajo origin"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-127 (c): a branch merged into `main` on the remote by another clone is judged against the remote's tip, and
+    /// the listing says when this copy's `origin/main` is not that tip.
+    #[test]
+    fn janitor_judges_against_origin_main_and_warns_when_the_copy_is_behind_the_remote() {
+        let (base, dir, wt, remote) = delivery("jan-origin");
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("rm wt");
+        git_in(&dir, &["branch", "docs/fetch-d", "feat/login"]).expect("branch");
+        git_in(&dir, &["push", "origin", "docs/fetch-d"]).expect("push");
+        let opts = JanitorOpts {
+            stale_days: 90,
+            ..JanitorOpts::default()
+        };
+        let quiet = janitor(None, &[dir.to_string_lossy().into_owned()], &opts).expect("janitor");
+        assert!(!quiet.out.contains("aviso: origin/main"), "{}", quiet.out);
+        // another clone merges the branch into main and pushes; here, the same effect on the bare remote
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/docs/fetch-d"],
+        )
+        .expect("merge elsewhere");
+        let answer = janitor(None, &[dir.to_string_lossy().into_owned()], &opts).expect("janitor");
+        assert!(
+            answer
+                .out
+                .contains("aviso: origin/main de esta copia no es la punta del remoto"),
+            "{}",
+            answer.out
+        );
+        let swept = JanitorOpts {
+            sweep: true,
+            ..opts
+        };
+        let answer = janitor(None, &[dir.to_string_lossy().into_owned()], &swept).expect("sweep");
+        assert!(answer.out.contains("ya en la base"), "{}", answer.out);
+        let repo = git2::Repository::open(&dir).expect("open");
+        assert!(
+            repo.find_branch("docs/fetch-d", git2::BranchType::Local)
+                .is_err(),
+            "la rama sigue: {}",
+            answer.out
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The remote's `main` moves after this clone's last fetch: a new feature starts at the remote's tip, with or
+    /// without `--from main`, and `--from origin/main` is taken as given (BUG-117 c, BUG-84, BUG-91 a).
+    #[test]
+    fn feature_fetches_origin_before_starting_from_the_base() {
+        let (base, dir, wt, remote) = delivery("feature-fetch");
+        // the open worktree of `delivery` would count against the limit: end it, keeping nothing of it
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("remove wt");
+        // another clone pushes a new commit to main; this clone has not fetched
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "moved.txt");
+        git_in(&other, &["push", "origin", "main"]).expect("push moved");
+        let tip = git_in(&remote, &["rev-parse", "refs/heads/main"])
+            .expect("remote tip")
+            .trim()
+            .to_owned();
+        let stale = git_in(&dir, &["rev-parse", "refs/remotes/origin/main"])
+            .expect("local origin/main")
+            .trim()
+            .to_owned();
+        assert_ne!(
+            tip, stale,
+            "la prueba necesita un origin/main local atrasado"
+        );
+        for (name, from) in [("sin-from", None), ("con-from", Some("main"))] {
+            let ask = FeatureAsk {
+                from,
+                done: false,
+                harness: None,
+                kind: "feat",
+                check: false,
+            };
+            feature(None, Some(&dir.to_string_lossy()), name, &ask).expect("feature");
+            let head = git_in(&dir, &["rev-parse", &format!("refs/heads/feat/{name}")])
+                .expect("branch")
+                .trim()
+                .to_owned();
+            assert_eq!(
+                head, tip,
+                "feat/{name} no empezó en la punta de origin/main"
+            );
+            git_in(&dir, &["worktree", "prune"]).expect("prune");
+            let wts = git_in(&dir, &["worktree", "list", "--porcelain"]).expect("list");
+            for l in wts.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+                if Path::new(l) != dir {
+                    git_in(&dir, &["worktree", "remove", "--force", l]).expect("remove made");
+                }
+            }
+        }
+        let ask = FeatureAsk {
+            from: Some("origin/main"),
+            done: false,
+            harness: None,
+            kind: "feat",
+            check: false,
+        };
+        feature(None, Some(&dir.to_string_lossy()), "dado", &ask).expect("feature given");
+        let head = git_in(&dir, &["rev-parse", "refs/heads/feat/dado"])
+            .expect("branch")
+            .trim()
+            .to_owned();
+        assert_eq!(head, tip, "--from origin/main cambió de comportamiento");
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn deliver_refuses_uncommitted_files_and_an_unpushed_branch() {
         let (base, dir, wt, remote) = delivery("deliver-refuse");
@@ -1788,6 +2105,33 @@ mod tests {
             "feat/login"
         ));
         assert_eq!(idx.repositories().expect("rows").len(), 1, "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-157: with a worktree, `--deliver --merge` deletes the branch on origin once merged; without `--merge`, or
+    /// with a refused merge, the remote branch stays.
+    #[test]
+    fn deliver_with_merge_deletes_the_remote_branch_and_without_merge_keeps_it() {
+        let (base, dir, wt, remote) = delivery("deliver-remote-branch");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, true);
+        deliver_in(&dir, true, &forge, &mut idx).expect_err("refused");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(!left.trim().is_empty(), "a refused merge deleted it");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("borrada en origin"), "{said}");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(left.trim().is_empty(), "queda en origin: {left}");
+        let _ = fs::remove_dir_all(base);
+
+        let (base, dir, wt, remote) = delivery("deliver-remote-keep");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let forge = FakeForge::new(&remote, None, false);
+        deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(!left.trim().is_empty(), "sin --merge se borró: {left}");
         let _ = fs::remove_dir_all(base);
     }
 
