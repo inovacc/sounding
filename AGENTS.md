@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:023 (RFC 3339) 2026-12-16T22:03:51Z -->
+<!-- rev:024 (RFC 3339) 2026-12-16T23:00:58Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -24,7 +24,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -80,6 +80,14 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   `feature --done`), never by hand with `gh` or `git`: that is the official way. Where a command is missing, the work
   done by hand is a row in [`docs/BACKLOG.md`](docs/BACKLOG.md) (B-51) and the gap is closed in Sounding, not repeated.
   A fork never gets a pull request (it would open against its upstream); its own work is kept as a tag.
+- **`sounding land [--repo <r> | --all] [--apply] [--skip <n>...] [--json]`** (operator, 2026-12-16, B-85 part 7) is the
+  one command that merges the open pull requests without conflict, repository by repository, and cleans up. Without
+  `--apply` it only prints, per pull request, `fusionar` or `deja` with the reason (held by `--skip`, head already in
+  the base, draft, fork, aimed at another branch, conflict, mergeability not yet computed, checks failing or running);
+  the base is the default branch GitHub reports, not the clone's `origin/HEAD`. With `--apply` it merges the
+  `fusionar` ones without marking any draft ready, brings the base checkout up to date and runs the janitor sweep of
+  the branches the base holds and the finished worktrees. A refused merge is printed with GitHub's reason and the run
+  goes on. It never deletes a remote branch or a branch the base does not hold.
 - **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
   analyses; tests run on throwaway copies.
   **Organizar** (`sounding apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
