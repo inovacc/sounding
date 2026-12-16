@@ -118,13 +118,13 @@ pub fn feature(
         }
         match &v.refusal {
             None if v.reopen => println!(
-                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind}",
+                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
                 v.branch,
                 v.folder.display(),
                 path.display()
             ),
             None => println!(
-                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
                 v.branch,
                 v.folder.display(),
                 v.base,
@@ -2211,9 +2211,19 @@ mod tests {
         let mut open_docs = feature_ask(false, false, Some("1h"));
         open_docs.kind = "docs";
         feature(None, Some(d.as_str()), "ws", &open_docs, &mut idx).expect("feature");
-        feature(None, Some(d.as_str()), "ws", &feature_ask(true, false, None), &mut idx).expect("done");
+        feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(true, false, None),
+            &mut idx,
+        )
+        .expect("done");
         let open = idx.open_workstreams(Some(&label)).expect("rows");
-        assert!(open.is_empty(), "docs/ws stayed open after --done without --kind: {open:?}");
+        assert!(
+            open.is_empty(),
+            "docs/ws stayed open after --done without --kind: {open:?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 

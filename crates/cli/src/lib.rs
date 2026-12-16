@@ -171,8 +171,11 @@ enum Cmd {
     /// The open workstreams: repository, branch, owner, estimate, time elapsed, and whether it is overdue.
     Workstreams {
         /// Only this repository (a folder, `<org>/<repo>` or a name).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         repo: Option<String>,
+        /// Every repository of the register (the same as giving no `--repo`).
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1766,7 +1769,7 @@ fn execute(cli: Cli) -> Result<()> {
                 &mut idx,
             )?;
         }
-        Cmd::Workstreams { repo, json } => {
+        Cmd::Workstreams { repo, all: _, json } => {
             let home = newproject::home(&db, None).ok();
             let label = match repo.as_deref() {
                 Some(r) => {
