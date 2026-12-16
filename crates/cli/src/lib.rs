@@ -11,7 +11,6 @@ pub mod plugin;
 pub mod remote;
 pub mod repocmd;
 pub mod sessions;
-pub mod slots;
 pub mod strings;
 pub mod workspace;
 
@@ -188,14 +187,6 @@ enum Cmd {
     Sessions {
         #[command(subcommand)]
         cmd: Option<SessionsCmd>,
-    },
-    /// The build semaphore of this machine: at most two compilations at once, held as slot files in
-    /// `~/.claude/tmp/build-slots` (the same files `build_slots.py` used). `acquire` before a compile, `release`
-    /// after it on every exit path, `list` to see who holds them. A live `cargo` tree or a compiling `go` counts
-    /// even without a slot file. Memory is a separate gate: `almanac procs memory verdict`.
-    Slots {
-        #[command(subcommand)]
-        cmd: SlotsCmd,
     },
     /// The worktrees of a repository: branch, state (`abierto`, `terminado`: nothing uncommitted and the branch on its
     /// remote, `sin carpeta`, or `resto vacío`: an empty folder left by a removal that failed half way, never counted
@@ -554,32 +545,6 @@ enum Cmd {
         /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
         #[arg(long)]
         numstat: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum SlotsCmd {
-    /// The slots held and stale, and the compilers alive now.
-    List,
-    /// Take a slot before a compile: `GO` (exit 0) or `WAIT` (exit 3). `--wait` polls every 30 s until `GO`.
-    Acquire {
-        #[arg(long)]
-        session: String,
-        #[arg(long)]
-        target: String,
-        #[arg(long, default_value_t = 2)]
-        jobs: u32,
-        #[arg(long)]
-        wait: bool,
-    },
-    /// Give the slot back after the compile, on every exit path, with its exit code.
-    Release {
-        #[arg(long)]
-        session: String,
-        #[arg(long)]
-        target: String,
-        #[arg(long, default_value = "?")]
-        exit: String,
     },
 }
 
@@ -1181,46 +1146,8 @@ where
             return if e.use_stderr() { 2 } else { 0 };
         }
     };
-    if let Cmd::Slots { cmd } = cli.cmd {
-        return slots_command(cmd);
-    }
     match execute(cli) {
         Ok(()) => 0,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            1
-        }
-    }
-}
-
-/// `sounding slots`: needs no index. Exit 0 for GO and every answer, 3 for WAIT, 1 for an error (the script's codes).
-fn slots_command(cmd: SlotsCmd) -> i32 {
-    let answer = slots::dir().and_then(|dir| match cmd {
-        SlotsCmd::List => slots::list(&dir).map(|t| (t, true)),
-        SlotsCmd::Acquire {
-            session,
-            target,
-            jobs,
-            wait,
-        } => {
-            let a = if wait {
-                slots::acquire_waiting(&dir, &session, &target, jobs, |t| println!("{t}"))?
-            } else {
-                slots::acquire(&dir, &session, &target, jobs)?
-            };
-            Ok((a.text, a.go))
-        }
-        SlotsCmd::Release {
-            session,
-            target,
-            exit,
-        } => slots::release(&dir, &session, &target, &exit).map(|t| (t, true)),
-    });
-    match answer {
-        Ok((text, go)) => {
-            println!("{text}");
-            if go { 0 } else { 3 }
-        }
         Err(e) => {
             eprintln!("error: {e:#}");
             1
@@ -1631,9 +1558,6 @@ fn execute(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::App { .. } => {
             anyhow::bail!("sounding app commands are handled before opening the index")
-        }
-        Cmd::Slots { .. } => {
-            anyhow::bail!("sounding slots is handled before opening the index")
         }
         Cmd::Evidence { .. } => {
             anyhow::bail!("sounding evidence is handled before opening the index")

@@ -35,6 +35,5 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 update.workspace = true
-windows-sys = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp"] }
-sha2.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
 
