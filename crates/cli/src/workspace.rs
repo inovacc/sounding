@@ -257,6 +257,37 @@ impl GithubForge {
     }
 }
 
+impl GithubForge {
+    /// Marks pull request `number` ready for review when it is a draft; a ready one is left as it is.
+    fn mark_ready(&self, number: u64) -> Result<()> {
+        const Q: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id isDraft}}}";
+        const M: &str = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        vars.insert("number".into(), serde_json::json!(number));
+        let data = self.client.api().graphql(Q, &vars)?;
+        let pr = data
+            .pointer("/repository/pullRequest")
+            .with_context(|| format!("GitHub no devolvió el pull request #{number}"))?;
+        if !pr
+            .get("isDraft")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let id = pr
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .with_context(|| format!("GitHub devolvió el pull request #{number} sin id"))?;
+        let mut v = serde_json::Map::new();
+        v.insert("id".into(), serde_json::json!(id));
+        self.client.api().graphql(M, &v)?;
+        Ok(())
+    }
+}
+
 impl Forge for GithubForge {
     fn owner(&self) -> &str {
         self.repo.owner()
@@ -360,9 +391,10 @@ impl Forge for GithubForge {
         };
         let n = github::tracker::PullNumber::new(number)?;
         // a pull request is opened as a draft (the rule of 2026-11-27) and GitHub refuses to merge a draft: asking for
-        // the merge is asking for it to be ready (BUG-155). A ready one is left as it is.
-        self.client
-            .pr_ready(&self.repo, n)
+        // the merge is asking for it to be ready (BUG-155). A ready one is left as it is. Read here with only `id` and
+        // `isDraft`: the github crate's `pr_ready` reads `projectItems`, which needs the `read:project` scope a token
+        // with `repo` lacks, and failed on inovacc-core/ai#91 (BUG-156).
+        self.mark_ready(number)
             .context("marcando el pull request como listo")?;
         let out = self
             .client
