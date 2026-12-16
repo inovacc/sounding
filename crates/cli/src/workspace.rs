@@ -397,6 +397,104 @@ pub trait Forge {
     /// GitHub refused (checks, conflicts, reviews); its reason is in the error.
     /// Returns the method used (`merge`, `squash`, `rebase`).
     fn merge(&self, number: u64) -> Result<&'static str>;
+
+    /// The repository's default branch as GitHub reports it now (`defaultBranchRef`), not the clone's `origin/HEAD`,
+    /// which does not follow a change of the remote's default branch.
+    ///
+    /// # Errors
+    /// GitHub could not be asked.
+    fn default_branch(&self) -> Result<String>;
+
+    /// Every open pull request of the repository, with what `sounding land` judges them by.
+    ///
+    /// # Errors
+    /// GitHub could not be asked, or the repository has more open pull requests than one page holds.
+    fn open_pull_requests(&self) -> Result<Vec<PrState>>;
+
+    /// Merges pull request `number` like [`Forge::merge`], but never marks a draft ready: `sounding land` skips drafts
+    /// and a draft that reached here is refused by GitHub.
+    ///
+    /// # Errors
+    /// GitHub refused (checks, conflicts, reviews); its reason is in the error.
+    /// Returns the method used (`merge`, `squash`, `rebase`).
+    fn merge_ready(&self, number: u64) -> Result<&'static str>;
+}
+
+/// GitHub's answer to whether a pull request merges cleanly into its base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeable {
+    Mergeable,
+    Conflicting,
+    /// GitHub has not computed it yet.
+    Unknown,
+}
+
+/// The rollup state of the checks on a pull request's head commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checks {
+    /// The head commit has no checks at all.
+    None,
+    Success,
+    Failure,
+    /// `PENDING` or `EXPECTED`: still running or not yet reported.
+    Pending,
+}
+
+/// An open pull request as `sounding land` judges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrState {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub head_ref: String,
+    pub head_oid: String,
+    pub base_ref: String,
+    pub is_draft: bool,
+    pub mergeable: Mergeable,
+    pub cross_repository: bool,
+    pub checks: Checks,
+}
+
+/// What `sounding land` decides for one pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Merge,
+    /// Left open, with the reason in Spanish.
+    Skip(String),
+}
+
+/// Whether `sounding land` merges `pr` into `base` (the repository's default branch), or why it leaves it. The first
+/// reason that applies wins. `head_in_base` is whether the head commit is already an ancestor of `origin/<base>`: such
+/// a pull request is never merged again, because a base that recorded a merge "without its tree" must not get the
+/// content back (specs #60, #62, #64).
+#[must_use]
+pub fn land_verdict(pr: &PrState, base: &str, head_in_base: bool, skip: &[u64]) -> Verdict {
+    let no = |why: String| Verdict::Skip(why);
+    if skip.contains(&pr.number) {
+        return no("retenido (--skip)".to_owned());
+    }
+    if head_in_base {
+        return no(format!("ya en la base: su punta está en {base}"));
+    }
+    if pr.is_draft {
+        return no("borrador".to_owned());
+    }
+    if pr.cross_repository {
+        return no("viene de un fork".to_owned());
+    }
+    if pr.base_ref != base {
+        return no(format!("apunta a {}, no a {base}", pr.base_ref));
+    }
+    match pr.mergeable {
+        Mergeable::Conflicting => return no(format!("conflicto con {base}")),
+        Mergeable::Unknown => return no("GitHub aún no calculó si se puede fusionar".to_owned()),
+        Mergeable::Mergeable => {}
+    }
+    match pr.checks {
+        Checks::Failure => no("checks fallan".to_owned()),
+        Checks::Pending => no("checks en curso".to_owned()),
+        Checks::Success | Checks::None => Verdict::Merge,
+    }
 }
 
 /// [`Forge`] over the shared `github` client.
@@ -520,6 +618,116 @@ impl Forge for GithubForge {
     }
 
     fn merge(&self, number: u64) -> Result<&'static str> {
+        self.merge_with(number, true)
+    }
+
+    fn merge_ready(&self, number: u64) -> Result<&'static str> {
+        self.merge_with(number, false)
+    }
+
+    fn default_branch(&self) -> Result<String> {
+        const Q: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name}}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        let data = self
+            .client
+            .api()
+            .graphql(Q, &vars)
+            .context("leyendo la rama por defecto en GitHub")?;
+        data.pointer("/repository/defaultBranchRef/name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .with_context(|| {
+                format!(
+                    "GitHub no dice cuál es la rama por defecto de {}",
+                    self.repo.full_name()
+                )
+            })
+    }
+
+    fn open_pull_requests(&self) -> Result<Vec<PrState>> {
+        const Q: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:[OPEN],first:100){totalCount nodes{number url title headRefName headRefOid baseRefName isDraft mergeable isCrossRepository commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}";
+        let mut vars = serde_json::Map::new();
+        vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
+        vars.insert("name".into(), serde_json::json!(self.repo.name()));
+        let data = self
+            .client
+            .api()
+            .graphql(Q, &vars)
+            .context("leyendo los pull requests abiertos en GitHub")?;
+        let prs = data.pointer("/repository/pullRequests");
+        let nodes = prs
+            .and_then(|p| p.get("nodes"))
+            .and_then(serde_json::Value::as_array)
+            .with_context(|| {
+                format!(
+                    "GitHub no devolvió los pull requests de {}",
+                    self.repo.full_name()
+                )
+            })?;
+        let total = prs
+            .and_then(|p| p.get("totalCount"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if total > nodes.len() as u64 {
+            bail!(
+                "{} tiene {total} pull requests abiertos y solo se leen {}",
+                self.repo.full_name(),
+                nodes.len()
+            );
+        }
+        nodes.iter().map(pr_state_from_node).collect()
+    }
+}
+
+/// One node of the open-pull-requests query as a [`PrState`].
+fn pr_state_from_node(n: &serde_json::Value) -> Result<PrState> {
+    let text = |k: &str| n.get(k).and_then(serde_json::Value::as_str);
+    let (Some(number), Some(url), Some(head_oid)) = (
+        n.get("number").and_then(serde_json::Value::as_u64),
+        text("url"),
+        text("headRefOid"),
+    ) else {
+        bail!("GitHub devolvió un pull request sin número, URL o commit de cabeza");
+    };
+    let mergeable = match text("mergeable") {
+        Some("MERGEABLE") => Mergeable::Mergeable,
+        Some("CONFLICTING") => Mergeable::Conflicting,
+        _ => Mergeable::Unknown,
+    };
+    let checks = match n
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+        .and_then(serde_json::Value::as_str)
+    {
+        None => Checks::None,
+        Some("SUCCESS") => Checks::Success,
+        Some("FAILURE" | "ERROR") => Checks::Failure,
+        Some(_) => Checks::Pending,
+    };
+    Ok(PrState {
+        number,
+        url: url.to_owned(),
+        title: text("title").unwrap_or_default().to_owned(),
+        head_ref: text("headRefName").unwrap_or_default().to_owned(),
+        head_oid: head_oid.to_owned(),
+        base_ref: text("baseRefName").unwrap_or_default().to_owned(),
+        is_draft: n
+            .get("isDraft")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        mergeable,
+        cross_repository: n
+            .get("isCrossRepository")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        checks,
+    })
+}
+
+impl GithubForge {
+    /// Merges pull request `number` with the method the repository allows; with `ready`, a draft is marked ready first.
+    fn merge_with(&self, number: u64, ready: bool) -> Result<&'static str> {
         use github::pr_write::{MergeMethod, MergeOptions, MergeResult};
         const Q: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}}";
         let mut vars = serde_json::Map::new();
@@ -555,8 +763,10 @@ impl Forge for GithubForge {
         // the merge is asking for it to be ready (BUG-155). A ready one is left as it is. Read here with only `id` and
         // `isDraft`: the github crate's `pr_ready` reads `projectItems`, which needs the `read:project` scope a token
         // with `repo` lacks, and failed on inovacc-core/ai#91 (BUG-156).
-        self.mark_ready(number)
-            .context("marcando el pull request como listo")?;
+        if ready {
+            self.mark_ready(number)
+                .context("marcando el pull request como listo")?;
+        }
         let out = self
             .client
             .pr_merge(&self.repo, n, &MergeOptions::now(method))?;
@@ -958,6 +1168,285 @@ fn reindex(idx: &mut index::Index, main_dir: &Path) -> Result<String> {
     } else {
         "índice: el checkout base no se pudo leer".to_owned()
     })
+}
+
+/// One pull request as `sounding land` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandRow {
+    pub repo: String,
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub verdict: Verdict,
+    /// `Some(true)` merged, `Some(false)` GitHub refused, `None` not attempted (no `--apply`, or left).
+    pub merged: Option<bool>,
+    /// GitHub's reason when it refused.
+    pub error: Option<String>,
+}
+
+/// What `sounding land` did in one repository: a row per open pull request, and the lines about the base checkout
+/// and the sweep that followed the merges.
+#[derive(Debug, Default)]
+pub struct LandRepo {
+    pub rows: Vec<LandRow>,
+    pub notes: Vec<String>,
+}
+
+/// Whether `head` is an ancestor of `origin/<base>` in the clone at `dir`; a head the clone does not have, or any
+/// failure to ask git, is `false`.
+fn head_in_base(dir: &Path, head: &str, base: &str) -> bool {
+    if head.is_empty() || head.starts_with('-') || check_ref("la base", base).is_err() {
+        return false;
+    }
+    git_in(
+        dir,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            head,
+            &format!("refs/remotes/origin/{base}"),
+        ],
+    )
+    .is_ok()
+}
+
+/// `sounding land` in one repository (`main` is its main checkout): the open pull requests are read through `forge`,
+/// each is judged by [`land_verdict`] against the default branch GitHub reports, and with `apply` the ones to merge are
+/// merged without marking any draft ready; a merge GitHub refuses is recorded with its reason and the next one goes
+/// on. After the merges the base checkout is brought up to date and the janitor sweeps the branches the base holds and
+/// the finished worktrees. A remote branch is never deleted and an unmerged branch never swept.
+///
+/// # Errors
+/// GitHub could not be asked for the default branch or the pull requests.
+pub fn land_one(
+    label: &str,
+    main: &git2::Repository,
+    forge: &dyn Forge,
+    apply: bool,
+    skip: &[u64],
+) -> Result<LandRepo> {
+    let main_dir = main
+        .workdir()
+        .map(Path::to_path_buf)
+        .context("el repositorio no tiene carpeta de trabajo")?;
+    fetch_origin_warn(main);
+    let base = forge.default_branch()?;
+    check_ref("la base", &base)?;
+    let mut out = LandRepo::default();
+    for pr in forge.open_pull_requests()? {
+        let verdict = land_verdict(
+            &pr,
+            &base,
+            head_in_base(&main_dir, &pr.head_oid, &base),
+            skip,
+        );
+        let (mut merged, mut error) = (None, None);
+        if apply && verdict == Verdict::Merge {
+            match forge.merge_ready(pr.number) {
+                Ok(_) => merged = Some(true),
+                Err(e) => {
+                    merged = Some(false);
+                    error = Some(format!("{e:#}"));
+                }
+            }
+        }
+        out.rows.push(LandRow {
+            repo: label.to_owned(),
+            number: pr.number,
+            url: pr.url,
+            title: pr.title,
+            verdict,
+            merged,
+            error,
+        });
+    }
+    if apply {
+        if out.rows.iter().any(|r| r.merged == Some(true)) {
+            out.notes.push(update_base(main, &main_dir, &base)?);
+        }
+        // the janitor's own sweep: the branches the base holds and the finished worktrees; never a remote branch,
+        // never a branch the base does not hold
+        let sweep = JanitorOpts {
+            sweep: true,
+            worktrees: true,
+            stale_days: 90,
+            ..JanitorOpts::default()
+        };
+        match janitor(None, &[main_dir.to_string_lossy().into_owned()], &sweep) {
+            Ok(a) => {
+                let text = a.out.trim();
+                if !text.is_empty() {
+                    out.notes.push(text.to_owned());
+                }
+                if let Some(e) = a.failure {
+                    out.notes.push(format!("limpieza: {e:#}"));
+                }
+            }
+            Err(e) => out.notes.push(format!("limpieza: {e:#}")),
+        }
+    }
+    Ok(out)
+}
+
+/// What `sounding land` was asked.
+#[derive(Debug, Clone, Default)]
+pub struct LandOpts {
+    pub all: bool,
+    pub apply: bool,
+    pub skip: Vec<u64>,
+    pub json: bool,
+}
+
+/// What one `sounding land` call answers.
+#[derive(Debug)]
+pub struct LandAnswer {
+    /// The text or JSON to print.
+    pub out: String,
+    /// With exactly one repository, the failure that ends the call with a non-zero exit code after the answer is
+    /// printed.
+    pub failure: Option<anyhow::Error>,
+}
+
+/// One row as the `--json` array holds it.
+fn land_row_json(r: &LandRow) -> serde_json::Value {
+    let (verdict, reason) = match &r.verdict {
+        Verdict::Merge => ("merge", None),
+        Verdict::Skip(why) => ("skip", Some(why.as_str())),
+    };
+    serde_json::json!({
+        "repo": r.repo,
+        "number": r.number,
+        "url": r.url,
+        "title": r.title,
+        "verdict": verdict,
+        "reason": reason,
+        "merged": r.merged,
+        "error": r.error,
+    })
+}
+
+/// `sounding land`: [`land_one`] in the repository `repos` names (the current folder's when empty), or with `all` in
+/// every repository under the home. A repository that fails is printed and the next one goes on. `forge_for` makes the
+/// [`Forge`] of a repository from its main checkout's folder.
+///
+/// # Errors
+/// Fails, before any repository is touched, when a name in `repos` resolves to no folder or `all` has no home.
+pub fn land(
+    home: Option<&Path>,
+    repos: &[String],
+    opts: &LandOpts,
+    forge_for: &dyn Fn(&Path) -> Result<Box<dyn Forge>>,
+) -> Result<LandAnswer> {
+    let paths: Vec<PathBuf> = if opts.all {
+        let home =
+            home.context("--all necesita tu carpeta de proyectos (sounding projects --set-home)")?;
+        project::orgs(home)
+            .into_iter()
+            .flat_map(|o| o.repos)
+            .map(|r| r.path)
+            .collect()
+    } else if repos.is_empty() {
+        vec![resolve_repo(home, None)?]
+    } else {
+        let mut v = Vec::new();
+        for r in repos {
+            let p = resolve_repo(home, Some(r))?;
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+        v
+    };
+    let many = paths.len() > 1;
+    let mut rows: Vec<LandRow> = Vec::new();
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    let mut failures: Vec<anyhow::Error> = Vec::new();
+    for p in &paths {
+        let step = || -> Result<(String, LandRepo)> {
+            let main = worktree::main_repository(p)?;
+            let label = workstream_repo(home, &main)?;
+            let forge = forge_for(p)?;
+            let done = land_one(&label, &main, forge.as_ref(), opts.apply, &opts.skip)?;
+            Ok((label, done))
+        };
+        match step() {
+            Ok((label, done)) => {
+                for r in &done.rows {
+                    lines.push((true, land_line(r, many)));
+                }
+                if !done.rows.is_empty() || !done.notes.is_empty() {
+                    let to_merge = done
+                        .rows
+                        .iter()
+                        .filter(|r| r.verdict == Verdict::Merge)
+                        .count();
+                    let merged = done.rows.iter().filter(|r| r.merged == Some(true)).count();
+                    lines.push((
+                        false,
+                        format!(
+                            "{label}: {to_merge} para fusionar, {} que se dejan{}",
+                            done.rows.len() - to_merge,
+                            if opts.apply {
+                                format!(", {merged} fusionados")
+                            } else {
+                                String::new()
+                            }
+                        ),
+                    ));
+                }
+                for n in &done.notes {
+                    lines.push((false, n.clone()));
+                }
+                rows.extend(done.rows);
+            }
+            Err(e) => {
+                lines.push((false, format!("error en {}: {e:#}", p.display())));
+                failures.push(e);
+            }
+        }
+    }
+    if !opts.apply && rows.iter().any(|r| r.verdict == Verdict::Merge) {
+        lines.push((
+            false,
+            "sin --apply no se fusionó nada: --apply fusiona los que dicen «fusionar»".to_owned(),
+        ));
+    }
+    let failure = if many { None } else { failures.pop() };
+    let out = if opts.json {
+        // the text of the run stays off stdout so that it holds only the array
+        for (_, l) in lines.iter().filter(|(row, _)| !row) {
+            eprintln!("{l}");
+        }
+        serde_json::to_string_pretty(&rows.iter().map(land_row_json).collect::<Vec<_>>())?
+    } else {
+        lines
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Ok(LandAnswer { out, failure })
+}
+
+/// One line of the listing: `fusionar  #<n> <title>` or `deja     #<n> <title>: <reason>`, with the repository in
+/// front when several are read; a merge that GitHub refused says why.
+fn land_line(r: &LandRow, with_repo: bool) -> String {
+    let repo = if with_repo {
+        format!("{} ", r.repo)
+    } else {
+        String::new()
+    };
+    match (&r.verdict, r.merged, &r.error) {
+        (Verdict::Skip(why), _, _) => format!("deja     {repo}#{} {}: {why}", r.number, r.title),
+        (Verdict::Merge, Some(true), _) => format!("fusionado {repo}#{} {}", r.number, r.title),
+        (Verdict::Merge, Some(false), e) => format!(
+            "rechazado {repo}#{} {}: {}",
+            r.number,
+            r.title,
+            e.as_deref().unwrap_or("GitHub no lo fusionó")
+        ),
+        (Verdict::Merge, None, _) => format!("fusionar  {repo}#{} {}", r.number, r.title),
+    }
 }
 
 /// `sounding worktrees`.
@@ -1869,6 +2358,15 @@ mod tests {
             )?;
             Ok("merge")
         }
+        fn default_branch(&self) -> Result<String> {
+            bail!("no se usa en --deliver")
+        }
+        fn open_pull_requests(&self) -> Result<Vec<PrState>> {
+            bail!("no se usa en --deliver")
+        }
+        fn merge_ready(&self, _: u64) -> Result<&'static str> {
+            bail!("no se usa en --deliver")
+        }
     }
 
     /// A bare remote, a main checkout on `main` pushed to it, and a worktree `feat/login` with one commit. Returns
@@ -2520,5 +3018,378 @@ mod tests {
         assert!(check_ref("la rama", "-delete").is_err());
         assert!(check_ref("la base", "").is_err());
         assert!(check_ref("la base", "main").is_ok());
+    }
+
+    fn open_pr() -> PrState {
+        PrState {
+            number: 1,
+            url: "https://example.invalid/pull/1".into(),
+            title: "t".into(),
+            head_ref: "feat/x".into(),
+            head_oid: "0".repeat(40),
+            base_ref: "main".into(),
+            is_draft: false,
+            mergeable: Mergeable::Mergeable,
+            cross_repository: false,
+            checks: Checks::None,
+        }
+    }
+
+    fn skipped(v: Verdict) -> String {
+        match v {
+            Verdict::Skip(why) => why,
+            Verdict::Merge => "fusionar".to_owned(),
+        }
+    }
+
+    #[test]
+    fn land_verdict_holds_back_a_pull_request_named_in_skip() {
+        let pr = open_pr();
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[1])),
+            "retenido (--skip)"
+        );
+        assert_eq!(land_verdict(&pr, "main", false, &[2]), Verdict::Merge);
+    }
+
+    #[test]
+    fn land_verdict_never_merges_again_a_head_the_base_already_holds() {
+        assert_eq!(
+            skipped(land_verdict(&open_pr(), "main", true, &[])),
+            "ya en la base: su punta está en main"
+        );
+    }
+
+    #[test]
+    fn land_verdict_leaves_a_draft() {
+        let pr = PrState {
+            is_draft: true,
+            ..open_pr()
+        };
+        assert_eq!(skipped(land_verdict(&pr, "main", false, &[])), "borrador");
+    }
+
+    #[test]
+    fn land_verdict_leaves_a_fork() {
+        let pr = PrState {
+            cross_repository: true,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "viene de un fork"
+        );
+    }
+
+    #[test]
+    fn land_verdict_leaves_a_pull_request_aimed_at_another_branch() {
+        let pr = PrState {
+            base_ref: "feat/y".into(),
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "apunta a feat/y, no a main"
+        );
+    }
+
+    #[test]
+    fn land_verdict_leaves_a_conflict_and_an_unknown_mergeability() {
+        let conflicting = PrState {
+            mergeable: Mergeable::Conflicting,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&conflicting, "main", false, &[])),
+            "conflicto con main"
+        );
+        let unknown = PrState {
+            mergeable: Mergeable::Unknown,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&unknown, "main", false, &[])),
+            "GitHub aún no calculó si se puede fusionar"
+        );
+    }
+
+    #[test]
+    fn land_verdict_leaves_failing_and_running_checks() {
+        let failing = PrState {
+            checks: Checks::Failure,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&failing, "main", false, &[])),
+            "checks fallan"
+        );
+        let running = PrState {
+            checks: Checks::Pending,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&running, "main", false, &[])),
+            "checks en curso"
+        );
+    }
+
+    #[test]
+    fn land_verdict_merges_with_passing_checks_and_with_no_checks_at_all() {
+        let passing = PrState {
+            checks: Checks::Success,
+            ..open_pr()
+        };
+        assert_eq!(land_verdict(&passing, "main", false, &[]), Verdict::Merge);
+        assert_eq!(land_verdict(&open_pr(), "main", false, &[]), Verdict::Merge);
+    }
+
+    #[test]
+    fn land_verdict_names_the_first_reason_that_applies() {
+        // a draft, from a fork, aimed elsewhere, in conflict, failing: each earlier reason hides the later ones
+        let pr = PrState {
+            is_draft: true,
+            cross_repository: true,
+            base_ref: "feat/y".into(),
+            mergeable: Mergeable::Conflicting,
+            checks: Checks::Failure,
+            ..open_pr()
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", true, &[1])),
+            "retenido (--skip)"
+        );
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", true, &[])),
+            "ya en la base: su punta está en main"
+        );
+        assert_eq!(skipped(land_verdict(&pr, "main", false, &[])), "borrador");
+        let pr = PrState {
+            is_draft: false,
+            ..pr
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "viene de un fork"
+        );
+        let pr = PrState {
+            cross_repository: false,
+            ..pr
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "apunta a feat/y, no a main"
+        );
+        let pr = PrState {
+            base_ref: "main".into(),
+            ..pr
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "conflicto con main"
+        );
+        let pr = PrState {
+            mergeable: Mergeable::Mergeable,
+            ..pr
+        };
+        assert_eq!(
+            skipped(land_verdict(&pr, "main", false, &[])),
+            "checks fallan"
+        );
+    }
+
+    /// What the fake GitHub knows for `land`: the open pull requests, and which merges it was asked for.
+    struct LandForge {
+        prs: Vec<PrState>,
+        remote: PathBuf,
+        /// The pull request whose merge moves the remote's `main` to `feat/login`; any other merge is refused.
+        mergeable: u64,
+        merged: std::cell::RefCell<Vec<u64>>,
+        /// Calls of [`Forge::merge`], the path that marks a draft ready: `land` must make none.
+        ready_marking_merges: std::cell::Cell<u32>,
+    }
+
+    impl Forge for LandForge {
+        fn owner(&self) -> &str {
+            "acme"
+        }
+        fn open_prs(&self, _: &str) -> Result<Vec<OpenPr>> {
+            Ok(Vec::new())
+        }
+        fn create_pr(&self, _: &str, _: &str, _: &str, _: &str) -> Result<PrInfo> {
+            bail!("land no abre pull requests")
+        }
+        fn merge(&self, _: u64) -> Result<&'static str> {
+            self.ready_marking_merges
+                .set(self.ready_marking_merges.get() + 1);
+            bail!("land no debe marcar listo ningún pull request")
+        }
+        fn default_branch(&self) -> Result<String> {
+            Ok("main".to_owned())
+        }
+        fn open_pull_requests(&self) -> Result<Vec<PrState>> {
+            Ok(self.prs.clone())
+        }
+        fn merge_ready(&self, number: u64) -> Result<&'static str> {
+            if number != self.mergeable {
+                bail!("GitHub rechazó la fusión de #{number}");
+            }
+            self.merged.borrow_mut().push(number);
+            git_in(
+                &self.remote,
+                &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+            )?;
+            Ok("merge")
+        }
+    }
+
+    /// `delivery` with `feat/login` pushed, and three open pull requests: #1 from `feat/login` (clean), #2 in conflict
+    /// and #3 a draft, the last two from heads this clone does not have.
+    fn landing(name: &str) -> (PathBuf, PathBuf, PathBuf, LandForge) {
+        let (base, dir, wt, remote) = delivery(name);
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let head = git_in(&wt, &["rev-parse", "HEAD"])
+            .expect("head")
+            .trim()
+            .to_owned();
+        let prs = vec![
+            PrState {
+                number: 1,
+                head_ref: "feat/login".into(),
+                head_oid: head,
+                ..open_pr()
+            },
+            PrState {
+                number: 2,
+                head_ref: "feat/other".into(),
+                head_oid: "1".repeat(40),
+                mergeable: Mergeable::Conflicting,
+                ..open_pr()
+            },
+            PrState {
+                number: 3,
+                head_ref: "feat/draft".into(),
+                head_oid: "2".repeat(40),
+                is_draft: true,
+                ..open_pr()
+            },
+        ];
+        let forge = LandForge {
+            prs,
+            remote: remote.clone(),
+            mergeable: 1,
+            merged: std::cell::RefCell::default(),
+            ready_marking_merges: std::cell::Cell::new(0),
+        };
+        (base, dir, remote, forge)
+    }
+
+    fn remote_main(remote: &Path) -> String {
+        git_in(remote, &["rev-parse", "refs/heads/main"])
+            .expect("main")
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn land_without_apply_names_each_verdict_and_merges_nothing() {
+        let (base, dir, remote, forge) = landing("land-dry");
+        let before = remote_main(&remote);
+        let main = git2::Repository::open(&dir).expect("open");
+        let answer = land_one("acme/app", &main, &forge, false, &[]).expect("land");
+        let verdicts: Vec<(u64, Verdict)> = answer
+            .rows
+            .iter()
+            .map(|r| (r.number, r.verdict.clone()))
+            .collect();
+        assert_eq!(
+            verdicts,
+            vec![
+                (1, Verdict::Merge),
+                (2, Verdict::Skip("conflicto con main".into())),
+                (3, Verdict::Skip("borrador".into())),
+            ]
+        );
+        assert!(answer.rows.iter().all(|r| r.merged.is_none()));
+        assert!(forge.merged.borrow().is_empty());
+        assert_eq!(remote_main(&remote), before);
+        assert!(!dir.join("login.txt").exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn land_with_apply_merges_the_clean_one_and_brings_the_base_checkout_up_to_date() {
+        let (base, dir, remote, forge) = landing("land-apply");
+        let before = remote_main(&remote);
+        let main = git2::Repository::open(&dir).expect("open");
+        let answer = land_one("acme/app", &main, &forge, true, &[]).expect("land");
+        assert_eq!(*forge.merged.borrow(), vec![1]);
+        assert_ne!(remote_main(&remote), before);
+        let merged: Vec<(u64, Option<bool>)> =
+            answer.rows.iter().map(|r| (r.number, r.merged)).collect();
+        assert_eq!(merged, vec![(1, Some(true)), (2, None), (3, None)]);
+        assert!(
+            dir.join("login.txt").is_file(),
+            "el checkout base no se puso al día: {:?}",
+            answer.notes
+        );
+        assert!(
+            answer.notes.iter().any(|n| n.contains("al día con origin")),
+            "{:?}",
+            answer.notes
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn land_records_a_refused_merge_with_its_reason_and_goes_on() {
+        let (base, dir, _remote, mut forge) = landing("land-refused");
+        // #2 becomes mergeable on paper, but the fake refuses it: #1 must still be merged after it
+        forge.prs[1].mergeable = Mergeable::Mergeable;
+        let main = git2::Repository::open(&dir).expect("open");
+        let answer = land_one("acme/app", &main, &forge, true, &[]).expect("land");
+        let second = &answer.rows[1];
+        assert_eq!(second.merged, Some(false));
+        assert!(
+            second
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("rechazó la fusión de #2")),
+            "{second:?}"
+        );
+        assert_eq!(answer.rows[0].merged, Some(true));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn land_never_merges_again_a_pull_request_whose_head_the_base_holds() {
+        let (base, dir, remote, forge) = landing("land-inbase");
+        // the base already holds the head of #1 (merged elsewhere, then the pull request left open)
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+        )
+        .expect("merge elsewhere");
+        let main = git2::Repository::open(&dir).expect("open");
+        let answer = land_one("acme/app", &main, &forge, true, &[]).expect("land");
+        assert_eq!(
+            answer.rows[0].verdict,
+            Verdict::Skip("ya en la base: su punta está en main".into())
+        );
+        assert!(forge.merged.borrow().is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn land_never_marks_a_draft_ready_nor_calls_the_merge_that_does() {
+        let (base, dir, _remote, mut forge) = landing("land-draft");
+        // even a draft GitHub reports as mergeable, with no checks, is left alone
+        forge.prs[2].mergeable = Mergeable::Mergeable;
+        let main = git2::Repository::open(&dir).expect("open");
+        let answer = land_one("acme/app", &main, &forge, true, &[]).expect("land");
+        assert_eq!(forge.ready_marking_merges.get(), 0);
+        assert!(!forge.merged.borrow().contains(&3));
+        assert_eq!(answer.rows[2].verdict, Verdict::Skip("borrador".into()));
+        assert_eq!(answer.rows[2].merged, None);
+        let _ = fs::remove_dir_all(base);
     }
 }

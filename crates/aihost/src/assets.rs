@@ -112,6 +112,13 @@ harness; tell the person to open the folder in a new session when they want to s
   git cannot read stops every deletion in that repository. Every deleted branch's tip is written
   first to `.git\sounding-janitor.log` (`git branch <name> <tip>` brings it back); a failure on one branch is
   reported and the sweep goes on.
+- `sounding land --repo <repo>` (or `--all`) prints, per open pull request, `fusionar` or `deja` with the reason (held by
+  `--skip <n>`, head already in the base, draft, fork, aimed at another branch, conflict, mergeability not computed
+  yet, checks failing or running) and writes nothing; `--json` gives an array of
+  `{repo, number, url, title, verdict, reason, merged, error}`. `--apply` merges the `fusionar` ones (never marking a
+  draft ready), brings the base checkout up to date and sweeps the branches the base holds and the finished
+  worktrees; a merge GitHub refuses is printed with its reason and the run goes on. It never deletes a remote branch
+  or an unmerged branch.
 - `sounding janitor --rename-master` renames `master` to `main` where no `main` exists and no worktree has `master`
   checked out.
 - Leftovers that no class reaches, each an act of the application (never by hand). All of them write their line to

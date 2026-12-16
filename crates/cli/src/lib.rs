@@ -312,6 +312,29 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Merge the open pull requests that merge without conflict, repository by repository, and clean up. Without
+    /// `--apply` it only prints one line per pull request: `fusionar` or `deja` with the reason (held by `--skip`, head
+    /// already in the base, draft, from a fork, aimed at another branch, in conflict, mergeability not computed yet,
+    /// checks failing or running). The base is the default branch GitHub reports, not the clone's `origin/HEAD`. With
+    /// `--apply` it merges the `fusionar` ones (never marking a draft ready; a merge GitHub refuses is printed with its
+    /// reason and the run goes on), brings the base checkout up to date and sweeps the local branches the base holds and
+    /// the finished worktrees. It never deletes a remote branch or a branch the base does not hold. `--all`: every
+    /// repository under the home; one that fails is printed and the next one goes on.
+    Land {
+        /// A repository (path, `<org>/<repo>` or name); repeatable. Without it, the repository of the current folder.
+        #[arg(long, conflicts_with = "all")]
+        repo: Vec<String>,
+        #[arg(long)]
+        all: bool,
+        /// Merge for real (without it nothing is written).
+        #[arg(long)]
+        apply: bool,
+        /// A pull request number to leave alone (repeatable, or comma separated).
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<u64>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Projects that hold the same code under other names: every indexed repository's files reduced to a fingerprint
     /// of their contents, the pairs sharing at least `--min` of it grouped, with what each group suggests. Copies of one
     /// history (Organizar's) are left out unless `--include-copies`. Reads the index only; the whole report is also
@@ -1940,6 +1963,35 @@ fn execute(cli: Cli) -> Result<()> {
             let answer = workspace::janitor(home.as_deref(), &repo, &opts)?;
             println!("{}", answer.out);
             // with one repository a failed sweep is in the answer just printed; the exit code still says it failed
+            if let Some(e) = answer.failure {
+                return Err(e);
+            }
+        }
+        Cmd::Land {
+            repo,
+            all,
+            apply,
+            skip,
+            json,
+        } => {
+            let home = newproject::home(&db, None).ok();
+            workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
+            let answer = workspace::land(
+                home.as_deref(),
+                &repo,
+                &workspace::LandOpts {
+                    all,
+                    apply,
+                    skip,
+                    json,
+                },
+                &|dir| {
+                    Ok(Box::new(workspace::GithubForge::new(
+                        &workspace::origin_url(dir)?,
+                    )?))
+                },
+            )?;
+            println!("{}", answer.out);
             if let Some(e) = answer.failure {
                 return Err(e);
             }
