@@ -669,7 +669,7 @@ impl Forge for GithubForge {
         let total = prs
             .and_then(|p| p.get("totalCount"))
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
+            .context("GitHub no dijo cuántos pull requests abiertos hay (totalCount)")?;
         if total > nodes.len() as u64 {
             bail!(
                 "{} tiene {total} pull requests abiertos y solo se leen {}",
@@ -712,10 +712,11 @@ fn pr_state_from_node(n: &serde_json::Value) -> Result<PrState> {
         head_ref: text("headRefName").unwrap_or_default().to_owned(),
         head_oid: head_oid.to_owned(),
         base_ref: text("baseRefName").unwrap_or_default().to_owned(),
+        // a pull request whose draft state is not known is never judged mergeable
         is_draft: n
             .get("isDraft")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+            .with_context(|| format!("GitHub no dijo si #{number} es un borrador"))?,
         mergeable,
         cross_repository: n
             .get("isCrossRepository")
@@ -1249,7 +1250,11 @@ pub fn land_one(
         .workdir()
         .map(Path::to_path_buf)
         .context("el repositorio no tiene carpeta de trabajo")?;
-    fetch_origin_warn(main);
+    // whether a head is already in the base is read from origin/<base>: a stale one could let a pull request be merged
+    // again, so a repository that cannot be fetched is not judged
+    if let Some(w) = fetch_origin(&main_dir) {
+        bail!("{w}: no se juzga con un origin/<base> que puede estar atrasado");
+    }
     let base = forge.default_branch()?;
     check_ref("la base", &base)?;
     let mut out = LandRepo::default();
@@ -1431,7 +1436,12 @@ pub fn land(
             "sin --apply no se fusionó nada: --apply fusiona los que dicen «fusionar»".to_owned(),
         ));
     }
-    let failure = if many { None } else { failures.pop() };
+    // with --all a failing repository does not stop the others, but the exit code still says that one failed
+    let failure = if many {
+        (!failures.is_empty()).then(|| anyhow::anyhow!("{} repositorios fallaron", failures.len()))
+    } else {
+        failures.pop()
+    };
     let out = if opts.json {
         // the text of the run stays off stdout so that it holds only the array
         for (_, l) in lines.iter().filter(|(row, _)| !row) {
@@ -3318,6 +3328,27 @@ mod tests {
             reads: std::cell::Cell::new(0),
         };
         (base, dir, remote, forge)
+    }
+
+    #[test]
+    fn a_pull_request_without_its_draft_state_is_an_error_not_a_ready_one() {
+        // Codex review of #123: a missing isDraft defaulted to false and could be merged
+        let node = serde_json::json!({"number": 7, "url": "u", "headRefOid": "a".repeat(40), "mergeable": "MERGEABLE"});
+        assert!(pr_state_from_node(&node).is_err());
+        let mut ok = node.clone();
+        ok["isDraft"] = serde_json::json!(false);
+        assert!(pr_state_from_node(&ok).is_ok());
+    }
+
+    #[test]
+    fn land_does_not_judge_a_repository_it_cannot_fetch() {
+        // Codex review of #123: a failed fetch was only warned about and the stale origin/<base> was trusted
+        let (base, dir, remote, forge) = landing("land-nofetch");
+        fs::rename(&remote, remote.with_extension("gone")).expect("move the origin away");
+        let main = git2::Repository::open(&dir).expect("open");
+        assert!(land_one("acme/app", &main, &forge, true, &[]).is_err());
+        assert!(forge.merged.borrow().is_empty());
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
