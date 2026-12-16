@@ -551,14 +551,48 @@ fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) 
     refs.flatten().filter_map(|r| r.target()).any(reaches)
 }
 
-/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
+/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files and submodules'
+/// own state do not count. Counted by git itself (`git status --porcelain`): git refreshes the index's stat data,
+/// libgit2 does not, and on a fresh worktree under `core.autocrlf` its `statuses` reports files as modified that git
+/// calls clean. `None` when the checkout has no working folder, git cannot answer, or a path git reports cannot be
+/// opened: git reports a file another process holds open as modified (` M`, exit 0, seen 2026-12-16), and such a
+/// state is unreadable, not uncommitted work (BUG-146).
 pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
-    let mut o = StatusOptions::new();
-    o.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false)
-        .exclude_submodules(true);
-    Some(r.statuses(Some(&mut o)).ok()?.len())
+    let dir = r.workdir()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    for line in &lines {
+        // `XY path` or `XY old -> new`; a quoted path is left to git's own reading
+        let Some(path) = line.get(3..).map(|p| p.rsplit(" -> ").next().unwrap_or(p)) else {
+            continue;
+        };
+        let full = dir.join(path.trim_matches('"'));
+        if full.is_file() && std::fs::File::open(&full).is_err() {
+            return None;
+        }
+    }
+    Some(lines.len())
+}
+
+/// Uncommitted paths of the checkout of `r`, counted by git (see [`dirty_count`]); `None` when it cannot be read.
+#[must_use]
+pub fn uncommitted(r: &Repository) -> Option<usize> {
+    dirty_count(r)
 }
 
 /// Ignored folders a build or a package manager makes again whatever is beside them: removing them loses nothing.
@@ -1252,6 +1286,22 @@ mod tests {
         let r = Repository::init_opts(&dir, &o).expect("init");
         commit(&r, &dir, "a.txt", "a\n");
         (dir, r)
+    }
+
+    #[test]
+    fn a_fresh_worktree_under_autocrlf_counts_no_uncommitted_files() {
+        let base = scratch("autocrlf");
+        let (dir, repo) = main_repo(&base);
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", true)
+            .expect("autocrlf");
+        commit(&repo, &dir, "notes.txt", "one\ntwo\nthree\nfour\n");
+        let f = start_kind(&repo, "crlf", "fix", None, &base.join("wts")).expect("start");
+        assert_eq!(dirty_files(&f.path), Some(0));
+        fs::write(f.path.join("new.txt"), "x\n").expect("write");
+        assert_eq!(dirty_files(&f.path), Some(1));
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

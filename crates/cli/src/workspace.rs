@@ -660,11 +660,7 @@ fn deliver_without_worktree(
 
 /// Brings the base checkout up to date after a merge, when it is clean and on the base; says what it did.
 fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<String> {
-    let clean = {
-        let mut o = git2::StatusOptions::new();
-        o.include_untracked(true).include_ignored(false);
-        main.statuses(Some(&mut o))?.is_empty()
-    };
+    let clean = worktree::uncommitted(main) == Some(0);
     let on_base = main
         .head()
         .ok()
