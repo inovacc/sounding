@@ -885,14 +885,10 @@ fn preserve_analytics_and_clean_build_outputs(
     Ok(())
 }
 
-/// How the branch `name` stands against `base`: whether the base holds its tip (locally or on the remote), and how many
+/// How the branch `name` stands against `base`: whether the base holds its tip (the remote base where it exists, else the local one), and how many
 /// commits it has beyond the base on the remote ([`base_ref`]).
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
-    let local_holds = |t: git2::Oid| {
-        repo.revparse_single(base)
-            .and_then(|o| o.peel_to_commit())
-            .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
-    };
+    // `base_ref` is `origin/<base>` where it exists, else the local base: only that one decides (BUG-91 b)
     let (Ok(b), Ok(t)) = (
         repo.revparse_single(&base_ref(repo, base))
             .and_then(|o| o.peel_to_commit()),
@@ -901,9 +897,7 @@ fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id()
-        || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false)
-        || local_holds(t.id());
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
@@ -1936,6 +1930,55 @@ mod tests {
             "an unmerged commit keeps the branch: {d:#?}"
         );
         assert!(repo.find_branch("feat/pay", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A feature with one commit, then the local `main` moved to its tip (a local merge nobody pushed).
+    fn feature_merged_into_local_main(base: &Path, repo: &Repository) -> PathBuf {
+        let f = start_kind(repo, "fetch-f", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f.txt", "feature\n");
+        let tip = repo
+            .find_branch("docs/fetch-f", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        repo.reference("refs/heads/main", tip, true, "t")
+            .expect("local merge");
+        f.path
+    }
+
+    #[test]
+    fn done_keeps_a_branch_merged_only_into_the_local_base_when_origin_base_exists() {
+        let base = scratch("local-merge-origin");
+        let (_dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k.contains(
+                "la rama docs/fetch-f tiene 1 commits que origin/main no tiene: se queda"
+            )),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_deletes_a_branch_merged_into_the_local_base_when_there_is_no_origin() {
+        let base = scratch("local-merge-no-origin");
+        let (_dir, repo) = main_repo(&base);
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/fetch-f"), "{d:#?}");
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_err());
         let _ = fs::remove_dir_all(base);
     }
 
