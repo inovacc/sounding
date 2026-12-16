@@ -97,7 +97,7 @@ pub fn feature(
     let name = project::slug(name);
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
-        let v = worktree::consult(&repo, &name, kind, from, &root)?;
+        let v = check_verdict(&repo, &name, kind, from, &root)?;
         if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
             println!("{n}");
         }
@@ -172,6 +172,32 @@ pub fn feature(
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())
+}
+
+/// The verdict `--check` gives: [`worktree::consult`] over what this clone knows, plus whether `origin` holds the branch.
+fn check_verdict(
+    repo: &git2::Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+) -> Result<worktree::Verdict> {
+    // a read: `ls-remote` writes nothing here; no `origin`, or a failure, counts as absent
+    let remote_holds = repo.workdir().is_some_and(|dir| {
+        git_in(
+            dir,
+            &["ls-remote", "--heads", "origin", &format!("{kind}/{name}")],
+        )
+        .is_ok_and(|o| !o.trim().is_empty())
+    });
+    Ok(worktree::consult_with_remote(
+        repo,
+        name,
+        kind,
+        from,
+        root,
+        remote_holds,
+    )?)
 }
 
 /// What `--done` says: the folder and the branch, then each reason something stayed.
@@ -1769,6 +1795,47 @@ mod tests {
             repo.find_branch("feat/login", git2::BranchType::Local)
                 .is_err(),
             "la rama feat/login se queda: se juzgó contra un origin/main sin traer"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A branch another clone pushed to `origin` that this clone never fetched: `--check` says it exists and would be
+    /// reopened, and writes nothing (BUG-64).
+    #[test]
+    fn check_sees_a_branch_pushed_by_another_clone_without_fetching() {
+        let (base, dir, wt, remote) = delivery("check-unfetched");
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("remove wt");
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "fetch-c.txt");
+        git_in(&other, &["push", "origin", "HEAD:refs/heads/docs/fetch-c"]).expect("push");
+        let repo = git2::Repository::open(&dir).expect("open");
+        let root = base.join("wts");
+        let v = check_verdict(&repo, "fetch-c", "docs", None, &root).expect("verdict");
+        assert_eq!(v.refusal, None);
+        assert!(
+            v.reopen,
+            "la rama docs/fetch-c está en origin y --check no la vio: {v:?}"
+        );
+        assert!(!v.folder.exists(), "--check hizo la carpeta");
+        assert!(
+            repo.find_branch("docs/fetch-c", git2::BranchType::Local)
+                .is_err(),
+            "--check hizo la rama local"
+        );
+        assert!(
+            repo.find_reference("refs/remotes/origin/docs/fetch-c")
+                .is_err(),
+            "--check trajo origin"
         );
         let _ = fs::remove_dir_all(base);
     }

@@ -385,6 +385,22 @@ pub fn consult(
     from: Option<&str>,
     root: &Path,
 ) -> Result<Verdict, ProjectError> {
+    consult_with_remote(repo, name, kind, from, root, false)
+}
+
+/// [`consult`] when `origin` is known to hold the branch `<kind>/<name>` although this clone has not fetched it
+/// (`remote_holds`): the branch exists and would be reopened. Nothing is changed.
+///
+/// # Errors
+/// As [`consult`].
+pub fn consult_with_remote(
+    repo: &Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+    remote_holds: bool,
+) -> Result<Verdict, ProjectError> {
     if !crate::valid_name(name) {
         return Err(ProjectError::BadName(name.to_owned()));
     }
@@ -400,7 +416,7 @@ pub fn consult(
     let folder = root.join(&worktree);
     let features = list(repo)?;
     let existing = reopen_tip(repo, &branch, &features);
-    let reopen = matches!(existing, Ok(Some(_)));
+    let reopen = matches!(existing, Ok(Some(_))) || (remote_holds && matches!(existing, Ok(None)));
     let refusal = if let Some(why) = refusal(repo, &features) {
         Some(why)
     } else if let Err(why) = existing {
