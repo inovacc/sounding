@@ -40,6 +40,8 @@ pub enum IndexError {
     },
     #[error("artifact metadata is invalid")]
     InvalidArtifactMetadata,
+    #[error("workstream due time does not fit in 64 bits")]
+    WorkstreamOverflow,
 }
 
 const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
@@ -320,6 +322,22 @@ CREATE TABLE lumi_artifact_revisions (
 ",
     // The strings of the indexed files: the words of each distinct content (see `text`).
     text::MIGRATION,
+    // Workstreams: what `sounding feature` opens, with the time its creator estimated. Reopening a branch is a new
+    // row; a closed row keeps its estimate (operator, 2026-12-16).
+    r"
+CREATE TABLE workstreams (
+    id            INTEGER PRIMARY KEY,
+    repo          TEXT NOT NULL,
+    branch        TEXT NOT NULL,
+    owner         TEXT NOT NULL,
+    opened        INTEGER NOT NULL,
+    estimate_secs INTEGER NOT NULL,
+    due           INTEGER NOT NULL,
+    closed        INTEGER,
+    how           TEXT
+);
+CREATE INDEX workstreams_by_branch ON workstreams(repo, branch);
+",
 ];
 
 /// The account Organizar puts a repository with no `origin` under ([`Index::setting`]).
@@ -368,6 +386,34 @@ pub fn default_path() -> std::path::PathBuf {
         }
     }
     dir.join("index.sqlite")
+}
+
+fn workstream_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Workstream> {
+    Ok(Workstream {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        branch: r.get(2)?,
+        owner: r.get(3)?,
+        opened: r.get(4)?,
+        estimate_secs: r.get(5)?,
+        due: r.get(6)?,
+        closed: r.get(7)?,
+        how: r.get(8)?,
+    })
+}
+
+/// A workstream: a branch and its folder opened with an estimate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Workstream {
+    pub id: i64,
+    pub repo: String,
+    pub branch: String,
+    pub owner: String,
+    pub opened: i64,
+    pub estimate_secs: i64,
+    pub due: i64,
+    pub closed: Option<i64>,
+    pub how: Option<String>,
 }
 
 /// Summary row for one indexed repository.
@@ -1100,6 +1146,78 @@ impl Index {
         relink_nested(&tx, id, &root)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Registers a new open workstream of `branch` in `repo`: who opened it, when (seconds since 1970) and the
+    /// estimate in seconds; it is due at `opened + estimate_secs`. A branch opened again is a new row.
+    ///
+    /// # Errors
+    /// Fails when the due time overflows or on any SQLite error.
+    pub fn open_workstream(
+        &mut self,
+        repo: &str,
+        branch: &str,
+        owner: &str,
+        opened: i64,
+        estimate_secs: i64,
+    ) -> Result<i64, IndexError> {
+        let due = opened
+            .checked_add(estimate_secs)
+            .ok_or(IndexError::WorkstreamOverflow)?;
+        self.conn.execute(
+            "INSERT INTO workstreams (repo, branch, owner, opened, estimate_secs, due)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![repo, branch, owner, opened, estimate_secs, due],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Closes the open workstreams of `branch` in `repo` at `closed` with `how`; returns how many were open.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn close_workstreams(
+        &mut self,
+        repo: &str,
+        branch: &str,
+        closed: i64,
+        how: &str,
+    ) -> Result<usize, IndexError> {
+        Ok(self.conn.execute(
+            "UPDATE workstreams SET closed = ?3, how = ?4
+             WHERE repo = ?1 AND branch = ?2 AND closed IS NULL",
+            params![repo, branch, closed, how],
+        )?)
+    }
+
+    /// The open workstreams, of `repo` when given, oldest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn open_workstreams(&self, repo: Option<&str>) -> Result<Vec<Workstream>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, branch, owner, opened, estimate_secs, due, closed, how
+             FROM workstreams WHERE closed IS NULL AND (?1 IS NULL OR repo = ?1) ORDER BY opened, id",
+        )?;
+        let rows = stmt
+            .query_map([repo], workstream_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every workstream of `repo`, open and closed, oldest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn workstream_history(&self, repo: &str) -> Result<Vec<Workstream>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, branch, owner, opened, estimate_secs, due, closed, how
+             FROM workstreams WHERE repo = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([repo], workstream_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Every indexed repository, ordered by root.
@@ -1898,6 +2016,92 @@ impl Index {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn workstreams_open_close_and_list_round_trip() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let a = idx.open_workstream("o/r", "feat/a", "ana", 1_000, 3_600)?;
+        let b = idx.open_workstream("o/r", "fix/b", "beto", 2_000, 60)?;
+        idx.open_workstream("o/other", "feat/a", "ana", 3_000, 60)?;
+        assert_ne!(a, b);
+        let mine = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(mine.len(), 2);
+        assert_eq!(mine[0].branch, "feat/a");
+        assert_eq!(mine[0].owner, "ana");
+        assert_eq!(mine[0].due, 4_600, "due = opened + estimate");
+        assert_eq!(mine[0].closed, None);
+        assert_eq!(idx.open_workstreams(None)?.len(), 3);
+        assert_eq!(idx.close_workstreams("o/r", "feat/a", 5_000, "done")?, 1);
+        let left = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].branch, "fix/b");
+        assert_eq!(
+            idx.close_workstreams("o/r", "feat/a", 6_000, "merged")?,
+            0,
+            "nothing open is left to close"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_a_branch_is_a_new_row_and_keeps_the_old_estimate() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let first = idx.open_workstream("o/r", "feat/a", "ana", 1_000, 3_600)?;
+        idx.close_workstreams("o/r", "feat/a", 2_000, "done")?;
+        let second = idx.open_workstream("o/r", "feat/a", "ana", 9_000, 120)?;
+        assert_ne!(first, second);
+        let open = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, second);
+        assert_eq!(open[0].estimate_secs, 120);
+        let (est, how): (i64, Option<String>) = idx.conn.query_row(
+            "SELECT estimate_secs, how FROM workstreams WHERE id = ?1",
+            [first],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(est, 3_600, "the closed row keeps its estimate");
+        assert_eq!(how.as_deref(), Some("done"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_due_time_that_overflows_is_refused() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        assert!(idx.open_workstream("o/r", "b", "x", i64::MAX, 1).is_err());
+        assert!(idx.open_workstream("o/r", "b", "x", 1, i64::MAX).is_err());
+        assert!(idx.open_workstream("o/r", "b", "x", 0, i64::MAX).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn the_previous_schema_opens_and_gains_the_workstreams_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("sounding-index-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("old.sqlite");
+        let previous = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path)?;
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql)?;
+            }
+            conn.pragma_update(None, "user_version", previous as i64)?;
+            conn.execute(
+                "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at)
+                 VALUES ('C:/old/repo', 'abc', 'refs/heads/main', 0, 5)",
+                [],
+            )?;
+        }
+        let mut idx = Index::open(&path)?;
+        assert_eq!(idx.repositories()?.len(), 1, "the old row survives");
+        assert!(idx.open_workstreams(None)?.is_empty());
+        idx.open_workstream("o/r", "feat/a", "ana", 10, 60)?;
+        assert_eq!(idx.open_workstreams(None)?.len(), 1);
+        drop(idx);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
 
     fn snap(head: &str, n: usize) -> RepoSnapshot {
         RepoSnapshot {

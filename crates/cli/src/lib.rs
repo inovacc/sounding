@@ -13,6 +13,7 @@ pub mod repocmd;
 pub mod sessions;
 pub mod strings;
 pub mod workspace;
+pub mod workstream;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -125,6 +126,11 @@ enum Cmd {
     /// repository has a finished worktree that can be removed or a record without a folder (`sounding worktrees
     /// --finish` removes them), three open, or a branch of that name here or on the remote.
     /// With `--done`, its end: the folder goes when nothing in it is uncommitted, the branch when the base holds it.
+    /// Every workstream is opened with an estimate of how long it will take (`--estimate 90m`, `2h`, `1d`): asked
+    /// on the terminal when absent, refused before anything is made when nobody can be asked. The estimate is kept
+    /// in the register (`sounding workstreams`) with its owner (`--owner`, else `SOUNDING_OWNER`, else `USERNAME`);
+    /// `--done` and `--deliver` close it. Once it is overdue, every `feature`, `worktrees` and `janitor` of that
+    /// repository prints a `reclamo:` line on stderr.
     /// With `--deliver`, the end of it in one command: the pull request of the pushed branch (`<kind>/<name>`) is
     /// opened (or the open one reused), with `--merge` merged, the base checkout brought up to date and indexed
     /// again, then what `--done` does. Nothing is pushed.
@@ -155,6 +161,20 @@ enum Cmd {
         /// when it may not.
         #[arg(long)]
         check: bool,
+        /// How long you estimate this workstream will take: `<n>m`, `<n>h` or `<n>d`. Asked when absent.
+        #[arg(long)]
+        estimate: Option<String>,
+        /// Who owns the workstream; else `SOUNDING_OWNER`, else `USERNAME`.
+        #[arg(long)]
+        owner: Option<String>,
+    },
+    /// The open workstreams: repository, branch, owner, estimate, time elapsed, and whether it is overdue.
+    Workstreams {
+        /// Only this repository (a folder, `<org>/<repo>` or a name).
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Repositories as `gh repo` handles them, each one in its place `<destination>\<org>\<repo>`.
     Repo {
@@ -1694,6 +1714,8 @@ fn execute(cli: Cli) -> Result<()> {
             harness,
             kind,
             check,
+            estimate,
+            owner,
         } => {
             let home = newproject::home(&db, None).ok();
             let kind = match kind {
@@ -1705,6 +1727,12 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             };
             if deliver {
+                workspace::print_claims_for(
+                    &idx,
+                    home.as_deref(),
+                    &repo.iter().cloned().collect::<Vec<_>>(),
+                    false,
+                );
                 let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
                 let forge = workspace::GithubForge::new(&workspace::origin_url(&path)?)?;
                 println!(
@@ -1731,8 +1759,25 @@ fn execute(cli: Cli) -> Result<()> {
                     harness: harness.as_deref(),
                     kind: &kind,
                     check,
+                    estimate: estimate.as_deref(),
+                    owner: owner.as_deref(),
+                    interactive: std::io::IsTerminal::is_terminal(&std::io::stdin()),
                 },
+                &mut idx,
             )?;
+        }
+        Cmd::Workstreams { repo, json } => {
+            let home = newproject::home(&db, None).ok();
+            let label = match repo.as_deref() {
+                Some(r) => {
+                    let path = workspace::resolve_repo(home.as_deref(), Some(r))?;
+                    let main = project::worktree::main_repository(&path)?;
+                    Some(workspace::workstream_repo(home.as_deref(), &main)?)
+                }
+                None => None,
+            };
+            let rows = idx.open_workstreams(label.as_deref())?;
+            println!("{}", workstream::render(&rows, workspace::now(), json)?);
         }
         Cmd::Repo { cmd } => match cmd {
             RepoCmd::List { owner, limit, json } => {
@@ -1831,6 +1876,12 @@ fn execute(cli: Cli) -> Result<()> {
             json,
         } => {
             let home = newproject::home(&db, None).ok();
+            workspace::print_claims_for(
+                &idx,
+                home.as_deref(),
+                &repo.iter().cloned().collect::<Vec<_>>(),
+                all,
+            );
             println!(
                 "{}",
                 workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json)?
@@ -1882,6 +1933,7 @@ fn execute(cli: Cli) -> Result<()> {
                 branches: branch,
                 json,
             };
+            workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
             let answer = workspace::janitor(home.as_deref(), &repo, &opts)?;
             println!("{}", answer.out);
             // with one repository a failed sweep is in the answer just printed; the exit code still says it failed
