@@ -442,8 +442,8 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
 /// repository with no `origin` is skipped silently. A failed fetch returns the warning line for the caller to print on
 /// stderr; the command goes on with what it has.
 fn fetch_origin(dir: &Path) -> Option<String> {
-    let has_origin = git_in(dir, &["remote"])
-        .is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    let has_origin =
+        git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
     if !has_origin {
         return None;
     }
@@ -454,10 +454,10 @@ fn fetch_origin(dir: &Path) -> Option<String> {
 
 /// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
 fn fetch_origin_warn(repo: &git2::Repository) {
-    if let Some(dir) = repo.workdir() {
-        if let Some(w) = fetch_origin(dir) {
-            eprintln!("{w}");
-        }
+    if let Some(dir) = repo.workdir()
+        && let Some(w) = fetch_origin(dir)
+    {
+        eprintln!("{w}");
     }
 }
 
@@ -855,10 +855,8 @@ fn worktrees_of_many(
             continue;
         }
         let mut acts = janitor::Acts::default();
-        if finish {
-            if let Some(w) = fetch_origin(p) {
-                eprintln!("{w}");
-            }
+        if finish && let Some(w) = fetch_origin(p) {
+            eprintln!("{w}");
         }
         if finish {
             match janitor::finish(p, now) {
@@ -1125,10 +1123,10 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
     let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
     for p in &paths {
-        if sweep || *sync_main {
-            if let Some(w) = fetch_origin(p) {
-                eprintln!("{w}");
-            }
+        if (sweep || *sync_main)
+            && let Some(w) = fetch_origin(p)
+        {
+            eprintln!("{w}");
         }
         if *rename_master {
             match janitor::rename_master(p, now) {
