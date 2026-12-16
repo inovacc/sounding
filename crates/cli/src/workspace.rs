@@ -98,7 +98,7 @@ pub fn feature(
     if done {
         fetch_origin_warn(&repo);
         let said = done_lines(&worktree::done(&repo, name)?);
-        close_workstream(idx, &label, kind, name, "done");
+        close_workstreams_named(idx, &label, name, "done");
         println!("{said}");
         return Ok(());
     }
@@ -276,6 +276,26 @@ fn close_workstream(idx: &mut index::Index, label: &str, kind: &str, name: &str,
     let branch = format!("{kind}/{}", project::slug(name));
     if let Err(e) = idx.close_workstreams(label, &branch, now(), how) {
         eprintln!("workstream: no se pudo cerrar {branch}: {e}");
+    }
+}
+
+/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: `--done` takes no `--kind`
+/// (its default `feat` is not the branch's kind), and it ends the feature by its name, as `worktree::done` does.
+fn close_workstreams_named(idx: &mut index::Index, label: &str, name: &str, how: &str) {
+    let leaf = project::slug(name);
+    let open = match idx.open_workstreams(Some(label)) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("workstream: no se pudo leer el registro: {e}");
+            return;
+        }
+    };
+    for w in open {
+        if w.branch.rsplit('/').next() == Some(leaf.as_str())
+            && let Err(e) = idx.close_workstreams(label, &w.branch, now(), how)
+        {
+            eprintln!("workstream: no se pudo cerrar {}: {e}", w.branch);
+        }
     }
 }
 
@@ -2174,6 +2194,26 @@ mod tests {
         let all = idx.workstream_history(&label).expect("history");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].how.as_deref(), Some("done"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_without_the_kind_closes_the_workstream_of_a_docs_branch() {
+        // seen 2026-12-16 on a scratch home: `feature ws-a --kind docs --estimate 1m`, then `feature ws-a --done`
+        // (no --kind, so the default `feat`) left `docs/ws-a` open and claimed
+        let base = scratch("ws-done-kind");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let label = workstream_repo(None, &repo).expect("label");
+        let d = dir.to_string_lossy().into_owned();
+        let mut open_docs = feature_ask(false, false, Some("1h"));
+        open_docs.kind = "docs";
+        feature(None, Some(d.as_str()), "ws", &open_docs, &mut idx).expect("feature");
+        feature(None, Some(d.as_str()), "ws", &feature_ask(true, false, None), &mut idx).expect("done");
+        let open = idx.open_workstreams(Some(&label)).expect("rows");
+        assert!(open.is_empty(), "docs/ws stayed open after --done without --kind: {open:?}");
         let _ = fs::remove_dir_all(base);
     }
 
