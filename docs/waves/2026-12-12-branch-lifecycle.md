@@ -145,6 +145,10 @@ outside this machine unless a wave says so.
 | 2026-12-16 | Item 1.0 added (BUG-161, BUG-158) | A live defect that blocks every proof of the wave: the `Before` of proof 1.1 (1) stopped at «298 archivos sin commit» on a worktree git calls clean, so no `--done` of the wave can end a branch. The same defect made `--deliver --merge` skip a clean base checkout in `inovacc-core/warden` (BUG-161) |
 | 2026-12-16 | Item 1.6 added (BUG-157) | A live defect on the product path, seen three times on 2026-12-16 (`inovacc/unravel` #10, #12): with a worktree, `--deliver --merge` deletes the local branch and leaves the remote one. Change: `deliver` (`crates/cli/src/workspace.rs:582-598`) deletes the remote branch after the merge as `deliver_without_worktree` (`:651-656`) does. Proof: a feature in a scratch home, pushed, its pull request merged by `--deliver --merge` → `git ls-remote --heads origin <branch>` prints nothing. It needs a real pull request on GitHub, so it runs on a real branch of `inovacc/sounding` that is wanted anyway, or stays `built` |
 
+**Gate:** Codex 0.172.0: `task check exit 0 at e69735a1b8ec1e0eddefd0153ac122861fe24398` (2026-12-16, inside a quilate compile turn).
+
+**Judge:** Codex, same run, no CRITICAL. UNEVIDENCED: 1.0 has no test for an untracked or modified file counting 1; 1.1 has no test on the `--deliver`, `--finish` and `janitor` fetches; 1.2 has no test on the lag line. UNFALSIFIABLE: the rewritten `worktree.rs` test of 1.2, and the no-origin test of 1.5, which passed before and after. OVERCLAIM, cited at the 1.6 row: its proof is owed. Each stays a line in pull request #120; the items stay `built`, pendiente de confirmación humana.
+
 ### Wave 2: `--repo` knows one home, and `--check` prints a form one shell breaks
 
 * **Kind:** fix · **Depends on:** wave 1 (`crates/cli/src/workspace.rs`) · **Branch:** `fix/repo-outside-home`
