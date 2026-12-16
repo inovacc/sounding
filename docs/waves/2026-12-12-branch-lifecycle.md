@@ -130,8 +130,8 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.0 | `inovacc_sounding_fetch-a: carpeta se queda, rama se queda` / `… tiene 298 archivos sin commit: el worktree se queda`, while `git status --short` in that worktree printed nothing; after one `git status`, `worktrees` said `limpio` (b11a, 2026-12-16) | - | - | open |
-| 1.1 | - | - | - | open |
+| 1.0 | `inovacc_sounding_fetch-a: carpeta se queda, rama se queda` / `… tiene 298 archivos sin commit: el worktree se queda`, while `git status --short` in that worktree printed nothing; after one `git status`, `worktrees` said `limpio` (b11a, 2026-12-16) | `worktree.rs` `a_fresh_worktree_under_autocrlf_counts_no_uncommitted_files`: **no**, it passed before the change too; it does not reproduce the defect | Intermittent, not fixed by the change: the same steps with the git-CLI count gave `… tiene 324 archivos sin commit` once (a11) and `carpeta quitada` four times (a16-a19); the pre-change binary gave `carpeta quitada` three times (a20-a22). Cause not found | open: change kept (1809d68), defect not reproduced on demand |
+| 1.1 | `inovacc_sounding_fetch-a: carpeta quitada, rama se queda` / `la rama docs/fetch-a tiene 1 commits que origin/main no tiene: se queda` (a16-a22, 2026-12-16, seven runs, both binaries) | - | - | open |
 | 1.2 | - | - | - | open |
 | 1.3 | - | - | - | open |
 | 1.4 | - | - | - | open |
