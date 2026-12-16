@@ -1218,6 +1218,26 @@ fn head_in_base(dir: &Path, head: &str, base: &str) -> bool {
 ///
 /// # Errors
 /// GitHub could not be asked for the default branch or the pull requests.
+/// The open pull requests, read again while GitHub has not yet computed whether one can be merged: GitHub computes it
+/// only when asked, so the first reading of a repository nobody looked at answers `UNKNOWN` (seen 2026-12-16 on
+/// inovacc-shared/specs: 15 of 56 pull requests). At most `tries` readings, `pause` apart; what is still unknown after
+/// them is judged unknown.
+fn settled_pull_requests(
+    forge: &dyn Forge,
+    tries: u32,
+    pause: std::time::Duration,
+) -> Result<Vec<PrState>> {
+    let mut prs = forge.open_pull_requests()?;
+    for _ in 1..tries {
+        if !prs.iter().any(|p| p.mergeable == Mergeable::Unknown) {
+            break;
+        }
+        std::thread::sleep(pause);
+        prs = forge.open_pull_requests()?;
+    }
+    Ok(prs)
+}
+
 pub fn land_one(
     label: &str,
     main: &git2::Repository,
@@ -1233,7 +1253,7 @@ pub fn land_one(
     let base = forge.default_branch()?;
     check_ref("la base", &base)?;
     let mut out = LandRepo::default();
-    for pr in forge.open_pull_requests()? {
+    for pr in settled_pull_requests(forge, 4, std::time::Duration::from_secs(4))? {
         let verdict = land_verdict(
             &pr,
             &base,
@@ -3206,6 +3226,9 @@ mod tests {
         merged: std::cell::RefCell<Vec<u64>>,
         /// Calls of [`Forge::merge`], the path that marks a draft ready: `land` must make none.
         ready_marking_merges: std::cell::Cell<u32>,
+        /// Readings still to answer with every pull request `UNKNOWN`, as GitHub does before it computes them.
+        unknown_reads: std::cell::Cell<u32>,
+        reads: std::cell::Cell<u32>,
     }
 
     impl Forge for LandForge {
@@ -3227,6 +3250,18 @@ mod tests {
             Ok("main".to_owned())
         }
         fn open_pull_requests(&self) -> Result<Vec<PrState>> {
+            self.reads.set(self.reads.get() + 1);
+            if self.unknown_reads.get() > 0 {
+                self.unknown_reads.set(self.unknown_reads.get() - 1);
+                return Ok(self
+                    .prs
+                    .iter()
+                    .map(|p| PrState {
+                        mergeable: Mergeable::Unknown,
+                        ..p.clone()
+                    })
+                    .collect());
+            }
             Ok(self.prs.clone())
         }
         fn merge_ready(&self, number: u64) -> Result<&'static str> {
@@ -3279,8 +3314,26 @@ mod tests {
             mergeable: 1,
             merged: std::cell::RefCell::default(),
             ready_marking_merges: std::cell::Cell::new(0),
+            unknown_reads: std::cell::Cell::new(0),
+            reads: std::cell::Cell::new(0),
         };
         (base, dir, remote, forge)
+    }
+
+    #[test]
+    fn land_reads_again_while_github_has_not_computed_mergeability() {
+        // seen 2026-12-16 on inovacc-shared/specs: the first reading gave UNKNOWN for 15 of 56 pull requests
+        let (base, _dir, _remote, forge) = landing("land-unknown");
+        forge.unknown_reads.set(2);
+        let prs = settled_pull_requests(&forge, 4, std::time::Duration::ZERO).expect("prs");
+        assert_eq!(forge.reads.get(), 3);
+        assert!(prs.iter().all(|p| p.mergeable != Mergeable::Unknown));
+        forge.unknown_reads.set(9);
+        forge.reads.set(0);
+        let prs = settled_pull_requests(&forge, 4, std::time::Duration::ZERO).expect("prs");
+        assert_eq!(forge.reads.get(), 4);
+        assert!(prs.iter().all(|p| p.mergeable == Mergeable::Unknown));
+        let _ = fs::remove_dir_all(base);
     }
 
     fn remote_main(remote: &Path) -> String {
