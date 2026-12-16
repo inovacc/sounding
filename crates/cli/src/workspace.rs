@@ -83,6 +83,7 @@ pub fn feature(
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
     if done {
+        fetch_origin_warn(&repo);
         println!("{}", done_lines(&worktree::done(&repo, name)?));
         return Ok(());
     }
@@ -437,6 +438,29 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     bail!("git {}: {err}", args.join(" "))
 }
 
+/// Brings `origin` up to date in the checkout `dir` before a command judges a branch against `origin/<base>`. A
+/// repository with no `origin` is skipped silently. A failed fetch returns the warning line for the caller to print on
+/// stderr; the command goes on with what it has.
+fn fetch_origin(dir: &Path) -> Option<String> {
+    let has_origin = git_in(dir, &["remote"])
+        .is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    if !has_origin {
+        return None;
+    }
+    git_in(dir, &["fetch", "origin"])
+        .err()
+        .map(|e| format!("aviso: no se pudo traer origin: {e:#}"))
+}
+
+/// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
+fn fetch_origin_warn(repo: &git2::Repository) {
+    if let Some(dir) = repo.workdir() {
+        if let Some(w) = fetch_origin(dir) {
+            eprintln!("{w}");
+        }
+    }
+}
+
 /// The subjects of the commits of `branch` that `base` does not hold, oldest first.
 fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<Vec<String>> {
     let tip = repo
@@ -513,6 +537,7 @@ pub fn deliver(
 ) -> Result<String> {
     let path = resolve_repo(home, repo)?;
     let main = worktree::main_repository(&path)?;
+    fetch_origin_warn(&main);
     let all = worktree::list(&main)?;
     let Some(f) = find_feature(&all, name, kind) else {
         // `--done` removed the folder and kept the pushed branch while its pull request waits for review: the
@@ -831,6 +856,11 @@ fn worktrees_of_many(
         }
         let mut acts = janitor::Acts::default();
         if finish {
+            if let Some(w) = fetch_origin(p) {
+                eprintln!("{w}");
+            }
+        }
+        if finish {
             match janitor::finish(p, now) {
                 Ok(a) => acts = a,
                 Err(e) => out.push_str(&format!("{}: {e}\n", p.display())),
@@ -1095,6 +1125,11 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     let mut errors: Vec<(PathBuf, String)> = Vec::new();
     let mut acts: Vec<(PathBuf, janitor::Acts)> = Vec::new();
     for p in &paths {
+        if sweep || *sync_main {
+            if let Some(w) = fetch_origin(p) {
+                eprintln!("{w}");
+            }
+        }
         if *rename_master {
             match janitor::rename_master(p, now) {
                 Ok(mut a) => {
@@ -1674,6 +1709,35 @@ mod tests {
         );
         assert!(find_feature(&only, "missing", "fix").is_none());
         // two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
+    }
+
+    /// The branch is merged into `main` on the remote by another clone and this clone has not fetched: `--done` brings
+    /// `origin` up to date before it judges, so the branch is deleted and not kept as "ahead of origin/main".
+    #[test]
+    fn done_fetches_origin_before_judging_a_branch_merged_elsewhere() {
+        let (base, dir, wt, remote) = delivery("done-fetch");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        // another clone merges the branch into main and pushes; here, the same effect on the bare remote
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+        )
+        .expect("merge elsewhere");
+        let ask = FeatureAsk {
+            from: None,
+            done: true,
+            harness: None,
+            kind: "feat",
+            check: false,
+        };
+        feature(None, Some(&dir.to_string_lossy()), "login", &ask).expect("done");
+        let repo = git2::Repository::open(&dir).expect("open");
+        assert!(
+            repo.find_branch("feat/login", git2::BranchType::Local)
+                .is_err(),
+            "la rama feat/login se queda: se juzgó contra un origin/main sin traer"
+        );
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

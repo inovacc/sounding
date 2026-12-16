@@ -236,7 +236,7 @@ enum Cmd {
         /// Create `main` at the tip of this branch where the repository has no local `main`. One `--repo`.
         #[arg(long)]
         trunk: Option<String>,
-        /// Move local `main` to `origin/main` when `main` is a strict ancestor of it (no fetch).
+        /// Move local `main` to `origin/main` when `main` is a strict ancestor of it (`origin` is fetched first).
         #[arg(long)]
         sync_main: bool,
         /// Put the main checkout on `main`: `main` moves up to the branch the checkout is on when it holds `main`
