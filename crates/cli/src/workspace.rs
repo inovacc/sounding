@@ -701,6 +701,7 @@ pub fn deliver(
         })?;
         lines.push(format!("fusión: {} fusionado ({method})", pr.url));
         lines.push(update_base(&main, &main_dir, &base)?);
+        lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
     lines.push(format!(
         "worktree: {}",
@@ -761,14 +762,17 @@ fn deliver_without_worktree(
         .map_err(|e| anyhow::anyhow!("GitHub no fusionó {}: {e:#}", pr.url))?;
     lines.push(format!("fusión: {} fusionado ({method})", pr.url));
     lines.push(update_base(main, &main_dir, &base)?);
-    lines.push(
-        match git_in(&main_dir, &["push", "origin", "--delete", &branch]) {
-            Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
-            Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
-        },
-    );
+    lines.push(delete_remote_branch(&main_dir, &branch, &base));
     lines.push(reindex(idx, &main_dir)?);
     Ok(lines.join("\n"))
+}
+
+/// Deletes the merged branch on origin; a refusal is said in one line and does not fail the delivery (BUG-157).
+fn delete_remote_branch(main_dir: &Path, branch: &str, base: &str) -> String {
+    match git_in(main_dir, &["push", "origin", "--delete", branch]) {
+        Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
+        Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
+    }
 }
 
 /// Brings the base checkout up to date after a merge, when it is clean and on the base; says what it did.
@@ -2101,6 +2105,33 @@ mod tests {
             "feat/login"
         ));
         assert_eq!(idx.repositories().expect("rows").len(), 1, "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-157: with a worktree, `--deliver --merge` deletes the branch on origin once merged; without `--merge`, or
+    /// with a refused merge, the remote branch stays.
+    #[test]
+    fn deliver_with_merge_deletes_the_remote_branch_and_without_merge_keeps_it() {
+        let (base, dir, wt, remote) = delivery("deliver-remote-branch");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, true);
+        deliver_in(&dir, true, &forge, &mut idx).expect_err("refused");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(!left.trim().is_empty(), "a refused merge deleted it");
+        let forge = FakeForge::new(&remote, None, false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("borrada en origin"), "{said}");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(left.trim().is_empty(), "queda en origin: {left}");
+        let _ = fs::remove_dir_all(base);
+
+        let (base, dir, wt, remote) = delivery("deliver-remote-keep");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let forge = FakeForge::new(&remote, None, false);
+        deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(!left.trim().is_empty(), "sin --merge se borró: {left}");
         let _ = fs::remove_dir_all(base);
     }
 
