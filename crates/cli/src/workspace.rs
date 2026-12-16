@@ -122,6 +122,15 @@ pub fn feature(
         }
         return Ok(());
     }
+    // the base is judged against the remote as it stands now, not as of the last fetch (BUG-117 c, BUG-84)
+    fetch_origin_warn(&repo);
+    if let Some(l) = base_lag_line(
+        &repo,
+        from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
+            .as_str(),
+    ) {
+        println!("{l}");
+    }
     if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
         println!("{n}");
     }
@@ -450,6 +459,32 @@ fn fetch_origin(dir: &Path) -> Option<String> {
     git_in(dir, &["fetch", "origin"])
         .err()
         .map(|e| format!("aviso: no se pudo traer origin: {e:#}"))
+}
+
+/// How far the local branch `base` stands from `origin/<base>`, when they differ; `None` when equal, when either is
+/// missing (`base` may be a ref or a commit id) or when the count cannot be read. A local base ahead of its remote is
+/// named and is not the start.
+fn base_lag_line(repo: &git2::Repository, base: &str) -> Option<String> {
+    let tip = |name: &str, t| {
+        repo.find_branch(name, t)
+            .ok()
+            .and_then(|b| b.get().target())
+    };
+    let local = tip(base, git2::BranchType::Local)?;
+    let remote = tip(&format!("origin/{base}"), git2::BranchType::Remote)?;
+    let (ahead, behind) = repo.graph_ahead_behind(local, remote).ok()?;
+    match (ahead, behind) {
+        (0, 0) => None,
+        (0, n) => Some(format!(
+            "base: {base} local {n} commits detrás de origin/{base}"
+        )),
+        (n, 0) => Some(format!(
+            "base: {base} local {n} commits por delante de origin/{base}: no se usa como inicio"
+        )),
+        (a, b) => Some(format!(
+            "base: {base} local {a} commits por delante y {b} detrás de origin/{base}: no se usa como inicio"
+        )),
+    }
 }
 
 /// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
@@ -1735,6 +1770,80 @@ mod tests {
                 .is_err(),
             "la rama feat/login se queda: se juzgó contra un origin/main sin traer"
         );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The remote's `main` moves after this clone's last fetch: a new feature starts at the remote's tip, with or
+    /// without `--from main`, and `--from origin/main` is taken as given (BUG-117 c, BUG-84, BUG-91 a).
+    #[test]
+    fn feature_fetches_origin_before_starting_from_the_base() {
+        let (base, dir, wt, remote) = delivery("feature-fetch");
+        // the open worktree of `delivery` would count against the limit: end it, keeping nothing of it
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("remove wt");
+        // another clone pushes a new commit to main; this clone has not fetched
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "moved.txt");
+        git_in(&other, &["push", "origin", "main"]).expect("push moved");
+        let tip = git_in(&remote, &["rev-parse", "refs/heads/main"])
+            .expect("remote tip")
+            .trim()
+            .to_owned();
+        let stale = git_in(&dir, &["rev-parse", "refs/remotes/origin/main"])
+            .expect("local origin/main")
+            .trim()
+            .to_owned();
+        assert_ne!(
+            tip, stale,
+            "la prueba necesita un origin/main local atrasado"
+        );
+        for (name, from) in [("sin-from", None), ("con-from", Some("main"))] {
+            let ask = FeatureAsk {
+                from,
+                done: false,
+                harness: None,
+                kind: "feat",
+                check: false,
+            };
+            feature(None, Some(&dir.to_string_lossy()), name, &ask).expect("feature");
+            let head = git_in(&dir, &["rev-parse", &format!("refs/heads/feat/{name}")])
+                .expect("branch")
+                .trim()
+                .to_owned();
+            assert_eq!(
+                head, tip,
+                "feat/{name} no empezó en la punta de origin/main"
+            );
+            git_in(&dir, &["worktree", "prune"]).expect("prune");
+            let wts = git_in(&dir, &["worktree", "list", "--porcelain"]).expect("list");
+            for l in wts.lines().filter_map(|l| l.strip_prefix("worktree ")) {
+                if Path::new(l) != dir {
+                    git_in(&dir, &["worktree", "remove", "--force", l]).expect("remove made");
+                }
+            }
+        }
+        let ask = FeatureAsk {
+            from: Some("origin/main"),
+            done: false,
+            harness: None,
+            kind: "feat",
+            check: false,
+        };
+        feature(None, Some(&dir.to_string_lossy()), "dado", &ask).expect("feature given");
+        let head = git_in(&dir, &["rev-parse", "refs/heads/feat/dado"])
+            .expect("branch")
+            .trim()
+            .to_owned();
+        assert_eq!(head, tip, "--from origin/main cambió de comportamiento");
         let _ = fs::remove_dir_all(base);
     }
 

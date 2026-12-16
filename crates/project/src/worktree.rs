@@ -481,8 +481,14 @@ pub fn start_kind(
         b
     } else {
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
+        // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
+        // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
         let start_at = if from.is_some() {
-            base
+            if repo.find_branch(&base, BranchType::Local).is_ok() {
+                base_ref(repo, &base)
+            } else {
+                base
+            }
         } else {
             base_ref(repo, &base)
         };
@@ -1407,10 +1413,20 @@ mod tests {
         assert!(!merged);
         assert_eq!(ahead, 1, "counted against origin/main");
 
-        // --from is taken as given
+        // --from <branch> starts at the remote's tip when the remote holds it (BUG-91 a)
         let g = start_kind(&repo, "two", "fix", Some("main"), &base.join("wts")).expect("start");
-        assert_eq!(tip("fix/two"), local);
-        drop((wt, g));
+        assert_eq!(tip("fix/two"), published);
+        // --from <commit id> is taken as given
+        let h = start_kind(
+            &repo,
+            "three",
+            "fix",
+            Some(&local.to_string()),
+            &base.join("wts"),
+        )
+        .expect("start");
+        assert_eq!(tip("fix/three"), local);
+        drop((wt, g, h));
         let _ = fs::remove_dir_all(base);
     }
 
