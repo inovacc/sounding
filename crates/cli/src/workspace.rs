@@ -514,8 +514,11 @@ pub fn deliver(
     let path = resolve_repo(home, repo)?;
     let main = worktree::main_repository(&path)?;
     let all = worktree::list(&main)?;
-    let f =
-        find_feature(&all, name, kind).with_context(|| format!("no hay un worktree «{name}»"))?;
+    let Some(f) = find_feature(&all, name, kind) else {
+        // `--done` removed the folder and kept the pushed branch while its pull request waits for review: the
+        // delivery goes on from the remote (B-75)
+        return deliver_without_worktree(&main, name, kind, merge, forge, idx);
+    };
     let Some(branch) = f.branch.clone().filter(|_| !f.missing) else {
         bail!(
             "el worktree {} no tiene carpeta o rama que entregar",
@@ -584,57 +587,126 @@ pub fn deliver(
             )
         })?;
         lines.push(format!("fusión: {} fusionado ({method})", pr.url));
-        let clean = {
-            let mut o = git2::StatusOptions::new();
-            o.include_untracked(true).include_ignored(false);
-            main.statuses(Some(&mut o))?.is_empty()
-        };
-        let on_base = main
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().map(str::to_owned))
-            .as_deref()
-            == Some(base.as_str());
-        if clean && on_base {
-            let step = git_in(
-                &main_dir,
-                &["pull", "--ff-only", "origin", &format!("refs/heads/{base}")],
-            )
-            .and_then(|_| git_in(&main_dir, &["submodule", "update", "--init"]));
-            lines.push(match step {
-                Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
-                Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
-            });
-        } else {
-            lines.push(format!(
-                "checkout base: se salta, {}",
-                if clean {
-                    format!("no está en {base}")
-                } else {
-                    "tiene cambios sin commit".to_owned()
-                }
-            ));
-        }
+        lines.push(update_base(&main, &main_dir, &base)?);
     }
     lines.push(format!(
         "worktree: {}",
         done_lines(&worktree::done(&main, name)?)
     ));
     if merge {
-        let mut seen = crate::ScanOutcome::default();
-        crate::store_read(
-            idx,
-            &main_dir,
-            &crate::read_repo(&main_dir, git::ScanLimits::default()),
-            &mut seen,
-        )?;
-        lines.push(if seen.indexed > 0 {
-            "índice: checkout base leído de nuevo".to_owned()
-        } else {
-            "índice: el checkout base no se pudo leer".to_owned()
-        });
+        lines.push(reindex(idx, &main_dir)?);
     }
     Ok(lines.join("\n"))
+}
+
+/// `--deliver` of a feature whose folder is gone and whose branch `<kind>/<name>` is on origin: its open pull request
+/// is named and, with `merge`, merged; then the base checkout is brought up to date and the remote branch, now in the
+/// base, is deleted. Nothing is opened here: a branch with no pull request is reopened with `sounding feature`.
+fn deliver_without_worktree(
+    main: &git2::Repository,
+    name: &str,
+    kind: &str,
+    merge: bool,
+    forge: &dyn Forge,
+    idx: &mut index::Index,
+) -> Result<String> {
+    let branch = format!("{kind}/{name}");
+    check_ref("la rama", &branch)?;
+    let main_dir = main
+        .workdir()
+        .map(Path::to_path_buf)
+        .context("el repositorio no tiene carpeta de trabajo")?;
+    let remote = git_in(
+        &main_dir,
+        &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+    )?;
+    if remote.trim().is_empty() {
+        bail!("no hay un worktree «{name}» ni una rama {branch} en origin");
+    }
+    let own = forge.open_prs(&branch)?.into_iter().find(|p| {
+        !p.cross_repository
+            && p.head_owner
+                .as_deref()
+                .is_some_and(|o| o.eq_ignore_ascii_case(forge.owner()))
+    });
+    let Some(pr) = own.map(|p| p.info) else {
+        bail!(
+            "la rama {branch} está en origin sin worktree y sin pull request abierto: ábrela de nuevo con `sounding feature {name} --kind {kind}`"
+        );
+    };
+    let mut lines = vec![
+        format!("rama: {branch} en origin, sin worktree"),
+        format!("pull request: ya hay uno abierto, {}", pr.url),
+    ];
+    if !merge {
+        return Ok(lines.join("\n"));
+    }
+    let base = worktree::base_branch(main);
+    check_ref("la base", &base)?;
+    let method = forge
+        .merge(pr.number)
+        .map_err(|e| anyhow::anyhow!("GitHub no fusionó {}: {e:#}", pr.url))?;
+    lines.push(format!("fusión: {} fusionado ({method})", pr.url));
+    lines.push(update_base(main, &main_dir, &base)?);
+    lines.push(
+        match git_in(&main_dir, &["push", "origin", "--delete", &branch]) {
+            Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
+            Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
+        },
+    );
+    lines.push(reindex(idx, &main_dir)?);
+    Ok(lines.join("\n"))
+}
+
+/// Brings the base checkout up to date after a merge, when it is clean and on the base; says what it did.
+fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<String> {
+    let clean = {
+        let mut o = git2::StatusOptions::new();
+        o.include_untracked(true).include_ignored(false);
+        main.statuses(Some(&mut o))?.is_empty()
+    };
+    let on_base = main
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .as_deref()
+        == Some(base);
+    if clean && on_base {
+        let step = git_in(
+            main_dir,
+            &["pull", "--ff-only", "origin", &format!("refs/heads/{base}")],
+        )
+        .and_then(|_| git_in(main_dir, &["submodule", "update", "--init"]));
+        Ok(match step {
+            Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
+            Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
+        })
+    } else {
+        Ok(format!(
+            "checkout base: se salta, {}",
+            if clean {
+                format!("no está en {base}")
+            } else {
+                "tiene cambios sin commit".to_owned()
+            }
+        ))
+    }
+}
+
+/// Reads the base checkout into the index again after a merge; says whether it could.
+fn reindex(idx: &mut index::Index, main_dir: &Path) -> Result<String> {
+    let mut seen = crate::ScanOutcome::default();
+    crate::store_read(
+        idx,
+        main_dir,
+        &crate::read_repo(main_dir, git::ScanLimits::default()),
+        &mut seen,
+    )?;
+    Ok(if seen.indexed > 0 {
+        "índice: checkout base leído de nuevo".to_owned()
+    } else {
+        "índice: el checkout base no se pudo leer".to_owned()
+    })
 }
 
 /// `sounding worktrees`.
@@ -1620,6 +1692,30 @@ mod tests {
         let err = deliver_in(&dir, false, &forge, &mut idx).expect_err("dirty");
         assert!(format!("{err}").contains("sin commit"), "{err}");
         assert!(forge.created.borrow().is_empty() && wt.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_without_a_worktree_merges_the_pushed_branch_through_its_open_pull_request() {
+        let (base, dir, wt, remote) = delivery("deliver-remote");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        git_in(&dir, &["worktree", "remove", &wt.to_string_lossy()]).expect("remove wt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let none = FakeForge::new(&remote, None, false);
+        let err = deliver_in(&dir, true, &none, &mut idx).expect_err("no pull request");
+        assert!(format!("{err}").contains("sin pull request"), "{err}");
+        assert_eq!(none.merges.get(), 0);
+        let open = PrInfo {
+            number: 5,
+            url: "https://example.invalid/pull/5".into(),
+        };
+        let forge = FakeForge::new(&remote, Some(open), false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert_eq!(forge.merges.get(), 1, "{said}");
+        assert!(said.contains("sin worktree"), "{said}");
+        assert!(said.contains("borrada en origin"), "{said}");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(left.trim().is_empty(), "{left}");
         let _ = fs::remove_dir_all(base);
     }
 
