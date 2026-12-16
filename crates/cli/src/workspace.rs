@@ -513,6 +513,33 @@ fn base_lag_line(repo: &git2::Repository, base: &str) -> Option<String> {
     }
 }
 
+/// The warning line when this checkout's `origin/<base>` is not the tip `origin` holds (`git ls-remote`), so the
+/// listing was judged against an old base. `None` when they match, when there is no `origin` or the remote cannot be
+/// asked (no network message).
+fn stale_origin_line(dir: &Path, base: &str) -> Option<String> {
+    let has_origin =
+        git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    if !has_origin {
+        return None;
+    }
+    let remote_ref = format!("refs/heads/{base}");
+    let theirs = git_in(dir, &["ls-remote", "origin", &remote_ref]).ok()?;
+    let theirs = theirs.split_whitespace().next()?.to_owned();
+    let ours = git_in(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/origin/{base}"),
+        ],
+    )
+    .map(|o| o.trim().to_owned())
+    .unwrap_or_default();
+    (ours != theirs)
+        .then(|| format!("aviso: origin/{base} de esta copia no es la punta del remoto"))
+}
+
 /// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
 fn fetch_origin_warn(repo: &git2::Repository) {
     if let Some(dir) = repo.workdir()
@@ -1356,6 +1383,10 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     } else {
         for j in &found {
             out.push_str(&render(j, now, true));
+            if let Some(w) = stale_origin_line(&j.repo, &j.base) {
+                out.push_str(&w);
+                out.push('\n');
+            }
         }
     }
     for (p, e) in &errors {
@@ -1836,6 +1867,54 @@ mod tests {
             repo.find_reference("refs/remotes/origin/docs/fetch-c")
                 .is_err(),
             "--check trajo origin"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-127 (c): a branch merged into `main` on the remote by another clone is judged against the remote's tip, and
+    /// the listing says when this copy's `origin/main` is not that tip.
+    #[test]
+    fn janitor_judges_against_origin_main_and_warns_when_the_copy_is_behind_the_remote() {
+        let (base, dir, wt, remote) = delivery("jan-origin");
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("rm wt");
+        git_in(&dir, &["branch", "docs/fetch-d", "feat/login"]).expect("branch");
+        git_in(&dir, &["push", "origin", "docs/fetch-d"]).expect("push");
+        let opts = JanitorOpts {
+            stale_days: 90,
+            ..JanitorOpts::default()
+        };
+        let quiet = janitor(None, &[dir.to_string_lossy().into_owned()], &opts).expect("janitor");
+        assert!(!quiet.out.contains("aviso: origin/main"), "{}", quiet.out);
+        // another clone merges the branch into main and pushes; here, the same effect on the bare remote
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/docs/fetch-d"],
+        )
+        .expect("merge elsewhere");
+        let answer = janitor(None, &[dir.to_string_lossy().into_owned()], &opts).expect("janitor");
+        assert!(
+            answer
+                .out
+                .contains("aviso: origin/main de esta copia no es la punta del remoto"),
+            "{}",
+            answer.out
+        );
+        let swept = JanitorOpts {
+            sweep: true,
+            ..opts
+        };
+        let answer = janitor(None, &[dir.to_string_lossy().into_owned()], &swept).expect("sweep");
+        assert!(answer.out.contains("ya en la base"), "{}", answer.out);
+        let repo = git2::Repository::open(&dir).expect("open");
+        assert!(
+            repo.find_branch("docs/fetch-d", git2::BranchType::Local)
+                .is_err(),
+            "la rama sigue: {}",
+            answer.out
         );
         let _ = fs::remove_dir_all(base);
     }
