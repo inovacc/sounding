@@ -261,6 +261,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:feature", "Línea de órdenes"),
     ("cli:worktrees", "Línea de órdenes"),
     ("cli:janitor", "Línea de órdenes"),
+    ("cli:workstreams", "Línea de órdenes"),
     ("cli:synergy", "Línea de órdenes"),
     ("cli:plugin", "Línea de órdenes"),
     ("cli:setting", "Línea de órdenes"),
@@ -1526,6 +1527,14 @@ pub(crate) async fn run(
                         Ok(Err(e)) | Err(e) => fail(e),
                     }
                 }
+                "cli:workstreams" => match blocking(|| own(&["workstreams", "--json"], None)).await {
+                    Ok(Ok(out)) => match serde_json::from_str::<Value>(&out) {
+                        Ok(v) if v.is_array() => pass(format!("{} workstreams abiertos", v.as_array().map_or(0, Vec::len))),
+                        Ok(_) => fail("la salida no es la lista de workstreams".to_owned()),
+                        Err(e) => fail(format!("JSON inválido: {e}")),
+                    },
+                    Ok(Err(e)) | Err(e) => fail(e),
+                },
                 "cli:sessions" => match blocking(|| own(&["sessions", "list", "--json"], None)).await {
                     Ok(Ok(out)) => match serde_json::from_str::<Value>(&out) {
                         Ok(v) if v.is_array() => pass(format!("{} sesiones guardadas", v.as_array().map_or(0, Vec::len))),

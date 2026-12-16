@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:022 (RFC 3339) 2026-12-12T00:22:23Z -->
+<!-- rev:023 (RFC 3339) 2026-12-16T22:03:51Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -96,7 +96,10 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   `feat/<name>` and its linked worktree to a repository, and `--done` removes that worktree's folder only when nothing in
   it is uncommitted and its branch only when the base holds it; `janitor --sweep` deletes only branches the base holds
   that no worktree has checked out, and prunes worktree records whose folder is gone. Nothing either removes is held
-  nowhere else.
+  nowhere else. Every new worktree is a workstream (operator, 2026-12-16, B-86): `feature` opens it only with its
+  owner's estimate (`--estimate`, asked on a terminal, refused elsewhere), records it in the index table
+  `workstreams`, and `--done`/`--deliver` close it; past its due time every `feature`, `worktrees` and `janitor` on that
+  repository prints a `reclamo:` line. It refuses nothing for being late.
   **`sounding plugin install|uninstall`** (operator, 2026-11-14) writes only under the person's home: the plugin's own
   folders (`~\.claude\plugins\marketplaces\sounding`, `~\.codex\plugins\sounding`), the `enabledPlugins` entry in
   `~\.claude\settings.json` and Sounding's entry in `~\.agents\plugins\marketplace.json`, each file read and written

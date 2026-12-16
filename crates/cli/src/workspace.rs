@@ -60,6 +60,13 @@ pub struct FeatureAsk<'a> {
     pub kind: &'a str,
     /// Only answer whether the branch may be made.
     pub check: bool,
+    /// How long its creator estimates the workstream will take (`90m`, `2h`, `1d`); asked when absent and
+    /// nothing was passed to `--done`, `--check`.
+    pub estimate: Option<&'a str>,
+    /// The workstream's owner; else `SOUNDING_OWNER`, else `USERNAME`.
+    pub owner: Option<&'a str>,
+    /// Whether the estimate can be asked on the terminal.
+    pub interactive: bool,
 }
 
 /// `sounding feature <name>`: the branch `<kind>/<name>` and its folder; with `check`, only whether it may be made;
@@ -72,6 +79,7 @@ pub fn feature(
     repo: Option<&str>,
     name: &str,
     ask: &FeatureAsk<'_>,
+    idx: &mut index::Index,
 ) -> Result<()> {
     let FeatureAsk {
         from,
@@ -79,12 +87,19 @@ pub fn feature(
         harness,
         kind,
         check,
+        estimate,
+        owner,
+        interactive,
     } = *ask;
     let path = resolve_repo(home, repo)?;
     let repo = worktree::main_repository(&path)?;
+    let label = workstream_repo(home, &repo)?;
+    print_claims(idx, &label);
     if done {
         fetch_origin_warn(&repo);
-        println!("{}", done_lines(&worktree::done(&repo, name)?));
+        let said = done_lines(&worktree::done(&repo, name)?);
+        close_workstreams_named(idx, &label, name, "done");
+        println!("{said}");
         return Ok(());
     }
     let root = match home {
@@ -103,13 +118,13 @@ pub fn feature(
         }
         match &v.refusal {
             None if v.reopen => println!(
-                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind}",
+                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
                 v.branch,
                 v.folder.display(),
                 path.display()
             ),
             None => println!(
-                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind}",
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
                 v.branch,
                 v.folder.display(),
                 v.base,
@@ -120,8 +135,28 @@ pub fn feature(
                 bail!("Sounding no deja crear {} ahora", v.branch);
             }
         }
+        if v.refusal.is_none() {
+            println!("estimación: obligatoria (--estimate)");
+        }
         return Ok(());
     }
+    // every workstream is opened with its estimate: asked, or refused, before anything is made
+    let estimate_secs = if interactive {
+        let stdin = std::io::stdin();
+        crate::workstream::resolve_estimate(
+            estimate,
+            true,
+            &mut stdin.lock(),
+            &mut std::io::stdout(),
+        )?
+    } else {
+        crate::workstream::resolve_estimate(
+            estimate,
+            false,
+            &mut std::io::empty(),
+            &mut std::io::sink(),
+        )?
+    };
     // the base is judged against the remote as it stands now, not as of the last fetch (BUG-117 c, BUG-84)
     fetch_origin_warn(&repo);
     if let Some(l) = base_lag_line(
@@ -150,6 +185,17 @@ pub fn feature(
             from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
         );
     }
+    let owner = crate::workstream::owner_from_env(owner);
+    let opened = now();
+    let branch = f.branch.clone().unwrap_or_else(|| format!("{kind}/{name}"));
+    match idx.open_workstream(&label, &branch, &owner, opened, estimate_secs) {
+        Ok(_) => println!(
+            "workstream: {owner}, estimado {}, vence {}",
+            crate::workstream::format_duration(estimate_secs),
+            crate::workstream::local_stamp(opened.saturating_add(estimate_secs))
+        ),
+        Err(e) => eprintln!("workstream: no se pudo registrar la estimación: {e}"),
+    }
     if f.path.join(".gitmodules").is_file() {
         // a worktree starts with its submodules empty: the build needs them
         let st = std::process::Command::new("git")
@@ -172,6 +218,85 @@ pub fn feature(
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())
+}
+
+/// How the workstream register names a repository: its `<org>/<repo>` under the home, else its folder with `/`.
+///
+/// # Errors
+/// Fails when the repository has no working folder.
+pub fn workstream_repo(home: Option<&Path>, main: &git2::Repository) -> Result<String> {
+    let dir: PathBuf = main
+        .workdir()
+        .context("el repositorio no tiene carpeta de trabajo")?
+        .components()
+        .collect();
+    Ok(repo_label(home, &dir))
+}
+
+/// One `reclamo:` line per open workstream of `label` past its estimate, on stderr; never changes the exit code.
+fn print_claims(idx: &index::Index, label: &str) {
+    if let Ok(lines) = crate::workstream::claims(idx, label, now()) {
+        for l in lines {
+            eprintln!("{l}");
+        }
+    }
+}
+
+/// The claims of every repository `repos` names (all under the home with `all`; the current folder's when empty),
+/// printed on stderr; a repository that cannot be resolved is skipped.
+pub fn print_claims_for(idx: &index::Index, home: Option<&Path>, repos: &[String], all: bool) {
+    let paths: Vec<PathBuf> = if all {
+        home.map(|h| {
+            project::orgs(h)
+                .into_iter()
+                .flat_map(|o| o.repos)
+                .map(|r| r.path)
+                .collect()
+        })
+        .unwrap_or_default()
+    } else if repos.is_empty() {
+        resolve_repo(home, None).into_iter().collect()
+    } else {
+        repos
+            .iter()
+            .filter_map(|r| resolve_repo(home, Some(r)).ok())
+            .collect()
+    };
+    for p in paths {
+        if let Ok(main) = worktree::main_repository(&p)
+            && let Ok(label) = workstream_repo(home, &main)
+        {
+            print_claims(idx, &label);
+        }
+    }
+}
+
+/// Closes the open workstreams of `<kind>/<name>`; a failure is said on stderr and stops nothing.
+fn close_workstream(idx: &mut index::Index, label: &str, kind: &str, name: &str, how: &str) {
+    let branch = format!("{kind}/{}", project::slug(name));
+    if let Err(e) = idx.close_workstreams(label, &branch, now(), how) {
+        eprintln!("workstream: no se pudo cerrar {branch}: {e}");
+    }
+}
+
+/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: `--done` takes no `--kind`
+/// (its default `feat` is not the branch's kind), and it ends the feature by its name, as `worktree::done` does.
+fn close_workstreams_named(idx: &mut index::Index, label: &str, name: &str, how: &str) {
+    let leaf = project::slug(name);
+    let open = match idx.open_workstreams(Some(label)) {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("workstream: no se pudo leer el registro: {e}");
+            return;
+        }
+    };
+    for w in open {
+        if w.branch.rsplit('/').next() == Some(leaf.as_str())
+            && let Err(e) = idx.close_workstreams(label, &w.branch, now(), how)
+        {
+            eprintln!("workstream: no se pudo cerrar {}: {e}", w.branch);
+        }
+    }
 }
 
 /// The verdict `--check` gives: [`worktree::consult`] over what this clone knows, plus whether `origin` holds the branch.
@@ -630,7 +755,7 @@ pub fn deliver(
     let Some(f) = find_feature(&all, name, kind) else {
         // `--done` removed the folder and kept the pushed branch while its pull request waits for review: the
         // delivery goes on from the remote (B-75)
-        return deliver_without_worktree(&main, name, kind, merge, forge, idx);
+        return deliver_without_worktree(home, &main, name, kind, merge, forge, idx);
     };
     let Some(branch) = f.branch.clone().filter(|_| !f.missing) else {
         bail!(
@@ -707,6 +832,15 @@ pub fn deliver(
         "worktree: {}",
         done_lines(&worktree::done(&main, name)?)
     ));
+    if let Ok(label) = workstream_repo(home, &main) {
+        close_workstream(
+            idx,
+            &label,
+            kind,
+            name,
+            if merge { "merged" } else { "delivered" },
+        );
+    }
     if merge {
         lines.push(reindex(idx, &main_dir)?);
     }
@@ -717,6 +851,7 @@ pub fn deliver(
 /// is named and, with `merge`, merged; then the base checkout is brought up to date and the remote branch, now in the
 /// base, is deleted. Nothing is opened here: a branch with no pull request is reopened with `sounding feature`.
 fn deliver_without_worktree(
+    home: Option<&Path>,
     main: &git2::Repository,
     name: &str,
     kind: &str,
@@ -763,6 +898,9 @@ fn deliver_without_worktree(
     lines.push(format!("fusión: {} fusionado ({method})", pr.url));
     lines.push(update_base(main, &main_dir, &base)?);
     lines.push(delete_remote_branch(&main_dir, &branch, &base));
+    if let Ok(label) = workstream_repo(home, main) {
+        close_workstream(idx, &label, kind, name, "merged");
+    }
     lines.push(reindex(idx, &main_dir)?);
     Ok(lines.join("\n"))
 }
@@ -1032,7 +1170,7 @@ fn worktrees_of_many(
     Ok(format!("{head}{out}").trim_end().to_owned())
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
@@ -1823,8 +1961,12 @@ mod tests {
             harness: None,
             kind: "feat",
             check: false,
+            estimate: None,
+            owner: None,
+            interactive: false,
         };
-        feature(None, Some(&dir.to_string_lossy()), "login", &ask).expect("done");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        feature(None, Some(&dir.to_string_lossy()), "login", &ask, &mut idx).expect("done");
         let repo = git2::Repository::open(&dir).expect("open");
         assert!(
             repo.find_branch("feat/login", git2::BranchType::Local)
@@ -1956,6 +2098,7 @@ mod tests {
             tip, stale,
             "la prueba necesita un origin/main local atrasado"
         );
+        let mut idx = index::Index::open_in_memory().expect("index");
         for (name, from) in [("sin-from", None), ("con-from", Some("main"))] {
             let ask = FeatureAsk {
                 from,
@@ -1963,8 +2106,11 @@ mod tests {
                 harness: None,
                 kind: "feat",
                 check: false,
+                estimate: Some("1h"),
+                owner: None,
+                interactive: false,
             };
-            feature(None, Some(&dir.to_string_lossy()), name, &ask).expect("feature");
+            feature(None, Some(&dir.to_string_lossy()), name, &ask, &mut idx).expect("feature");
             let head = git_in(&dir, &["rev-parse", &format!("refs/heads/feat/{name}")])
                 .expect("branch")
                 .trim()
@@ -1987,13 +2133,174 @@ mod tests {
             harness: None,
             kind: "feat",
             check: false,
+            estimate: Some("1h"),
+            owner: None,
+            interactive: false,
         };
-        feature(None, Some(&dir.to_string_lossy()), "dado", &ask).expect("feature given");
+        feature(None, Some(&dir.to_string_lossy()), "dado", &ask, &mut idx).expect("feature given");
         let head = git_in(&dir, &["rev-parse", "refs/heads/feat/dado"])
             .expect("branch")
             .trim()
             .to_owned();
         assert_eq!(head, tip, "--from origin/main cambió de comportamiento");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    fn feature_ask<'a>(done: bool, check: bool, estimate: Option<&'a str>) -> FeatureAsk<'a> {
+        FeatureAsk {
+            from: None,
+            done,
+            harness: None,
+            kind: "feat",
+            check,
+            estimate,
+            owner: Some("ana"),
+            interactive: false,
+        }
+    }
+
+    #[test]
+    fn feature_opens_a_workstream_with_its_estimate_and_done_closes_it() {
+        let base = scratch("ws-feature");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let label = workstream_repo(None, &repo).expect("label");
+        let d = dir.to_string_lossy().into_owned();
+        feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(false, false, Some("2h")),
+            &mut idx,
+        )
+        .expect("feature");
+        let open = idx.open_workstreams(Some(&label)).expect("rows");
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].branch, "feat/ws");
+        assert_eq!(open[0].owner, "ana");
+        assert_eq!(open[0].estimate_secs, 7_200);
+        assert_eq!(open[0].due, open[0].opened + 7_200);
+        feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(true, false, None),
+            &mut idx,
+        )
+        .expect("done");
+        assert!(idx.open_workstreams(Some(&label)).expect("rows").is_empty());
+        let all = idx.workstream_history(&label).expect("history");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].how.as_deref(), Some("done"));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_without_the_kind_closes_the_workstream_of_a_docs_branch() {
+        // seen 2026-12-16 on a scratch home: `feature ws-a --kind docs --estimate 1m`, then `feature ws-a --done`
+        // (no --kind, so the default `feat`) left `docs/ws-a` open and claimed
+        let base = scratch("ws-done-kind");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let label = workstream_repo(None, &repo).expect("label");
+        let d = dir.to_string_lossy().into_owned();
+        let mut open_docs = feature_ask(false, false, Some("1h"));
+        open_docs.kind = "docs";
+        feature(None, Some(d.as_str()), "ws", &open_docs, &mut idx).expect("feature");
+        feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(true, false, None),
+            &mut idx,
+        )
+        .expect("done");
+        let open = idx.open_workstreams(Some(&label)).expect("rows");
+        assert!(
+            open.is_empty(),
+            "docs/ws stayed open after --done without --kind: {open:?}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn feature_without_an_estimate_and_without_a_terminal_makes_nothing() {
+        let base = scratch("ws-refuse");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let d = dir.to_string_lossy().into_owned();
+        let err = feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(false, false, None),
+            &mut idx,
+        )
+        .expect_err("refused");
+        assert!(format!("{err}").contains("falta --estimate"), "{err}");
+        assert!(
+            repo.find_branch("feat/ws", git2::BranchType::Local)
+                .is_err(),
+            "no branch was made"
+        );
+        assert!(idx.open_workstreams(None).expect("rows").is_empty());
+        feature(
+            None,
+            Some(d.as_str()),
+            "ws",
+            &feature_ask(false, true, None),
+            &mut idx,
+        )
+        .expect("--check asks nothing");
+        assert!(idx.open_workstreams(None).expect("rows").is_empty());
+        assert!(
+            repo.find_branch("feat/ws", git2::BranchType::Local)
+                .is_err(),
+            "--check made nothing"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_closes_the_workstream_as_delivered_or_merged() {
+        for (merge, how) in [(false, "delivered"), (true, "merged")] {
+            let (base, dir, wt, remote) = delivery(&format!("ws-deliver-{merge}"));
+            git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+            let mut idx = index::Index::open_in_memory().expect("index");
+            let main = git2::Repository::open(&dir).expect("open");
+            let label = workstream_repo(None, &main).expect("label");
+            idx.open_workstream(&label, "feat/login", "ana", 10, 60)
+                .expect("open");
+            let open = PrInfo {
+                number: 3,
+                url: "https://example.invalid/pull/3".into(),
+            };
+            let forge = FakeForge::new(&remote, Some(open), false);
+            deliver_in(&dir, merge, &forge, &mut idx).expect("delivered");
+            assert!(idx.open_workstreams(Some(&label)).expect("rows").is_empty());
+            let all = idx.workstream_history(&label).expect("history");
+            assert_eq!(all.len(), 1);
+            assert_eq!(all[0].how.as_deref(), Some(how));
+            let _ = fs::remove_dir_all(base);
+        }
+    }
+
+    #[test]
+    fn the_repository_is_named_by_its_folder_with_forward_slashes() {
+        let base = scratch("ws-label");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        let label = workstream_repo(None, &repo).expect("label");
+        assert!(label.ends_with("/app"), "{label}");
+        assert!(!label.contains('\\') && !label.ends_with('/'), "{label}");
+        let home = workstream_repo(Some(&base), &repo).expect("under home");
+        assert_eq!(home, "app");
         let _ = fs::remove_dir_all(base);
     }
 
