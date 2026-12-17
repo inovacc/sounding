@@ -1238,23 +1238,15 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         // decided on the folder where git still knows it as this worktree, before anything is touched
         let cleanup = plan_cleanup(repo, f)?;
         leave_folder(repo, &f.path);
-        match rename_aside(&f.path)? {
-            Some(aside) => {
-                // archive and clean from the renamed folder, then delete it; any failure puts the folder back
-                if let Err(e) = apply_cleanup(&cleanup, &aside) {
-                    rename_back(&aside, &f.path)?;
-                    return Err(e);
-                }
-                if let Err(e) = remove_all(&aside) {
-                    rename_back(&aside, &f.path)?;
-                    return Err(e);
-                }
-            }
-            // the aside name is taken (or the path has no parent): no rename proof, work in place as before
-            None => {
-                apply_cleanup(&cleanup, &f.path)?;
-                remove_all(&f.path)?;
-            }
+        // nothing is archived, cleaned or deleted in place: only from the renamed folder, and any failure puts it back
+        let aside = rename_aside(&f.path)?;
+        if let Err(e) = apply_cleanup(&cleanup, &aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
+        }
+        if let Err(e) = remove_all(&aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
         }
     }
     let wt = repo.find_worktree(&f.name)?;
@@ -1264,26 +1256,43 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
 
 /// Proves the folder `path` can go (BUG-73) by renaming it to a sibling name in the same parent (never another
 /// drive): a process that holds the folder (a working directory, an open file) refuses the rename, and that refusal
-/// stops [`remove_checkout`] before anything was touched ([`ProjectError::Held`]). Returns the renamed folder, or
-/// `None` when no aside name can be made (no parent, or the name is taken): the caller then works in place.
-fn rename_aside(path: &Path) -> Result<Option<PathBuf>, ProjectError> {
+/// stops [`remove_checkout`] before anything was touched ([`ProjectError::Held`]). Returns the renamed folder. When
+/// no free aside name can be made (no parent, or every name tried is taken) nothing is touched and the folder stays
+/// ([`ProjectError::WorktreeKept`]): the folder is never cleaned or deleted in place.
+fn rename_aside(path: &Path) -> Result<PathBuf, ProjectError> {
+    const TRIES: u32 = 100;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(None);
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} no tiene carpeta padre donde apartarla: no se tocó nada",
+            path.display()
+        )));
     };
-    let aside = parent.join(format!(
+    let base = format!(
         ".{}.sounding-removing-{}",
         name.to_string_lossy(),
         std::process::id()
-    ));
-    if aside.exists() {
-        return Ok(None);
-    }
+    );
+    let Some(aside) = (0..TRIES)
+        .map(|n| {
+            if n == 0 {
+                parent.join(&base)
+            } else {
+                parent.join(format!("{base}-{n}"))
+            }
+        })
+        .find(|p| !p.exists())
+    else {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{}: los {TRIES} nombres para apartarla ya existen junto a ella: no se tocó nada",
+            path.display()
+        )));
+    };
     std::fs::rename(path, &aside).map_err(|e| ProjectError::Held {
         path: path.to_path_buf(),
         holders: crate::holders::describe(&crate::holders::holders(path)),
         why: e.to_string(),
     })?;
-    Ok(Some(aside))
+    Ok(aside)
 }
 
 /// Moves Sounding's own working directory out of `folder` (when it is that folder or inside it) to the main
@@ -2942,6 +2951,56 @@ mod tests {
                 .join(&f.name)
                 .join("note.txt")
                 .is_file()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_taken_aside_name_moves_to_the_next_one_and_leaves_it_alone() {
+        let base = scratch("aside-taken");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "aside-a", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", ".scripts/\n");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/note.txt"), "note\n").expect("note");
+        // the first aside name is already there, with something of someone else's in it
+        let taken = root.join(format!(
+            ".{}.sounding-removing-{}",
+            f.name,
+            std::process::id()
+        ));
+        fs::create_dir_all(&taken).expect("taken");
+        fs::write(taken.join("other.txt"), "other\n").expect("other");
+
+        // held: the next name is refused too, and nothing is archived or cleaned in place
+        let handle = hold(&f.path, true);
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(
+            f.path.join(".scripts/note.txt").is_file(),
+            "scripts untouched"
+        );
+        assert!(
+            !dir.join(".scripts/analytics").join(&f.name).exists(),
+            "nothing archived"
+        );
+        drop(handle);
+
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("note.txt")
+                .is_file()
+        );
+        assert!(
+            taken.join("other.txt").is_file(),
+            "the taken name is left alone"
         );
         let _ = fs::remove_dir_all(base);
     }
