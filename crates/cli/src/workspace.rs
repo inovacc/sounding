@@ -2160,7 +2160,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 let (again, unread) = inspect_all(&paths);
                 found = again;
                 for (p, e) in unread {
-                    if !errors.iter().any(|(q, _)| q == &p) {
+                    if !errors.iter().any(|(q, f)| q == &p && f == &e) {
                         unreadable += 1;
                         errors.push((p, e));
                     }
@@ -2206,7 +2206,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             let (again, unread) = inspect_all(&paths);
             found = again;
             for (p, e) in unread {
-                if !errors.iter().any(|(q, _)| q == &p) {
+                if !errors.iter().any(|(q, f)| q == &p && f == &e) {
                     unreadable += 1;
                     errors.push((p, e));
                 }
