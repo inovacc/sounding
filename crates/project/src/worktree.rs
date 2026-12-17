@@ -722,32 +722,44 @@ fn build_script_out_dir(dir: &Path, name: &str) -> bool {
     };
     let mut outs: Vec<String> = Vec::new();
     for command in script.split(['&', ';', '|']).map(str::trim) {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        let mut i = 0;
-        while i < words.len() {
-            let w = words[i];
-            if let Some(v) = w.strip_prefix("--outdir=") {
-                outs.extend(top(v));
-            } else if (w == "--outdir" || w == "-o") && i + 1 < words.len() {
-                outs.extend(top(words[i + 1]));
+        let mut words: Vec<&str> = command.split_whitespace().collect();
+        // `npx <tool>` runs the same tool
+        if words.first() == Some(&"npx") {
+            words.remove(0);
+        }
+        let tool = words.first().copied().unwrap_or_default();
+        // esbuild's `--outdir` (or `-o`) names the folder it writes; another tool's `-o` may name a file (Codex
+        // review of #137: `tsc -o dist/bundle.js`), so only esbuild's is read
+        if tool == "esbuild" {
+            let mut i = 0;
+            while i < words.len() {
+                let w = words[i];
+                if let Some(v) = w.strip_prefix("--outdir=") {
+                    outs.extend(top(v));
+                } else if (w == "--outdir" || w == "-o") && i + 1 < words.len() {
+                    outs.extend(top(words[i + 1]));
+                    i += 1;
+                }
                 i += 1;
             }
-            i += 1;
         }
-        // `sass <input> <output>`: the output is the last word that is not a flag, when there are at least two
-        if words.first().is_some_and(|w| *w == "sass") {
-            let positional: Vec<&str> = words[1..]
+        // `sass <input>.scss <output>.css`: the output is a `.css` that follows a `.scss`/`.sass` input, so a flag's
+        // separate value (`--load-path dist`) is never taken for it (Codex review of #137)
+        if tool == "sass" {
+            let words: Vec<&str> = words[1..]
                 .iter()
-                .copied()
-                .filter(|w| !w.starts_with('-'))
+                .map(|w| w.trim_matches(['"', '\'']))
                 .collect();
-            if positional.len() >= 2
-                && let Some(last) = positional.last()
-                && Path::new(last.trim_matches(['"', '\'']))
-                    .parent()
-                    .is_some_and(|p| !p.as_os_str().is_empty())
-            {
-                outs.extend(top(last));
+            for pair in words.windows(2) {
+                let (input, output) = (pair[0], pair[1]);
+                if (input.ends_with(".scss") || input.ends_with(".sass"))
+                    && output.ends_with(".css")
+                    && Path::new(output)
+                        .parent()
+                        .is_some_and(|p| !p.as_os_str().is_empty())
+                {
+                    outs.extend(top(output));
+                }
             }
         }
     }
@@ -1385,6 +1397,11 @@ mod tests {
         );
         pkg("web/vendor-in", "esbuild vendor/x.js --outdir=out");
         pkg("web/plain", "tsc");
+        // Codex review of #137: a sass `--load-path` value is not an output, and `-o` of another tool names a file
+        pkg("web/loadpath", "sass --load-path dist dist/theme.scss");
+        pkg("web/tsc-o", "tsc -o dist/bundle.js");
+        assert!(!rebuildable(&root, "web/loadpath/dist/"));
+        assert!(!rebuildable(&root, "web/tsc-o/dist/"));
         assert!(rebuildable(&root, "web/page/dist/"));
         assert!(rebuildable(&root, "web/panel/dist/"));
         // a dist no build script names stays work
