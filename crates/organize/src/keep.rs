@@ -508,14 +508,19 @@ impl Ctx<'_> {
         };
 
         let mut wait = Vec::new();
-        let lost: Vec<&String> = tree.ignored.iter().filter(|p| !regenerable(p)).collect();
-        if !lost.is_empty() {
-            let names: Vec<String> = lost.iter().map(|s| (*s).clone()).collect();
-            wait.push(format!(
+        // ignored files no build makes again; whether a home copy holds them is read once the holders are known
+        let lost: Vec<String> = tree
+            .ignored
+            .iter()
+            .filter(|p| !regenerable(p))
+            .cloned()
+            .collect();
+        let lost_line = |names: &[String]| {
+            format!(
                 "archivos que git ignora y ningún repositorio guarda: {}",
-                sample(&names)
-            ));
-        }
+                sample(names)
+            )
+        };
         if !repo.is_worktree() {
             let outside: Vec<String> = repo
                 .worktrees()
@@ -547,11 +552,17 @@ impl Ctx<'_> {
         let wanted = match reachable_tips(&repo, &stashes, self.own) {
             Ok(w) => w,
             Err(e) => {
+                if !lost.is_empty() {
+                    wait.push(lost_line(&lost));
+                }
                 wait.push(format!("no se pudieron leer sus refs: {e}"));
                 return Base::new(Fate::Waits, wait);
             }
         };
         if wanted.is_empty() && work.is_empty() {
+            if !lost.is_empty() {
+                wait.push(lost_line(&lost));
+            }
             return if wait.is_empty() {
                 Base::new(Fate::Goes, vec!["no tiene historia ni archivos".to_owned()])
             } else {
@@ -564,11 +575,28 @@ impl Ctx<'_> {
             .filter_map(|p| git::open_repository(&p).ok().map(|r| (p, r)))
             .collect();
         if holders.is_empty() {
+            if !lost.is_empty() {
+                wait.push(lost_line(&lost));
+            }
             wait.push(format!(
                 "ningún repositorio de {} tiene su historia",
                 self.dest.display()
             ));
             return Base::new(Fate::Waits, wait);
+        }
+        // an ignored file a holder has at the same path with the same bytes is kept there (BUG-169); a name that may
+        // hold a secret is never read, and keeps the copy
+        let not_held: Vec<String> = lost
+            .into_iter()
+            .filter(|p| {
+                secret_shaped(p)
+                    || !holders
+                        .iter()
+                        .any(|(h, _)| same_bytes(&root.join(p), &h.join(p)))
+            })
+            .collect();
+        if !not_held.is_empty() {
+            wait.push(lost_line(&not_held));
         }
         let mut used: Vec<String> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
@@ -626,7 +654,54 @@ impl Ctx<'_> {
             Base::new(Fate::Waits, wait)
         }
     }
+}
 
+/// Whether `rel` (a path git reports as ignored, a folder ending in `/`) names a file that may hold a secret: its
+/// content is never read, so such a file always keeps its copy (the operator's rule of 2026-11-28).
+fn secret_shaped(rel: &str) -> bool {
+    rel.trim_end_matches(['/', '\\'])
+        .split(['/', '\\'])
+        .any(|part| {
+            let p = part.to_ascii_lowercase();
+            p.starts_with(".env")
+                || p.starts_with("id_")
+                || p.ends_with(".pem")
+                || p.ends_with(".key")
+                || p.ends_with(".p12")
+                || p.ends_with(".pfx")
+                || p.contains("credential")
+                || p.contains("secret")
+                || p == "keys.txt"
+        })
+}
+
+/// Whether `there` holds what `here` holds: the same bytes for a file, and for a folder every file below it (a
+/// link is not followed). Any error reading either side answers no.
+fn same_bytes(here: &Path, there: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (fs::symlink_metadata(here), fs::symlink_metadata(there)) else {
+        return false;
+    };
+    if a.is_dir() {
+        if !b.is_dir() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(here) else {
+            return false;
+        };
+        return entries.into_iter().all(|e| {
+            e.is_ok_and(|e| {
+                !secret_shaped(&e.file_name().to_string_lossy())
+                    && same_bytes(&e.path(), &there.join(e.file_name()))
+            })
+        });
+    }
+    a.is_file()
+        && b.is_file()
+        && a.len() == b.len()
+        && matches!((fs::read(here), fs::read(there)), (Ok(x), Ok(y)) if x == y)
+}
+
+impl Ctx<'_> {
     /// The repositories under the destination that may hold `row`: the place its origin names, the place a
     /// repository without origin gets, and every indexed one with its origin or its root commit.
     fn candidates(&self, row: &RepositoryRow) -> Vec<PathBuf> {

@@ -208,6 +208,51 @@ fn a_repository_stays_with_a_reason_waits_until_held_and_otherwise_goes_and_is_d
 }
 
 #[test]
+fn ignored_files_the_home_copy_holds_byte_for_byte_do_not_keep_a_copy() {
+    // BUG-169: D:\repos\inovacc\notch stayed for «.superpowers/» and «commit propio hace 0 días» although
+    // B:\platform\inovacc\notch held the same commits and the same six files under .superpowers/
+    let src = scratch("ign-src");
+    let dest = scratch("ign-dest");
+    let ignored_dir = |root: &Path, text: &str| {
+        let d = root.join(".superpowers").join("notes");
+        fs::create_dir_all(&d).expect("mkdir");
+        fs::write(d.join("plan.md"), text).expect("write");
+        fs::write(root.join(".superpowers").join("top.txt"), "top").expect("write");
+    };
+    let with_ignore = |name: &str| {
+        let dir = src.join(name);
+        let r = repo_at(&dir, 0);
+        fs::write(dir.join(".gitignore"), ".superpowers/\n.env\n").expect("write");
+        commit(&r, &dir, ".gitignore", NOW);
+        let home = dest.join("o").join(name);
+        Repository::clone(&url(&dir), &home).expect("clone");
+        (dir, home)
+    };
+    // the same files in the home copy: goes
+    let (same, same_home) = with_ignore("same");
+    ignored_dir(&same, "plan");
+    ignored_dir(&same_home, "plan");
+    // one file differs in the home copy: stays, the ignored folder named
+    let (differs, differs_home) = with_ignore("differs");
+    ignored_dir(&differs, "plan");
+    ignored_dir(&differs_home, "another plan");
+    // a secret-shaped ignored file is never compared: stays even when the home copy has the same bytes
+    let (secret, secret_home) = with_ignore("secret");
+    fs::write(secret.join(".env"), "x").expect("write");
+    fs::write(secret_home.join(".env"), "x").expect("write");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &same), Fate::Goes, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &differs), Fate::Stays, "{:?}", k.repos);
+    assert_eq!(fate_of(&k, &secret), Fate::Stays, "{:?}", k.repos);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
 fn a_tracked_repository_inside_one_that_stays_stays_an_untracked_one_is_judged_alone() {
     let src = scratch("nest-src");
     let dest = scratch("nest-dest");
