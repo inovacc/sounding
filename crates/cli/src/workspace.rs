@@ -3420,8 +3420,15 @@ mod tests {
         )
         .expect("land");
         let text = said.join("\n");
-        assert_eq!(asked.borrow().len(), 1, "only the GitHub clone reaches the forge: {text}");
-        assert!(text.contains("a-local") && text.contains("b-file") && text.contains("se salta"), "{text}");
+        assert_eq!(
+            asked.borrow().len(),
+            1,
+            "only the GitHub clone reaches the forge: {text}"
+        );
+        assert!(
+            text.contains("a-local") && text.contains("b-file") && text.contains("se salta"),
+            "{text}"
+        );
         let failure = answer.failure.expect("c-gh failed");
         assert!(format!("{failure}").starts_with("1 "), "{failure}");
         let _ = fs::remove_dir_all(home);
@@ -3462,8 +3469,14 @@ mod tests {
         )
         .expect("land");
         let ev = events.borrow();
-        let first_skip = ev.iter().position(|e| e.contains("a-local")).expect("a-local said");
-        let forge = ev.iter().position(|e| e == "forge c-gh").expect("forge asked");
+        let first_skip = ev
+            .iter()
+            .position(|e| e.contains("a-local"))
+            .expect("a-local said");
+        let forge = ev
+            .iter()
+            .position(|e| e == "forge c-gh")
+            .expect("forge asked");
         assert!(first_skip < forge, "{ev:?}");
         let _ = fs::remove_dir_all(home);
     }
