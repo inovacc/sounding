@@ -750,8 +750,26 @@ fn build_script_out_dir(dir: &Path, name: &str) -> bool {
                 .iter()
                 .map(|w| w.trim_matches(['"', '\'']))
                 .collect();
-            for pair in words.windows(2) {
+            // the sass options that take their value as the next word: that word is never an input
+            const TAKES_VALUE: [&str; 8] = [
+                "--load-path",
+                "-I",
+                "--style",
+                "-s",
+                "--pkg-importer",
+                "--silence-deprecation",
+                "--fatal-deprecation",
+                "--future-deprecation",
+            ];
+            for (i, pair) in words.windows(2).enumerate() {
                 let (input, output) = (pair[0], pair[1]);
+                // a word that starts with `-` is an option, with or without its value after `=`
+                if input.starts_with('-')
+                    || output.starts_with('-')
+                    || (i > 0 && TAKES_VALUE.contains(&words[i - 1]))
+                {
+                    continue;
+                }
                 if (input.ends_with(".scss") || input.ends_with(".sass"))
                     && output.ends_with(".css")
                     && Path::new(output)
