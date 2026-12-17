@@ -870,6 +870,39 @@ where
     })
 }
 
+/// The progress of a plan on stderr (BUG-113 a): each stage line when it starts, and «plan: <planned> de <total>
+/// proyectos» at most once a second and once at the end.
+fn plan_progress_printer() -> impl FnMut(organize::PlanProgress) {
+    let mut last: Option<std::time::Instant> = None;
+    move |step| match step {
+        organize::PlanProgress::Checking(n) => eprintln!("plan: comprobando {n} carpetas"),
+        organize::PlanProgress::ReadingHistories => eprintln!("plan: leyendo historias"),
+        organize::PlanProgress::Planning(total) => {
+            eprintln!("plan: planificando {total} proyectos")
+        }
+        organize::PlanProgress::Planned(planned, total) => {
+            let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+            if due || planned == total {
+                last = Some(std::time::Instant::now());
+                eprintln!("plan: {planned} de {total} proyectos");
+            }
+        }
+    }
+}
+
+/// The plan of everything indexed, or of what is under `under`, saying its progress on stderr.
+fn plan_saying_progress(
+    idx: &Index,
+    dest: &Path,
+    under: Option<&Path>,
+) -> Result<organize::Plan, organize::OrganizeError> {
+    let mut progress = plan_progress_printer();
+    match under {
+        Some(folder) => organize::plan_under_progress(idx, dest, folder, &mut progress),
+        None => organize::plan_progress(idx, dest, &mut progress),
+    }
+}
+
 /// What a scan did, in counts.
 #[derive(Debug, Default)]
 pub struct ScanOutcome {
@@ -2292,10 +2325,7 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Plan { dest, under, json } => {
-            let plan = match &under {
-                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
-                None => organize::plan(&idx, &dest)?,
-            };
+            let plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
@@ -2464,7 +2494,13 @@ fn execute(cli: Cli) -> Result<()> {
                 anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
             }
             let home = newproject::home(&db, None).ok();
-            let plan = organize::plan_into_home(&idx, &dest, &folder, home.as_deref())?;
+            let plan = organize::plan_into_home_progress(
+                &idx,
+                &dest,
+                &folder,
+                home.as_deref(),
+                &mut plan_progress_printer(),
+            )?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }
@@ -2544,10 +2580,7 @@ fn execute(cli: Cli) -> Result<()> {
             under,
             shard,
         } => {
-            let mut plan = match &under {
-                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
-                None => organize::plan(&idx, &dest)?,
-            };
+            let mut plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
             let (part, parts) = shard.unwrap_or((0, 1));
             if parts > 1 {
                 plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
