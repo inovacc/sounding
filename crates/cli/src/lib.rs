@@ -1744,8 +1744,11 @@ fn execute(cli: Cli) -> Result<()> {
             owner,
         } => {
             let home = newproject::home(&db, None).ok();
-            // a repository the index has outside the home is named before anything is done (BUG-162)
-            workspace::resolve_repo_known(&idx, home.as_deref(), repo.as_deref())?;
+            // `--repo <org>/<repo>` is also found under the destination and by its origin (wave 2 item 2.1)
+            let repo = match repo {
+                Some(r) => Some(workspace::locate(&idx, home.as_deref(), &r)?),
+                None => None,
+            };
             let kind = match kind {
                 Some(k) => k,
                 None => {
@@ -1907,6 +1910,10 @@ fn execute(cli: Cli) -> Result<()> {
             json,
         } => {
             let home = newproject::home(&db, None).ok();
+            let repo = match repo {
+                Some(r) => Some(workspace::locate(&idx, home.as_deref(), &r)?),
+                None => None,
+            };
             workspace::print_claims_for(
                 &idx,
                 home.as_deref(),
@@ -1971,6 +1978,8 @@ fn execute(cli: Cli) -> Result<()> {
                 branches: branch,
                 json,
             };
+            // a name that cannot be located is passed as given: the sweep names it as it does today
+            let repo = workspace::locate_all(&idx, home.as_deref(), repo);
             workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
             let answer = workspace::janitor(home.as_deref(), &repo, &opts)?;
             println!("{}", answer.out);
@@ -1987,6 +1996,7 @@ fn execute(cli: Cli) -> Result<()> {
             json,
         } => {
             let home = newproject::home(&db, None).ok();
+            let repo = workspace::locate_all(&idx, home.as_deref(), repo);
             workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
             let answer = workspace::land(
                 home.as_deref(),

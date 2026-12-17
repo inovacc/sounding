@@ -169,16 +169,18 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | open |
-| 2.2 | - | - | - | open |
-| 2.3 | - | - | - | open |
-| 2.4 | - | - | - | open |
-| 2.5 | - | - | - | open |
+| 2.1 | `error: no existe B:\platform\dyammarcano\autonomous-quality-guardian-mcp` | `workspace.rs` `an_org_repo_resolves_under_the_destination_then_by_its_origin`, yes | `D:/repos/dyammarcano/autonomous-quality-guardian-mcp/  (base main)` | proven |
+| 2.2 | `sí  docs/x  en B:\platform\worktrees\dyammarcano_autonomous-quality-guardian-mcp_x  desde main` | `workspace.rs` `a_repository_under_the_destination_gets_its_worktrees_in_the_work_area`, yes | `sí  docs/x  en D:\sounding\repos\worktrees\dyammarcano_autonomous-quality-guardian-mcp_x  desde main` | proven |
+| 2.3 | `    créala con: sounding feature x --repo B:\platform\inovacc\sounding --kind docs --estimate <duración>` | `workspace.rs` `the_command_check_prints_names_the_repository_in_a_form_that_resolves_back`, yes | `    créala con: sounding feature x --repo inovacc/sounding --kind docs --estimate <duración>`; with `--estimate 1d`: `… --estimate 1d` and no «estimación: obligatoria» line | proven |
+| 2.4 | not run with the base build | - | `feature  feat/reopen-a  reabierta en …\worktrees\inovacc_sounding_reopen-a  (la rama existía; sigue desde su último commit)` (scratch home, bare local origin) | waiting: the failed call's output from the session that reported BUG-133 (the item's own rule: the expected line alone does not close the row) |
+| 2.5 | - | - | `feature  feat/reopen-b  reabierta en …\worktrees\inovacc_sounding_reopen-b  (la rama existía; sigue desde su último commit)` (last call with the scratch home's path) | proven |
 
 **Amendments to wave 2**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | Proof 2.3 expects `--estimate <duración>` at the end of the printed command, and the given value when `--estimate` was passed; «estimación: obligatoria» only without it | The estimate became obligatory after the wave was sealed; with `--estimate 1d --check` the line still said `<duración>` and «obligatoria» (seen in the Before run) |
+| 2026-12-17 | `locate` replaces the hint of PR #132 (BUG-162): an `<org>/<repo>` found only in the index is now used, not only named | Item 2.1 asks for that; the worktree of such a repository goes beside it or to the work area (2.2), never into `B:\platform` |
 
 ### Wave 3: a finished worktree is kept for output a build makes again
 
