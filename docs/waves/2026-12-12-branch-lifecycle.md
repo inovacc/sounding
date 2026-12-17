@@ -115,7 +115,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** in a repository whose remote moved since the last fetch, the commands that act judge against the remote's base and the listings say when they are behind; checked by the six proofs on scratch homes of `inovacc/sounding`.
 * **Real data:** scratch homes of `inovacc/sounding`, one per run. No item reads live data.
 * **Needs the operator:** nothing; decisions 3 and 4 stand until he says otherwise
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 24c2caf, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort) on the diff and the ledger: CLEAN
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
