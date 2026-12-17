@@ -728,15 +728,15 @@ fn build_script_out_dir(dir: &Path, name: &str) -> bool {
             words.remove(0);
         }
         let tool = words.first().copied().unwrap_or_default();
-        // esbuild's `--outdir` (or `-o`) names the folder it writes; another tool's `-o` may name a file (Codex
-        // review of #137: `tsc -o dist/bundle.js`), so only esbuild's is read
+        // esbuild's `--outdir` names the folder it writes (its `--outfile` names one file, and another tool's `-o` may too: Codex
+        // review of #137, `tsc -o dist/bundle.js`), so only esbuild's `--outdir` is read
         if tool == "esbuild" {
             let mut i = 0;
             while i < words.len() {
                 let w = words[i];
                 if let Some(v) = w.strip_prefix("--outdir=") {
                     outs.extend(top(v));
-                } else if (w == "--outdir" || w == "-o") && i + 1 < words.len() {
+                } else if w == "--outdir" && i + 1 < words.len() {
                     outs.extend(top(words[i + 1]));
                     i += 1;
                 }
@@ -1400,6 +1400,11 @@ mod tests {
         // Codex review of #137: a sass `--load-path` value is not an output, and `-o` of another tool names a file
         pkg("web/loadpath", "sass --load-path dist dist/theme.scss");
         pkg("web/tsc-o", "tsc -o dist/bundle.js");
+        pkg(
+            "web/esb-file",
+            "esbuild src/x.ts -o dist/bundle.js --outfile=dist/b.js",
+        );
+        assert!(!rebuildable(&root, "web/esb-file/dist/"));
         assert!(!rebuildable(&root, "web/loadpath/dist/"));
         assert!(!rebuildable(&root, "web/tsc-o/dist/"));
         assert!(rebuildable(&root, "web/page/dist/"));
