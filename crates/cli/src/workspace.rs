@@ -2129,7 +2129,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         (found, unread)
     };
     let (mut found, unread) = inspect_all(&paths);
-    let unreadable = unread.len();
+    let mut unreadable = unread.len();
     errors.extend(unread);
     let mut swept: Vec<(PathBuf, janitor::Swept)> = Vec::new();
     let mut removed_wt: Vec<(PathBuf, Vec<String>)> = Vec::new();
@@ -2156,7 +2156,15 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             }
             if removed {
                 // the branches of the removed worktrees are checked out nowhere now
-                found = inspect_all(&paths).0;
+                // a repository that cannot be read again is named, not dropped (Codex review of #140)
+                let (again, unread) = inspect_all(&paths);
+                found = again;
+                for (p, e) in unread {
+                    if !errors.iter().any(|(q, _)| q == &p) {
+                        unreadable += 1;
+                        errors.push((p, e));
+                    }
+                }
             }
         }
         for j in &found {
@@ -2194,7 +2202,15 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         }
         if !swept.is_empty() {
             // the tables show the repository as this call left it (wave 6 item 6.2)
-            found = inspect_all(&paths).0;
+            // a repository that cannot be read again is named, not dropped (Codex review of #140)
+            let (again, unread) = inspect_all(&paths);
+            found = again;
+            for (p, e) in unread {
+                if !errors.iter().any(|(q, _)| q == &p) {
+                    unreadable += 1;
+                    errors.push((p, e));
+                }
+            }
         }
     }
     acts.retain(|(_, a)| !a.is_empty());
@@ -2237,6 +2253,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         let stale: usize = found.iter().map(|j| j.stale.len()).sum();
         let gone: usize = found.iter().map(|j| j.gone.len()).sum();
         let recent: usize = found.iter().map(|j| j.recent.len()).sum();
+        let in_use: usize = found.iter().map(|j| j.in_use.len()).sum();
         let missing: usize = found
             .iter()
             .map(|j| {
@@ -2245,7 +2262,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             .sum();
         let radius: usize = found.iter().map(Janitor::blast_radius).sum();
         out.push_str(&format!(
-            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} respaldadas en su remoto, {} sin rama remota, {} viejas sin integrar, {} recientes, {} worktrees sin carpeta o sin gitdir\n\n",
+            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} respaldadas en su remoto, {} sin rama remota, {} viejas sin integrar, {} en uso por un worktree, {} recientes, {} worktrees sin carpeta o sin gitdir\n\n",
             found.len(),
             unreadable,
             radius,
@@ -2253,6 +2270,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             pushed,
             gone,
             stale,
+            in_use,
             recent,
             missing
         ));
