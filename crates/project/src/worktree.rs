@@ -689,9 +689,99 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             }
             // Vite's default output folder, beside a Vite config
             "dist" if !vite_configs(&beside).is_empty() => true,
-            _ => vite_out_dir(&beside, &parts[i..].join("/")),
+            c => vite_out_dir(&beside, &parts[i..].join("/")) || build_script_out_dir(&beside, c),
         }
     })
+}
+
+/// Whether the `build` script of the `package.json` in `dir` writes the folder `name` (wave 3 item 3.1, BUG-130): the
+/// value of `--outdir`/`-o` (`esbuild … --outdir=dist`), or the folder of the output of a `sass <input> <output>` pair.
+/// A folder the script names only as an input is not its output, and stays work.
+fn build_script_out_dir(dir: &Path, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("package.json")) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(script) = json
+        .get("scripts")
+        .and_then(|s| s.get("build"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    // the first folder of a path as a script writes it: `./dist/x.css` → `dist`
+    let top = |p: &str| -> Option<String> {
+        p.trim_matches(['"', '\''])
+            .trim_start_matches("./")
+            .split(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let mut outs: Vec<String> = Vec::new();
+    for command in script.split(['&', ';', '|']).map(str::trim) {
+        let mut words: Vec<&str> = command.split_whitespace().collect();
+        // `npx <tool>` runs the same tool
+        if words.first() == Some(&"npx") {
+            words.remove(0);
+        }
+        let tool = words.first().copied().unwrap_or_default();
+        // esbuild's `--outdir` names the folder it writes (its `--outfile` names one file, and another tool's `-o` may too: Codex
+        // review of #137, `tsc -o dist/bundle.js`), so only esbuild's `--outdir` is read
+        if tool == "esbuild" {
+            let mut i = 0;
+            while i < words.len() {
+                let w = words[i];
+                if let Some(v) = w.strip_prefix("--outdir=") {
+                    outs.extend(top(v));
+                } else if w == "--outdir" && i + 1 < words.len() {
+                    outs.extend(top(words[i + 1]));
+                    i += 1;
+                }
+                i += 1;
+            }
+        }
+        // `sass <input>.scss <output>.css`: the output is a `.css` that follows a `.scss`/`.sass` input, so a flag's
+        // separate value (`--load-path dist`) is never taken for it (Codex review of #137)
+        if tool == "sass" {
+            let words: Vec<&str> = words[1..]
+                .iter()
+                .map(|w| w.trim_matches(['"', '\'']))
+                .collect();
+            // the sass options that take their value as the next word: that word is never an input
+            const TAKES_VALUE: [&str; 8] = [
+                "--load-path",
+                "-I",
+                "--style",
+                "-s",
+                "--pkg-importer",
+                "--silence-deprecation",
+                "--fatal-deprecation",
+                "--future-deprecation",
+            ];
+            for (i, pair) in words.windows(2).enumerate() {
+                let (input, output) = (pair[0], pair[1]);
+                // a word that starts with `-` is an option, with or without its value after `=`
+                if input.starts_with('-')
+                    || output.starts_with('-')
+                    || (i > 0 && TAKES_VALUE.contains(&words[i - 1]))
+                {
+                    continue;
+                }
+                if (input.ends_with(".scss") || input.ends_with(".sass"))
+                    && output.ends_with(".css")
+                    && Path::new(output)
+                        .parent()
+                        .is_some_and(|p| !p.as_os_str().is_empty())
+                {
+                    outs.extend(top(output));
+                }
+            }
+        }
+    }
+    outs.iter().any(|o| o == name)
 }
 
 /// The Vite config files in `dir`: `vite.config.<ext>` and `vite.<name>.config.<ext>`.
@@ -1298,6 +1388,50 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).expect("mkdir");
         d
+    }
+
+    #[test]
+    fn a_folder_the_packages_build_script_writes_is_rebuildable() {
+        // wave 3 item 3.1 (BUG-130): the build scripts of specs' lumi/core/web packages, as they are on
+        // feat/harness-learning
+        let root = scratch("build-script");
+        let pkg = |dir: &str, build: &str| {
+            let d = root.join(dir);
+            fs::create_dir_all(d.join("dist")).expect("dist");
+            fs::create_dir_all(d.join("vendor")).expect("vendor");
+            fs::write(
+                d.join("package.json"),
+                format!("{{\"scripts\":{{\"build\":{}}}}}", serde_json::json!(build)),
+            )
+            .expect("package.json");
+        };
+        pkg(
+            "web/page",
+            "esbuild src/snapshot.ts src/act.ts --bundle --format=esm --target=es2022 --outdir=dist",
+        );
+        pkg(
+            "web/panel",
+            "sass --no-source-map src/panel.scss dist/panel.css && sass --no-source-map src/team.scss dist/team.css",
+        );
+        pkg("web/vendor-in", "esbuild vendor/x.js --outdir=out");
+        pkg("web/plain", "tsc");
+        // Codex review of #137: a sass `--load-path` value is not an output, and `-o` of another tool names a file
+        pkg("web/loadpath", "sass --load-path dist dist/theme.scss");
+        pkg("web/tsc-o", "tsc -o dist/bundle.js");
+        pkg(
+            "web/esb-file",
+            "esbuild src/x.ts -o dist/bundle.js --outfile=dist/b.js",
+        );
+        assert!(!rebuildable(&root, "web/esb-file/dist/"));
+        assert!(!rebuildable(&root, "web/loadpath/dist/"));
+        assert!(!rebuildable(&root, "web/tsc-o/dist/"));
+        assert!(rebuildable(&root, "web/page/dist/"));
+        assert!(rebuildable(&root, "web/panel/dist/"));
+        // a dist no build script names stays work
+        assert!(!rebuildable(&root, "web/plain/dist/"));
+        // a folder named only as an input stays work
+        assert!(!rebuildable(&root, "web/vendor-in/vendor/"));
+        let _ = fs::remove_dir_all(root);
     }
 
     fn commit(repo: &Repository, dir: &Path, file: &str, text: &str) {

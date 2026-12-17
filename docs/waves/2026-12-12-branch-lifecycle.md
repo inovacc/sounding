@@ -188,7 +188,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** `--done` removes a clean, pushed worktree that holds only what its own packages' builds write, in the repositories the rows name; checked by the six proofs.
 * **Real data:** one scratch home per repository and per run, from the GitHub remote of `inovacc-shared/specs`, `inovacc-core/billing`, `inovacc/casement`, `inovacc/sounding` and `inovacc-core/connect`. The outputs are made by each package's own build, typed directly. For specs, on the branch `feat/harness-learning` (its pull request 58 holds the nested packages; `main` does not): `npm ci` and `npm run build` in `lumi/core/web/page`, `lumi/core/web/panel` and `lumi/core/web/tokens` (each has a `package-lock.json`), and `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:watchers` in `lumi/example/browser-host` (it has a `pnpm-lock.yaml`). For casement: `pnpm install --frozen-lockfile`, `pnpm build` and `pnpm build:watchers`, and `src-tauri/gen` copied from `B:\platform\inovacc\casement\src-tauri\gen`, where `tauri-build` wrote it. For sounding: `npm ci --prefix ui` and `npm run build --prefix ui` (`tsc -b && vite build`), and `crates/app/gen` copied from `B:\platform\inovacc\sounding\crates\app\gen`. For connect: `npx wrangler dev` in `workers/core`, started and stopped once it answers; it runs the build command of `workers/core/wrangler.jsonc` (`worker-build --release`, a compile: the memory verdict and a build slot come first) and writes `workers/core/build/` and `workers/core/.wrangler/`. `inovacc-core/billing` tracks `.scripts/00-A_gates_ledger.ps1` and `.scripts/01-A_gates_ledger_rerun.ps1` on `main` and does not ignore the folder.
 * **Needs the operator:** nothing for the items; his word on `tmp/` and `donors/` is the part left open
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 618d263, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), four passes: three MAJORs on `build_script_out_dir` fixed (`-o` of any tool, esbuild `-o`/`--outfile`, a sass option value taken as input); the fourth, a folder-level judgement of a file output, is the design of item 3.1 and is BUG-171
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -202,16 +202,19 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | open |
-| 3.2 | - | - | - | open |
-| 3.3 | - | - | - | open |
-| 3.4 | - | - | - | open |
-| 3.5 | - | - | - | open |
+| 3.1 | installed build: `carpeta se queda, rama se queda` … `tiene archivos que git ignora y ningún build rehace (lumi/core/web/page/dist/, lumi/core/web/panel/dist/, lumi/core/web/tokens/dist/)` | `worktree.rs` `a_folder_the_packages_build_script_writes_is_rebuildable`, yes | wave build: `inovacc-shared_specs_dist-a: carpeta quitada, rama se queda` (the branch holds feat/harness-learning's 369 commits) | proven |
+| 3.2 | installed build: `inovacc-core_billing_scripts-a: carpeta quitada, rama docs/scripts-a borrada` | - (the BUG-151 change, `worktree.rs:805-810`) | the Before line | already built |
+| 3.3 | installed build after `pnpm build` and `pnpm build:watchers` (dist/, node_modules/, src-tauri/watchers-dist/; no companion-dist was written): `inovacc-shared_specs_dist-b: carpeta quitada, rama se queda` | - | the Before line | already built |
+| 3.4 | - | - | (1) casement after `pnpm build`, `pnpm build:watchers` and the copy of `src-tauri/gen`: `inovacc_casement_dist-c: carpeta quitada, rama docs/dist-c borrada`; (2) sounding after `npm run build --prefix ui` and the copy of `crates/app/gen`: `inovacc_sounding_dist-e: carpeta quitada, rama docs/dist-e borrada` (installed build) | proven |
+| 3.5 | - | - | after `npx wrangler dev` in `workers/core` answered `Ready on http://127.0.0.1:8799` and was stopped (`build/`, `.wrangler/` written): `inovacc-core_connect_dist-d: carpeta quitada, rama docs/dist-d borrada` (installed build) | proven |
 
 **Amendments to wave 3**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 3.2 and 3.3 are proofs: the Before run already removed the folder | The items' own rule (3.3), and the BUG-151 change for 3.2 |
+| 2026-12-17 | The scratch homes are full clones from GitHub, not from `B:\platform` | `B:\platform\inovacc-shared\specs` is owned by another Windows account (git: dubious ownership), and libgit2 cannot read a partial clone |
+| 2026-12-17 | `pnpm install --frozen-lockfile` in browser-host exited 1 (`pnpm approve-builds` for dependency scripts); `node_modules` was installed and both builds exited 0 | Recorded, not a defect of Sounding |
 
 ### Wave 4: the two commands that end a branch stop at what they do not find
 
