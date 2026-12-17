@@ -30,3 +30,25 @@ row of 2026-12-17).
 | Z18 | `workspace.rs:482-485` | PROPOSE FIX | expected lines are matched as substrings, said once under Work Breakdown |
 
 ESCALATE (for the operator): decision 4's remote part against `AGENTS.md:76-78`.
+
+## Codex (`codex_plan.md`, third run; the first two graded nothing: INCONCLUSIVE)
+
+| Finding | Answer |
+|---|---|
+| 2.2 ACCEPTANCE: `build`, `dist` missing | applied: both are already in `REGENERABLE` (`crates/organize/src/keep.rs:39-41`), named in the row's acceptance |
+| 2.3 ACCEPTANCE: BUG-169's folder case missing | applied: built in `same_bytes` (`keep.rs:680-702`); the krov-rs copy's ignored folders exercise it |
+| 1.2 RULE: `allow(unsafe_code)` against `AGENTS.md:9` | applied: 1.2 rewrites `AGENTS.md:9` to list every `allow`, its own included |
+| 2.1 PROOF: `[se queda]` with other reasons was accepted | applied: the expected line is `[se va]` |
+| 4.1 PROOF: the brought commit is not read | applied: the proof also reads `copia/extract-d7z-herald/wip` at `c2944a7` |
+| 4.2 PROOF/ACCEPTANCE: only two executables | applied: the data holds every kind the row names and a file of 168169472 bytes |
+| 4.1 ACCEPTANCE: flatten reverses the row's "skip" | contested, and listed for the operator: decision 7 is his; skipping loses commits only those refs hold (`keep.rs:603-621`) |
+| 2.1, 4.1 RULE: remote `copia/*` branches against "only the default branch stays on the remote" | ESCALATE, as decision 4 already says; 4.1 writes local branches only |
+| 1.x DEPENDENCY: 1.2 to 1.4 build on 1.1 | not changed: items of a wave run in order (skill, `/project:waves:next` §2); 1.4 says "after 1.2" |
+| 3.1, 3.2 PROOF: apply's re-check has no real-data proof | not changed: `S apply` recomputes the plan (`crates/cli/src/lib.rs:2480-2483`), so on real data the plan's refusal is what stops it; the re-check is shown by its test, as the items say |
+| 3.3 PROOF: `S --db` may not parse | not changed: `--db` is a global flag with `env = "SOUNDING_DB"` (`crates/cli/src/lib.rs:34-36`) |
+| CITATION findings (seams describe changes, not existing behaviour) | not changed: a seam names where the change goes (`references/waves-file.md`) |
+| MISSING findings (ledgers empty) | not changed: a sealed plan has empty ledgers; `/project:waves:next` fills them |
+| 2.1, 2.3, 2.4 PROOF: live read of the installed program | not changed: the proof runs from the wave's build; the installed program's line is the "Today" reference |
+| count: issue #1 not listed | not changed: `#1` is the first row of the exclusions table |
+
+For the operator: decision 7 (flatten, against BUG-94's "skip") and decision 4's remote part.
