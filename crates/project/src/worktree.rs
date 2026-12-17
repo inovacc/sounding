@@ -1237,6 +1237,7 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         }
         // decided on the folder where git still knows it as this worktree, before anything is touched
         let cleanup = plan_cleanup(repo, f)?;
+        leave_folder(repo, &f.path);
         match rename_aside(&f.path)? {
             Some(aside) => {
                 // archive and clean from the renamed folder, then delete it; any failure puts the folder back
@@ -1279,9 +1280,24 @@ fn rename_aside(path: &Path) -> Result<Option<PathBuf>, ProjectError> {
     }
     std::fs::rename(path, &aside).map_err(|e| ProjectError::Held {
         path: path.to_path_buf(),
+        holders: crate::holders::describe(&crate::holders::holders(path)),
         why: e.to_string(),
     })?;
     Ok(Some(aside))
+}
+
+/// Moves Sounding's own working directory out of `folder` (when it is that folder or inside it) to the main
+/// repository's workdir, so Sounding itself never holds the folder it is about to remove. Best effort.
+fn leave_folder(repo: &Repository, folder: &Path) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    if !cwd.starts_with(folder) {
+        return;
+    }
+    if let Some(home) = repo.workdir() {
+        let _ = std::env::set_current_dir(home);
+    }
 }
 
 /// Undoes [`rename_aside`]: the folder keeps its own name with whatever was not deleted, so the worktree record
@@ -1316,9 +1332,11 @@ fn clear_leftover(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
             f.path.display()
         )));
     }
+    leave_folder(repo, &f.path);
     if let Err(e) = std::fs::remove_dir_all(&f.path) {
         return Err(ProjectError::LeftoverHeld {
             path: f.path.clone(),
+            holders: crate::holders::describe(&crate::holders::holders(&f.path)),
             why: e.to_string(),
         });
     }
@@ -1340,6 +1358,10 @@ pub struct Done {
     pub kept: Vec<String>,
     /// No worktree answered to the name: only its branch was judged (an earlier `--done` removed the folder).
     pub branch_only: bool,
+    /// A process holds the folder: nothing was deleted, and the folder, its record and its branch stay (BUG-150 a).
+    pub held: bool,
+    /// The worktree's branch, when it has one.
+    pub branch: Option<String>,
 }
 
 /// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
@@ -1364,6 +1386,8 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: false,
+        held: false,
+        branch: f.branch.clone(),
     };
     if f.leftover {
         match remove_checkout(repo, f) {
@@ -1371,7 +1395,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
                 out.removed_folder = true;
                 out.cleared_leftover = true;
             }
-            Err(e @ (ProjectError::LeftoverHeld { .. } | ProjectError::WorktreeKept(_))) => {
+            Err(e @ ProjectError::LeftoverHeld { .. }) => {
+                out.held = true;
+                out.kept.push(e.to_string());
+            }
+            Err(e @ ProjectError::WorktreeKept(_)) => {
                 out.kept.push(e.to_string());
             }
             Err(e) => return Err(e),
@@ -1397,6 +1425,7 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         }
         // a process holds the folder: nothing was deleted
         Err(e @ ProjectError::Held { .. }) => {
+            out.held = true;
             out.kept.push(e.to_string());
             return Ok(out);
         }
@@ -1473,6 +1502,8 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: true,
+        held: false,
+        branch: Some(branch.clone()),
     };
     if merged {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;

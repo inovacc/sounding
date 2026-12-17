@@ -6,6 +6,7 @@
 
 mod bootstrap;
 mod catalog;
+mod holders;
 pub mod janitor;
 pub mod remote;
 pub mod worktree;
@@ -163,16 +164,24 @@ pub enum ProjectError {
     #[error("{0}")]
     WorktreeKept(String),
     /// A process holds the folder of a worktree (the rename that proves it can go failed): nothing in it was deleted.
-    #[error(
-        "{path} la tiene en uso otro proceso (un directorio de trabajo, un archivo abierto): no se borró nada ({why})"
-    )]
-    Held { path: PathBuf, why: String },
+    #[error("{path} la tiene en uso {holders}: no se borró nada ({why})")]
+    Held {
+        path: PathBuf,
+        /// The holding processes by image name and id, or the generic wording when none is known.
+        holders: String,
+        why: String,
+    },
     /// The empty folder left by a removal that failed half way could not be removed (a process holds it): it is
     /// empty and harmless, and it is not counted as an open worktree.
     #[error(
-        "{path} está vacía y es inofensiva, pero otro proceso la tiene y no se pudo quitar ({why}); no cuenta como worktree abierto"
+        "{path} está vacía y es inofensiva, pero la tiene {holders} y no se pudo quitar ({why}); no cuenta como worktree abierto"
     )]
-    LeftoverHeld { path: PathBuf, why: String },
+    LeftoverHeld {
+        path: PathBuf,
+        /// The holding processes by image name and id, or the generic wording when none is known.
+        holders: String,
+        why: String,
+    },
     /// The worktree rule refuses a new worktree: the repository has finished ones to remove first, or too many open.
     /// Holds the reason.
     #[error("{0}")]

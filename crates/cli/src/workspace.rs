@@ -244,7 +244,10 @@ pub fn feature(
     if done {
         fetch_origin_warn(&repo);
         let ended = worktree::done(&repo, name)?;
-        let said = done_lines(&ended);
+        let mut said = done_lines(&ended);
+        if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
+            said.push_str(&line);
+        }
         // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
         if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
             close_workstreams_named(idx, &label, name, "done");
@@ -505,6 +508,20 @@ fn done_lines(d: &worktree::Done) -> String {
         s.push_str(k);
     }
     s
+}
+
+/// What stays when a process holds the folder, and the command that ends it once that process ends (BUG-150 a).
+fn held_line(d: &worktree::Done, name: &str, repo: &str) -> Option<String> {
+    if !d.held {
+        return None;
+    }
+    let what = d.branch.as_deref().map_or_else(
+        || "quedan la carpeta y su registro".to_owned(),
+        |b| format!("quedan la carpeta, su registro y la rama {b}"),
+    );
+    Some(format!(
+        "\n  {what}; cuando ese proceso termine: sounding feature {name} --repo {repo} --done"
+    ))
 }
 
 /// A pull request as `--deliver` needs it.
@@ -1205,10 +1222,12 @@ pub fn deliver(
         lines.push(update_base(&main, &main_dir, &base)?);
         lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
-    lines.push(format!(
-        "worktree: {}",
-        done_lines(&worktree::done(&main, name)?)
-    ));
+    let ended = worktree::done(&main, name)?;
+    let mut said = done_lines(&ended);
+    if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
+        said.push_str(&line);
+    }
+    lines.push(format!("worktree: {said}"));
     if let Ok(label) = workstream_repo(home, &main) {
         close_workstream(
             idx,
@@ -2351,6 +2370,32 @@ const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y q
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_held_folder_names_what_stays_and_the_command_that_ends_it() {
+        let mut d = worktree::Done {
+            worktree: "inovacc_sounding_held-a".to_owned(),
+            removed_folder: false,
+            cleared_leftover: false,
+            deleted_branch: None,
+            kept: vec!["… la tiene en uso pwsh.exe (1): no se borró nada (…)".to_owned()],
+            branch_only: false,
+            held: true,
+            branch: Some("docs/held-a".to_owned()),
+        };
+        let line =
+            held_line(&d, "held-a", "inovacc/sounding").expect("a held folder gets the line");
+        assert!(
+            line.contains("quedan la carpeta, su registro y la rama docs/held-a"),
+            "{line}"
+        );
+        assert!(
+            line.contains("sounding feature held-a --repo inovacc/sounding --done"),
+            "{line}"
+        );
+        d.held = false;
+        assert_eq!(held_line(&d, "held-a", "inovacc/sounding"), None);
+    }
 
     #[test]
     fn a_listing_line_names_the_folder_once_and_the_reason_without_its_path() {
