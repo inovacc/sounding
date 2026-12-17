@@ -115,7 +115,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** in a repository whose remote moved since the last fetch, the commands that act judge against the remote's base and the listings say when they are behind; checked by the six proofs on scratch homes of `inovacc/sounding`.
 * **Real data:** scratch homes of `inovacc/sounding`, one per run. No item reads live data.
 * **Needs the operator:** nothing; decisions 3 and 4 stand until he says otherwise
-* **Gate:** `task check` exit 0 at 24c2caf, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort) on the diff and the ledger: CLEAN
+* **Gate:** - · **Judge:** -
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -155,7 +155,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** `--repo dyammarcano/autonomous-quality-guardian-mcp` reaches the repository at `D:\repos`, its worktree is offered in Sounding's work area beside `D:\repos`, and the command `--check` prints is the one the documents give; checked by the five proofs.
 * **Real data:** items 2.1, 2.2 and 2.3 only read: they run on the live repositories and the live index with `task run:cli -- <arguments>`. `sounding setting destination` answered `destination = D:\repos` on 2026-12-12, and `D:\repos\dyammarcano\autonomous-quality-guardian-mcp` is a repository with one open worktree. Items 2.4 and 2.5 write: scratch homes of `inovacc/sounding`.
 * **Needs the operator:** nothing; decision 2 stands until he says otherwise
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 24c2caf, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort) on the diff and the ledger: CLEAN
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
