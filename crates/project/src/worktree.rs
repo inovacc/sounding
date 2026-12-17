@@ -1393,7 +1393,7 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         .branches(Some(BranchType::Local))?
         .flatten()
         .filter_map(|(b, _)| b.name().ok().flatten().map(str::to_owned))
-        .filter(|n| n == name || n.ends_with(&tail))
+        .filter(|n| n.ends_with(&tail))
         .collect();
     found.sort();
     let branch = match found.len() {
@@ -1425,6 +1425,12 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         .into());
     }
     let base = base_branch(repo);
+    // the base itself is never ended here (Codex review of #138)
+    if branch == base {
+        return Err(
+            git2::Error::from_str(&format!("la rama {branch} es la base: no se borra")).into(),
+        );
+    }
     let (merged, ahead) = against_base(repo, &branch, &base);
     let mut out = Done {
         worktree: name.to_owned(),
@@ -2270,6 +2276,10 @@ mod tests {
         let c = repo.head().expect("h").peel_to_commit().expect("c");
         repo.branch("feat/dup", &c, false).expect("b1");
         repo.branch("fix/dup", &c, false).expect("b2");
+        // a bare branch named like the argument is not one: only `<kind>/<name>` matches (Codex review of #138)
+        repo.branch("solo", &c, false).expect("bare");
+        assert!(done(&repo, "solo").is_err());
+        assert!(repo.find_branch("solo", BranchType::Local).is_ok());
         let e = done(&repo, "dup").expect_err("two branches");
         let text = e.to_string();
         assert!(
