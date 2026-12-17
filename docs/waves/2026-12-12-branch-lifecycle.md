@@ -260,13 +260,14 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 5.1 | - | - | - | open |
-| 5.2 | - | - | - | open |
+| 5.1 | installed `sounding sessions list` at 2026-12-17 13:55: no closed saved session shares its folder with a live one, so the reproduction is the test: `list` took the first live session in the folder, `open` the new one | `sessions.rs` `open_and_list_name_one_session_alike_when_two_share_its_folder`, yes (:1138) | waiting: a closed saved session whose folder holds a live claude session (none at 13:55) | built |
+| 5.2 | installed `sounding sessions list` at 2026-12-17 13:55: no line says `claude la llama` (every open saved session is registered under its own name) | - | waiting: a saved session open under another name (none at 13:55) | waiting |
 
 **Amendments to wave 5**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | One function, `match_live`, decides for `list` and `open`: the live session under the saved name, else one in its folder whose name is not another saved session's | The cause the wave read in the code: with two sessions in one folder `list` took the first, `open` the new one |
 
 ### Wave 6: `janitor` counts what it did not do and lists what it has just deleted
 
