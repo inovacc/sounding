@@ -243,8 +243,12 @@ pub fn feature(
     print_claims(idx, &label);
     if done {
         fetch_origin_warn(&repo);
-        let said = done_lines(&worktree::done(&repo, name)?);
-        close_workstreams_named(idx, &label, name, "done");
+        let ended = worktree::done(&repo, name)?;
+        let said = done_lines(&ended);
+        // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
+        if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
+            close_workstreams_named(idx, &label, name, "done");
+        }
         println!("{said}");
         return Ok(());
     }
