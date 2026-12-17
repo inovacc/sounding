@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions};
+use git2::{BranchType, Oid, Repository, StatusOptions, WorktreeAddOptions};
 use serde::Serialize;
 
 use crate::ProjectError;
@@ -1035,20 +1035,27 @@ fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
 /// elsewhere): the branch changes at least one path since its merge base with `base`, merging it into `base` in memory
 /// gives no conflict, and the merged tree is the tree `base` already has (BUG-109, BUG-139 c). A branch that changes
 /// no path (only empty commits) is never held by content. Called only where ancestry did not call the branch merged
-/// ([`done`], [`done_branch_only`]); [`against_base`] stays ancestry-only.
-fn held_by_content(repo: &Repository, name: &str, base: &str) -> bool {
+/// ([`done`], [`done_branch_only`]); [`against_base`] stays ancestry-only. `earlier` is the tip `base` had before a
+/// forced update (BUG-118): the merge then starts from the merge base of the branch and that tip, and `base` is the
+/// rewritten one.
+fn held_by_content(repo: &Repository, name: &str, base: &str, earlier: Option<Oid>) -> bool {
     let check = || -> Result<bool, git2::Error> {
         let base_commit = repo.revparse_single(base)?.peel_to_commit()?;
         let tip = repo
             .find_branch(name, BranchType::Local)?
             .get()
             .peel_to_commit()?;
-        let ancestor = repo.find_commit(repo.merge_base(base_commit.id(), tip.id())?)?;
         let (base_tree, tip_tree) = (base_commit.tree()?, tip.tree()?);
-        let changes = repo.diff_tree_to_tree(Some(&ancestor.tree()?), Some(&tip_tree), None)?;
-        if changes.deltas().len() == 0 {
+        let since = repo.find_commit(repo.merge_base(base_commit.id(), tip.id())?)?;
+        let touched = repo.diff_tree_to_tree(Some(&since.tree()?), Some(&tip_tree), None)?;
+        if touched.deltas().len() == 0 {
             return Ok(false);
         }
+        let ancestor = match earlier {
+            Some(e) => repo.find_commit(repo.merge_base(e, tip.id())?)?,
+            None => since,
+        };
+        let changes = repo.diff_tree_to_tree(Some(&ancestor.tree()?), Some(&tip_tree), None)?;
         // A path the branch added and the base holds, changed there afterwards, is an add/add conflict against the
         // merge base. The merge base the test uses carries the branch's version of such a path, so that later change
         // merges as one side's edit; a path the base lacks stays out and shows up as a difference.
@@ -1447,13 +1454,27 @@ pub struct Done {
 /// # Errors
 /// Fails when no such worktree exists or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+    done_against(repo, name, None)
+}
+
+/// [`done`] when `origin/<base>` was rewritten by a forced update: `earlier` is the tip it had before, and a branch the
+/// rewritten base holds by content is judged from the merge base of the branch and that tip (BUG-118). Nothing is
+/// pulled, merged or moved.
+///
+/// # Errors
+/// Fails when no such worktree exists or git fails.
+pub fn done_against(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     let all = list(repo)?;
     let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
     let Some(f) = all
         .iter()
         .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
     else {
-        return done_branch_only(repo, name);
+        return done_branch_only(repo, name, earlier);
     };
     let mut out = Done {
         worktree: f.name.clone(),
@@ -1508,7 +1529,8 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         Err(e) => return Err(e),
     }
     if let Some(b) = &f.branch {
-        let by_content = !f.merged && held_by_content(repo, b, &base_ref(repo, &base_branch(repo)));
+        let by_content =
+            !f.merged && held_by_content(repo, b, &base_ref(repo, &base_branch(repo)), earlier);
         if f.merged || (by_content && f.pushed) {
             repo.find_branch(b, BranchType::Local)?.delete()?;
             out.deleted_branch = Some(b.clone());
@@ -1530,7 +1552,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
 /// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
 /// ends in `/<name>`) is deleted when the base holds it, and kept with its line when it does not; two or more are
 /// listed and none is ended.
-fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+fn done_branch_only(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     let tail = format!("/{name}");
     let mut found: Vec<String> = repo
         .branches(Some(BranchType::Local))?
@@ -1585,7 +1611,7 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         held: false,
         branch: Some(branch.clone()),
     };
-    let by_content = !merged && held_by_content(repo, &branch, &base_ref(repo, &base));
+    let by_content = !merged && held_by_content(repo, &branch, &base_ref(repo, &base), earlier);
     if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;
         out.deleted_branch = Some(branch);

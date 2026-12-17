@@ -242,17 +242,7 @@ pub fn feature(
     let label = workstream_repo(home, &repo)?;
     print_claims(idx, &label);
     if done {
-        fetch_origin_warn(&repo);
-        let ended = worktree::done(&repo, name)?;
-        let mut said = done_lines(&ended);
-        if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
-            said.push_str(&line);
-        }
-        // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
-        if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
-            close_workstreams_named(idx, &label, name, "done");
-        }
-        println!("{said}");
+        println!("{}", done_said(home, idx, &repo, &label, &path, name)?);
         return Ok(());
     }
     // a repository under the destination gets its worktrees in the work area (wave 2 item 2.2, BUG-134)
@@ -483,6 +473,50 @@ fn check_verdict(
         root,
         remote_holds,
     )?)
+}
+
+/// The commit `refs/remotes/origin/<base>` holds now, when it exists.
+fn remote_base_tip(repo: &git2::Repository, base: &str) -> Option<git2::Oid> {
+    repo.find_reference(&format!("refs/remotes/origin/{base}"))
+        .ok()
+        .and_then(|r| r.peel_to_commit().ok())
+        .map(|c| c.id())
+}
+
+/// The whole of `sounding feature <name> --done`: brings `origin` up to date, ends the worktree and says what it did.
+fn done_said(
+    home: Option<&Path>,
+    idx: &mut index::Index,
+    repo: &git2::Repository,
+    label: &str,
+    path: &Path,
+    name: &str,
+) -> Result<String> {
+    let base = worktree::base_branch(repo);
+    let before = remote_base_tip(repo, &base);
+    fetch_origin_warn(repo);
+    // a forced update of origin/<base> leaves the old tip out of its history: the branch is judged from that tip
+    let rewritten = before.filter(|b| {
+        remote_base_tip(repo, &base)
+            .is_some_and(|now| now != *b && !repo.graph_descendant_of(now, *b).unwrap_or(false))
+    });
+    let ended = worktree::done_against(repo, name, rewritten)?;
+    let mut said = String::new();
+    if let Some(b) = rewritten {
+        said.push_str(&format!(
+            "origin/{base} fue reescrito: su punta anterior {} ya no está en su historia\n",
+            &b.to_string()[..7]
+        ));
+    }
+    said.push_str(&done_lines(&ended));
+    if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, path)) {
+        said.push_str(&line);
+    }
+    // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
+    if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
+        close_workstreams_named(idx, label, name, "done");
+    }
+    Ok(said)
 }
 
 /// What `--done` says: the folder and the branch, then each reason something stayed.
@@ -3479,6 +3513,47 @@ mod tests {
         assert!(
             !has(&git2::Repository::open(&dir).expect("open"), "feat/login"),
             "la rama quedó: se juzgó con origin/feat/login ya borrada: {said}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 1 item 1.2 (BUG-118): `origin/main` was forced to a rewrite that drops a file after this clone fetched the
+    /// branch merged into it; `--done` says the base was rewritten, ends the branch (origin holds it) and leaves the
+    /// local `main` where it was.
+    #[test]
+    fn done_says_the_remote_base_was_rewritten_and_leaves_the_local_base_alone() {
+        let (base, dir, wt, remote) = delivery("done-rewrite");
+        git_in(&wt, &["push", "-u", "origin", "feat/login"]).expect("push");
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let run = |args: &[&str]| {
+            let all: Vec<&str> = id.iter().copied().chain(args.iter().copied()).collect();
+            git_in(&other, &all).expect("other");
+        };
+        run(&["merge", "--ff-only", "origin/feat/login"]);
+        run(&["push", "origin", "main"]);
+        git_in(&dir, &["fetch", "origin"]).expect("fetch the merge");
+        let main_before = git_in(&dir, &["rev-parse", "main"]).expect("rev-parse");
+        // the rewrite: main goes back to its first commit, loses a.txt and gets login.txt in a new commit
+        run(&["reset", "--hard", "HEAD~1"]);
+        run(&["rm", "-q", "a.txt"]);
+        run(&["checkout", "origin/feat/login", "--", "login.txt"]);
+        run(&["commit", "-m", "rewritten"]);
+        run(&["push", "--force", "origin", "main"]);
+        let repo = git2::Repository::open(&dir).expect("open");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = done_said(None, &mut idx, &repo, "t", &dir, "login").expect("done");
+        assert!(
+            said.contains("origin/main fue reescrito: su punta anterior"),
+            "{said}"
+        );
+        assert!(said.contains("rama feat/login borrada"), "{said}");
+        assert!(!has(&repo, "feat/login"), "{said}");
+        assert_eq!(
+            git_in(&dir, &["rev-parse", "main"]).expect("rev-parse"),
+            main_before,
+            "the local main moved"
         );
         let _ = fs::remove_dir_all(base);
     }
