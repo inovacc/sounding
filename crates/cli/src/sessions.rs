@@ -33,6 +33,10 @@ pub struct Saved {
     /// know which sessions were open before the machine restarted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_open: Option<u64>,
+    /// The process claude registered the last time `sessions open` opened it: which live session is this one when
+    /// another saved session shares its folder (rule 1 of `match_live`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_pid: Option<u64>,
 }
 
 /// What `sounding sessions` was asked.
@@ -89,9 +93,10 @@ fn boot_secs() -> u64 {
 
 /// Writes `at` as the last time each saved session open now was seen open. Returns whether any changed.
 fn note_open(all: &mut [Saved], open: &[Live], at: u64) -> bool {
+    let saved = all.to_vec();
     let mut changed = false;
     for s in all.iter_mut() {
-        if is_open(s, open) {
+        if is_open(s, open, &saved) {
             s.last_open = Some(at);
             changed = true;
         }
@@ -102,9 +107,10 @@ fn note_open(all: &mut [Saved], open: &[Live], at: u64) -> bool {
 /// For each saved session, whether `restore` marks it: it is not open now, and it was last seen open in the `window`
 /// seconds before `boot` (the record of a session seen after the start is of this run, not of the last one).
 fn restore_marks(all: &[Saved], open: &[Live], boot: u64, window: u64) -> Vec<bool> {
+    let saved = all.to_vec();
     all.iter()
         .map(|s| {
-            !is_open(s, open)
+            !is_open(s, open, &saved)
                 && s.last_open
                     .is_some_and(|t| t < boot && t >= boot.saturating_sub(window))
         })
@@ -447,40 +453,72 @@ fn same_folder(cwd: &str, dir: &Path) -> bool {
     !cwd.is_empty() && norm(cwd) == norm(&dir.display().to_string())
 }
 
-/// The open session that is `s`: the one under its name, or else the one in its folder. Claude registers a
-/// continued conversation under the name that conversation already had, which need not be the saved one.
-fn opened_as<'a>(s: &Saved, open: &'a [Live]) -> Option<&'a Live> {
+/// The one rule both `sessions list` and `sessions open` use to say which of `cands` is `s` (wave 5 item 5.1,
+/// BUG-137), in this order:
+/// 1. the process `open` saw claude register for `s` (`opened_pid`), still in its folder;
+/// 2. the one under its name;
+/// 3. the one in its folder, only when no other of `rivals` could claim it: one whose name is a rival's, or whose
+///    process a rival recorded, is that rival's; and a rival in the same folder that has no session of its own by
+///    rule 1 or 2 makes the folder a tie, which goes to nobody.
+///
+/// `rivals` are the saved sessions `list` shows, or the ones `open` is opening.
+fn match_live<'a>(s: &Saved, cands: &[&'a Live], rivals: &[Saved]) -> Option<&'a Live> {
+    let own = |r: &Saved, l: &Live| {
+        (r.opened_pid == Some(l.1) && same_folder(&l.2, &r.dir)) || l.0 == r.name
+    };
+    if let Some(l) = cands
+        .iter()
+        .find(|l| s.opened_pid == Some(l.1) && same_folder(&l.2, &s.dir))
+        .or_else(|| cands.iter().find(|l| l.0 == s.name))
+    {
+        return Some(*l);
+    }
+    let others: Vec<&Saved> = rivals
+        .iter()
+        .filter(|r| r.name != s.name && r.harness == "claude")
+        .collect();
+    let tie = others.iter().any(|r| {
+        same_folder(&r.dir.display().to_string(), &s.dir) && !cands.iter().any(|l| own(r, l))
+    });
+    if tie {
+        return None;
+    }
+    cands
+        .iter()
+        .find(|l| same_folder(&l.2, &s.dir) && !others.iter().any(|r| own(r, l)))
+        .copied()
+}
+
+/// The open session that is `s`, by [`match_live`]. Claude registers a continued conversation under the name that
+/// conversation already had, which need not be the saved one.
+fn opened_as<'a>(s: &Saved, open: &'a [Live], saved: &[Saved]) -> Option<&'a Live> {
     if s.harness != "claude" {
         return None;
     }
-    open.iter()
-        .find(|(name, _, _)| name == &s.name)
-        .or_else(|| open.iter().find(|(_, _, cwd)| same_folder(cwd, &s.dir)))
+    match_live(s, &open.iter().collect::<Vec<_>>(), saved)
 }
 
 /// The open sessions that are no saved session, by name or by folder: name and folder, in name order.
 fn unsaved(all: &[Saved], open: &[Live]) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = open
         .iter()
-        .filter(|live| {
-            !all.iter()
-                .any(|s| opened_as(s, std::slice::from_ref(*live)).is_some())
-        })
+        .filter(|live| !all.iter().any(|s| opened_as(s, open, all) == Some(*live)))
         .map(|(name, _, cwd)| (name.clone(), cwd.clone()))
         .collect();
     v.sort();
     v
 }
 
-fn is_open(s: &Saved, open: &[Live]) -> bool {
-    opened_as(s, open).is_some()
+fn is_open(s: &Saved, open: &[Live], saved: &[Saved]) -> bool {
+    opened_as(s, open, saved).is_some()
 }
 
 fn table(all: &[Saved], open: &[Live]) -> String {
+    let saved = all.to_vec();
     let w = all.iter().map(|s| s.name.len()).max().unwrap_or(0);
     let mut out = String::new();
     for (i, s) in all.iter().enumerate() {
-        let live = opened_as(s, open);
+        let live = opened_as(s, open, &saved);
         let other = live
             .filter(|(name, _, _)| name != &s.name)
             .map(|(name, _, _)| format!("  (claude la llama {name})"))
@@ -502,15 +540,17 @@ const REGISTER_WAIT_SECS: u64 = 20;
 
 /// The session of `now`, the registry read after a tab was opened, that is `s` and whose process was not in
 /// `before`, the registry's process ids read before the tab.
-fn registered_since<'a>(before: &[u64], now: &'a [Live], s: &Saved) -> Option<&'a Live> {
+fn registered_since<'a>(
+    before: &[u64],
+    now: &'a [Live],
+    s: &Saved,
+    saved: &[Saved],
+) -> Option<&'a Live> {
     let new: Vec<&Live> = now
         .iter()
         .filter(|(_, pid, _)| !before.contains(pid))
         .collect();
-    new.iter()
-        .find(|(name, _, _)| name == &s.name)
-        .or_else(|| new.iter().find(|(_, _, cwd)| same_folder(cwd, &s.dir)))
-        .copied()
+    match_live(s, &new, saved)
 }
 
 /// One line of progress, shown at once: `open` takes seconds and says what it is doing while it does it.
@@ -520,11 +560,14 @@ fn say(line: &str) {
 }
 
 /// Waits for each of `pending` (claude sessions whose tab was just opened) to appear in claude's registry, saying
-/// each one as it appears and, every five seconds, which ones are still missing. Returns how many appeared.
-fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
+/// each one as it appears and, every five seconds, which ones are still missing. Returns the name and process id of each
+/// one that appeared; the sessions being opened together are the rivals of [`match_live`].
+fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> Vec<(String, u64)> {
+    let rivals = pending.clone();
+    let mut seen: Vec<(String, u64)> = Vec::new();
     let total = pending.len();
     if total == 0 {
-        return 0;
+        return Vec::new();
     }
     say(&format!(
         "esperando a que claude registre {total} (hasta {REGISTER_WAIT_SECS} s)"
@@ -534,7 +577,7 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
     while !pending.is_empty() && started.elapsed().as_secs() < REGISTER_WAIT_SECS {
         std::thread::sleep(std::time::Duration::from_secs(1));
         let now = open_sessions();
-        pending.retain(|s| match registered_since(before, &now, s) {
+        pending.retain(|s| match registered_since(before, &now, s, &rivals) {
             Some((name, pid, _)) => {
                 let other = if name == &s.name {
                     String::new()
@@ -545,6 +588,7 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
                     "  {}: abierta, claude la registró (proceso {pid}{other})",
                     s.name
                 ));
+                seen.push((s.name.clone(), *pid));
                 false
             }
             None => true,
@@ -562,7 +606,8 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> usize {
             s.name
         ));
     }
-    total - pending.len()
+    let _ = total;
+    seen
 }
 
 /// What a running claude session puts in its children's environment about itself, as read in one on 2026-11-29
@@ -640,13 +685,14 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             let open = open_sessions();
             let extra = unsaved(&all, &open);
             if json {
+                let names_all = all.clone();
                 let mut rows: Vec<serde_json::Value> = all
                     .iter()
                     .map(|s| {
                         serde_json::json!({
                             "name": s.name, "dir": s.dir, "harness": s.harness, "args": s.args,
-                            "open": is_open(s, &open), "saved": true,
-                            "open_as": opened_as(s, &open).map(|(name, _, _)| name),
+                            "open": is_open(s, &open, &names_all), "saved": true,
+                            "open_as": opened_as(s, &open, &names_all).map(|(name, _, _)| name),
                         })
                     })
                     .collect();
@@ -697,6 +743,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                     .iter()
                     .find(|s| s.name == name)
                     .and_then(|s| s.last_open),
+                opened_pid: None,
             };
             if let Some(why) = refusal(&new) {
                 bail!("{why}");
@@ -755,7 +802,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                 }
                 v
             };
-            open_chosen(&chosen, &open, force, dry_run, &shell)
+            open_chosen(idx, &chosen, &all, &open, force, dry_run, &shell)
         }
         Action::Restore {
             yes,
@@ -782,7 +829,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                     "ninguna sesión guardada se vio abierta en las {hours} h antes del arranque; elige con: sounding sessions open"
                 ));
             }
-            open_chosen(&chosen, &open_now, false, dry_run, &shell)
+            open_chosen(idx, &chosen, &all, &open_now, false, dry_run, &shell)
         }
         Action::Seen => Ok(String::new()),
     }
@@ -790,7 +837,9 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
 
 /// Opens `chosen`, one tab each, saying each step as it happens, and waits for claude to register them.
 fn open_chosen(
+    idx: &Index,
     chosen: &[Saved],
+    saved: &[Saved],
     open: &[Live],
     force: bool,
     dry_run: bool,
@@ -813,7 +862,7 @@ fn open_chosen(
         let mut pending: Vec<Saved> = Vec::new();
         for (i, s) in chosen.iter().enumerate() {
             let at = format!("[{}/{n}] {}", i + 1, s.name);
-            if let Some(live) = opened_as(s, open).filter(|_| !force) {
+            if let Some(live) = opened_as(s, open, saved).filter(|_| !force) {
                 skipped += 1;
                 say(&format!(
                     "{at}: ya está abierta (proceso {}); --force la abre otra vez",
@@ -860,7 +909,18 @@ fn open_chosen(
             return Ok(String::new());
         }
         let waited = pending.len();
-        let registered = wait_registered(pending, &before);
+        let seen = wait_registered(pending, &before);
+        let registered = seen.len();
+        // what `list` reads to know which saved session each new process is (rule 1 of [`match_live`])
+        if !seen.is_empty() {
+            let mut all = load(idx)?;
+            for (name, pid) in &seen {
+                if let Some(s) = all.iter_mut().find(|s| &s.name == name) {
+                    s.opened_pid = Some(*pid);
+                }
+            }
+            store(idx, &all)?;
+        }
         Ok(format!(
             "{tabs} pestañas abiertas; claude registró {registered} de {waited}; {skipped} ya estaban abiertas; {failed} no se abrieron"
         ))
@@ -919,6 +979,7 @@ mod tests {
             harness: harness.to_owned(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             last_open: None,
+            opened_pid: None,
         }
     }
 
@@ -1079,9 +1140,56 @@ mod tests {
             ("docket".to_owned(), 9, String::new()),
         ];
         let prumo = saved("prumo", "claude", &[]);
-        assert_eq!(registered_since(&[9], &now, &prumo).map(|l| l.1), Some(7));
-        assert!(registered_since(&[7, 9], &now, &prumo).is_none());
-        assert!(registered_since(&[], &now, &saved("lastro", "claude", &[])).is_none());
+        assert_eq!(
+            registered_since(&[9], &now, &prumo, &[]).map(|l| l.1),
+            Some(7)
+        );
+        assert!(registered_since(&[7, 9], &now, &prumo, &[]).is_none());
+        assert!(registered_since(&[], &now, &saved("lastro", "claude", &[]), &[]).is_none());
+    }
+
+    #[test]
+    fn open_and_list_name_one_session_alike_when_two_share_its_folder() {
+        // wave 5 item 5.1 (BUG-137): saved `a` and `b` in one folder; `b` was already open, then `a` was opened and
+        // claude registered it under another name. `list` took the first one in the folder (`b`), `open` the new one
+        let mut a = saved("a", "claude", &[]);
+        let mut b = saved("b", "claude", &[]);
+        a.dir = PathBuf::from(r"B:\shared");
+        b.dir = PathBuf::from(r"B:\shared");
+        let open = vec![
+            ("b".to_owned(), 5, r"B:\shared".to_owned()),
+            ("zed".to_owned(), 8, r"B:\shared".to_owned()),
+        ];
+        let all = [a.clone(), b];
+        let names = all.to_vec();
+        let from_open =
+            registered_since(&[5], &open, &a, std::slice::from_ref(&a)).map(|l| l.0.clone());
+        let from_list = opened_as(&a, &open, &names).map(|l| l.0.clone());
+        assert_eq!(from_open.as_deref(), Some("zed"));
+        assert_eq!(from_list, from_open);
+        assert!(table(&all, &open).contains("claude la llama zed"));
+        // Codex review of #139: `a` and `b` both closed in one folder and one live session of another name there:
+        // it is a tie and goes to neither, until `open` recorded the process it saw for one of them
+        let lone = vec![("zed".to_owned(), 8, r"B:\shared".to_owned())];
+        let mut b2 = saved("b", "claude", &[]);
+        b2.dir = PathBuf::from(r"B:\shared");
+        let both = [a.clone(), b2.clone()];
+        assert!(opened_as(&a, &lone, &both).is_none());
+        assert!(opened_as(&b2, &lone, &both).is_none());
+        assert_eq!(unsaved(&both, &lone).len(), 1);
+        a.opened_pid = Some(8);
+        let both = [a.clone(), b2.clone()];
+        assert_eq!(opened_as(&a, &lone, &both).map(|l| l.1), Some(8));
+        assert!(opened_as(&b2, &lone, &both).is_none());
+        assert!(unsaved(&both, &lone).is_empty());
+        // a process `a` recorded is never `b`'s; two opened at once in one folder are a tie; one opened alone gets it
+        assert!(registered_since(&[], &lone, &b2, &both).is_none());
+        let fresh = [saved("a", "claude", &[]), b2.clone()].map(|mut s| {
+            s.dir = PathBuf::from(r"B:\shared");
+            s
+        });
+        assert!(registered_since(&[], &lone, &fresh[0], &fresh).is_none());
+        assert!(registered_since(&[], &lone, &fresh[0], &fresh[..1]).is_some());
     }
 
     #[test]
@@ -1096,8 +1204,8 @@ mod tests {
                 "b:/somewhere/A folder/".to_owned(),
             ),
         ];
-        assert_eq!(opened_as(&s, &open).map(|l| l.1), Some(7));
-        assert_eq!(registered_since(&[9], &open, &s).map(|l| l.1), Some(7));
+        assert_eq!(opened_as(&s, &open, &[]).map(|l| l.1), Some(7));
+        assert_eq!(registered_since(&[9], &open, &s, &[]).map(|l| l.1), Some(7));
         let all = [s];
         assert!(table(&all, &open).contains("abierta"));
         assert!(table(&all, &open).contains("claude la llama some-other-name"));
@@ -1105,7 +1213,7 @@ mod tests {
             unsaved(&all, &open),
             [("docket".to_owned(), r"B:\other".to_owned())]
         );
-        assert!(opened_as(&saved("prumo", "codex", &[]), &open).is_none());
+        assert!(opened_as(&saved("prumo", "codex", &[]), &open, &[]).is_none());
     }
 
     #[test]

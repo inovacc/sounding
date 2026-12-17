@@ -249,7 +249,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** the name `sessions open` prints after «claude la llama» is the one `sessions list` prints for that session; checked by the two proofs.
 * **Real data:** live: `sessions` reads claude's own registry, which cannot be copied. The act of 5.1 opens one saved session in a Windows Terminal tab, in a folder where another claude session is already live, and the session closes that tab after the read. The inputs are read first with the installed `sounding sessions list`: it prints each saved session with its folder and whether it is open; the session to open is a closed one whose folder is that of a line that says `abierta`. With none at that moment, the proof waits for one. Item 5.2 only reads.
 * **Needs the operator:** nothing
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at f881e9a, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), two passes: one MAJOR fixed (one live session counted for two saved sessions sharing a folder); one MINOR left in the pull request (`open` reloads and stores the whole saved list, the same read-modify-write `note_open` already does)
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -260,13 +260,15 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 5.1 | - | - | - | open |
-| 5.2 | - | - | - | open |
+| 5.1 | installed `sounding sessions list` at 2026-12-17 13:55: no closed saved session shares its folder with a live one, so the reproduction is the test: `list` took the first live session in the folder, `open` the new one | `sessions.rs` `open_and_list_name_one_session_alike_when_two_share_its_folder`, yes (:1138) | waiting: a closed saved session whose folder holds a live claude session (none at 13:55) | built |
+| 5.2 | installed `sounding sessions list` at 2026-12-17 13:55: no line says `claude la llama` (every open saved session is registered under its own name) | - | waiting: a saved session open under another name (none at 13:55) | waiting |
 
 **Amendments to wave 5**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | One function, `match_live`, decides for `list` and `open`: the live session under the saved name, else one in its folder whose name is not another saved session's | The cause the wave read in the code: with two sessions in one folder `list` took the first, `open` the new one |
+| 2026-12-17 | `sessions open` records the process claude registered (`opened_pid`), and `match_live` reads it first; a live session in a folder two saved sessions share, with no record and no name of theirs, goes to neither (Codex review of #139) | One live session counted for both saved sessions, and `open` of the other skipped it as already open |
 
 ### Wave 6: `janitor` counts what it did not do and lists what it has just deleted
 
