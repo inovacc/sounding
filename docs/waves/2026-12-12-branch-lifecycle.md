@@ -268,6 +268,7 @@ outside this machine unless a wave says so.
 | Date | What changed | Why |
 |---|---|---|
 | 2026-12-17 | One function, `match_live`, decides for `list` and `open`: the live session under the saved name, else one in its folder whose name is not another saved session's | The cause the wave read in the code: with two sessions in one folder `list` took the first, `open` the new one |
+| 2026-12-17 | `sessions open` records the process claude registered (`opened_pid`), and `match_live` reads it first; a live session in a folder two saved sessions share, with no record and no name of theirs, goes to neither (Codex review of #139) | One live session counted for both saved sessions, and `open` of the other skipped it as already open |
 
 ### Wave 6: `janitor` counts what it did not do and lists what it has just deleted
 
