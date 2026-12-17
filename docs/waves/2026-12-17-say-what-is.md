@@ -138,7 +138,7 @@ command while this file was written: a fact about today, not a proof.
 * **Done-signal:** `S status B:\platform\inovacc-core\warden` names `crates/safe/upstream` as unreadable instead of counting `crates/safe`, or the Before records that the ownership is not the cause; `S feature x --repo B:\platform --kind docs --check` names the folder and its other owner instead of libgit2's words.
 * **Real data:** read only: `B:\platform\inovacc-core\warden`, whose `crates\safe\upstream` another account owns, and `B:\platform` (same owner, `S-1-5-21-1848885711-…-1001`, `Get-Acl` 2026-12-17), with `SOUNDING_DB=<scratch>\w2\live.sqlite` and `S projects --set-home B:\platform` written only into that index.
 * **Needs the operator:** nothing to run; decision 9 is his, default taken.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 92134f0, run by the session (self-verified, same-model: 31 suites, 576 passed, 0 failed) · **Judge:** Codex at 92134f0: one UNFALSIFIABLE (2.1's Before cell was completed after its first commit: the Before line `1	1	crates/safe` stayed as first written, the falsification was added as the item's "reproduce" step, d595c1d), CLEAN otherwise
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -149,13 +149,14 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | open |
-| 2.2 | - | - | - | open |
+| 2.1 | `S-before` (d260522): `S status B:\platform\inovacc-core\warden` → `1	1	crates/safe` (exit 0); git itself in warden: `git status --porcelain` prints nothing, `git submodule status --recursive` reads `crates/safe/upstream` at 9b4632a8. Falsification (experimental builds, reverted): libgit2's delta is «Modified crates/safe old=78251b48… new=78251b48…» (equal ids, `carried=false` before the change); opening `crates/safe/upstream` with owner validation on → «Err(Owner, … is not owned by current user)»; (a) owner guard held through `worktree_diff` → `status` prints nothing; (b) `carried` applied, guard not held → `status` prints nothing; (c) with the guard held, `upstream` opens. Cause: inside the diff libgit2 opens the nested submodule with validation on, fails on its owner and reports the parent gitlink as Modified at its recorded commit; `worktree_diff` counted it where `dirty_count` drops it | `crates/git/src/lib.rs:1535` `worktree_diff_leaves_out_a_submodule_at_its_recorded_commit_with_a_change_of_its_own` · yes («the change is the submodule's own, listed: ["mod"]») | `S` at c43dd76, read only: `S status B:\platform\inovacc-core\warden` → no output, exit 0 (no line `crates/safe`, as `git status --porcelain`) | proven |
+| 2.2 | `S feature x --repo B:\platform --kind docs --check` → «error: repository path 'B:/platform' is not owned by current user; class=Config (7); code=Owner (-36)» (exit 1) | `crates/project/src/worktree.rs:1676` `a_folder_another_windows_account_owns_is_named_with_the_two_ways_to_use_it` · yes (panicked on the «es de otra cuenta de Windows» assertion with a stub) | `S` at c43dd76, read only: «error: B:\platform es de otra cuenta de Windows, no de dyamm: git no la abre. Para usarla: `git config --global --add safe.directory B:/platform`, o tomar la propiedad de la carpeta» (exit 1) | proven |
 
 **Amendments to wave 2**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 2.1's change is only `worktree_diff` applying `carried` (7834992); no «no se pudo leer el submódulo» line, no `update_base` line; the expected After line becomes: `S status B:\platform\inovacc-core\warden` prints no line `crates/safe` (as `git status --porcelain`, which prints nothing) | The falsification (Before cell) shows the owner refusal happens only inside libgit2's diff, where validation is back on; Sounding's own open, under its guard, reads `crates/safe/upstream`. A line for an unreadable submodule would have no case that triggers it on this machine, so it is not written; the ownership itself stays the operator's (decision 9) |
 
 ### Wave 3: a long command says nothing while it runs
 

@@ -155,6 +155,10 @@ pub enum ProjectError {
     },
     #[error(transparent)]
     Git(#[from] git2::Error),
+    /// The repository's folder belongs to another Windows account, so git refuses it (libgit2 code `Owner`). Holds
+    /// the text naming the folder and the two ways to use it.
+    #[error("{0}")]
+    OtherOwner(String),
     /// A folder a worktree record names is not provably that worktree: it is not removed. Holds the reason.
     #[error("{0}")]
     NotThisWorktree(String),

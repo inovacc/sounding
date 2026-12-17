@@ -25,13 +25,32 @@ pub const MAX_OPEN: usize = 3;
 /// # Errors
 /// Fails when `path` is in no repository.
 pub fn main_repository(path: &Path) -> Result<Repository, ProjectError> {
-    let repo = Repository::discover(path)?;
+    let repo = Repository::discover(path).map_err(|e| {
+        if e.code() == git2::ErrorCode::Owner {
+            let user = std::env::var("USERNAME").ok();
+            ProjectError::OtherOwner(other_owner_message(path, user.as_deref()))
+        } else {
+            ProjectError::Git(e)
+        }
+    })?;
     if repo.is_worktree() {
         let common = repo.commondir().to_path_buf();
         let top = common.parent().unwrap_or(&common).to_path_buf();
         return Ok(Repository::open(top)?);
     }
     Ok(repo)
+}
+
+/// The text for a folder another Windows account owns (BUG-87, wave 2 item 2.2): names the folder, the account and
+/// the two ways to use it. `user` is the current account's name, `None` when it is not known.
+pub(crate) fn other_owner_message(folder: &Path, user: Option<&str>) -> String {
+    let shown = folder.display().to_string();
+    let slashed = shown.replace('\\', "/");
+    let who = user.map_or_else(|| "esta cuenta".to_string(), str::to_string);
+    format!(
+        "{shown} es de otra cuenta de Windows, no de {who}: git no la abre. Para usarla: \
+         `git config --global --add safe.directory {slashed}`, o tomar la propiedad de la carpeta"
+    )
 }
 
 /// How [`base_choice`] found the base.
@@ -1651,6 +1670,30 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).expect("mkdir");
         d
+    }
+
+    #[test]
+    fn a_folder_another_windows_account_owns_is_named_with_the_two_ways_to_use_it() {
+        // wave 2 item 2.2 (BUG-87): libgit2's text for code Owner, built the way libgit2 builds it
+        let e = git2::Error::new(
+            git2::ErrorCode::Owner,
+            git2::ErrorClass::Config,
+            "repository path 'B:/platform' is not owned by current user",
+        );
+        assert_eq!(e.code(), git2::ErrorCode::Owner);
+        let text = other_owner_message(Path::new(r"B:\platform"), Some("dyamm"));
+        assert!(
+            text.contains(r"B:\platform es de otra cuenta de Windows, no de dyamm"),
+            "{text}"
+        );
+        assert!(
+            text.contains("`git config --global --add safe.directory B:/platform`"),
+            "{text}"
+        );
+        assert!(text.contains("tomar la propiedad de la carpeta"), "{text}");
+        let anon = other_owner_message(Path::new(r"B:\platform"), None);
+        assert!(anon.contains("no de esta cuenta"), "{anon}");
+        assert!(!text.contains("class=Config"), "{text}");
     }
 
     #[test]

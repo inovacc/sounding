@@ -1532,6 +1532,19 @@ mod tests {
     }
 
     #[test]
+    fn worktree_diff_leaves_out_a_submodule_at_its_recorded_commit_with_a_change_of_its_own() {
+        let (parent, sub) = with_submodule("status-sub");
+        fs::write(sub.join("s.txt"), "changed\n").expect("write");
+        let listed = diff::worktree_diff(&parent, diff::DiffLimits::default()).expect("diff");
+        let paths: Vec<&str> = listed.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(
+            paths.is_empty(),
+            "the change is the submodule's own, listed: {paths:?}"
+        );
+        let _ = fs::remove_dir_all(parent.parent().expect("above"));
+    }
+
+    #[test]
     fn a_file_only_line_ending_conversion_would_change_is_not_uncommitted_work() {
         let dir = scratch("eol-only");
         let repo = Repository::init(&dir).expect("init");
