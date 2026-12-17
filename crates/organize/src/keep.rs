@@ -536,7 +536,7 @@ impl Ctx<'_> {
         let lost: Vec<String> = tree
             .ignored
             .iter()
-            .filter(|p| !regenerable(p))
+            .filter(|p| !regenerable_in(root, p))
             // an ignored file the home's commit of the copy's work holds with the same bytes (BUG-99)
             .filter(|p| !held_ignored.iter().any(|h| h == p.trim_end_matches('/')))
             .cloned()
@@ -1153,6 +1153,69 @@ fn regenerable(path: &str) -> bool {
         .is_some_and(|(_, ext)| REGENERABLE_EXT.contains(&ext))
 }
 
+/// [`regenerable`], or an ignored folder under `root` that a build makes beside its marker (BUG-97): a folder whose
+/// files are all compiled classes; `target-*` beside a `Cargo.toml`; `.astro` beside an `astro.config.*`; an empty
+/// folder. A jar is not judged here: an ignored jar may be one put there by hand (BUG-171).
+fn regenerable_in(root: &Path, path: &str) -> bool {
+    if regenerable(path) {
+        return true;
+    }
+    let rel = path.trim_end_matches(['/', '\\']);
+    let full = root.join(rel);
+    if !fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let name = full
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let beside = |marker: &dyn Fn(&str) -> bool| {
+        full.parent()
+            .and_then(|p| fs::read_dir(p).ok())
+            .is_some_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| marker(&e.file_name().to_string_lossy().to_lowercase()))
+            })
+    };
+    if name.starts_with("target-") && beside(&|n| n == "cargo.toml") {
+        return true;
+    }
+    if name == ".astro" && beside(&|n| n.starts_with("astro.config.")) {
+        return true;
+    }
+    // every file below, by extension: none (an empty folder) or only compiled classes
+    let mut files = Vec::new();
+    if !files_under(&full, &mut files) {
+        return false;
+    }
+    files.iter().all(|f| {
+        f.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("class"))
+    })
+}
+
+/// Pushes every file below `dir` into `out`; false when a folder cannot be read or a link is met (it is not judged).
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for e in entries.flatten() {
+        let Ok(t) = e.file_type() else { return false };
+        if t.is_symlink() {
+            return false;
+        }
+        if t.is_dir() {
+            if !files_under(&e.path(), out) {
+                return false;
+            }
+        } else {
+            out.push(e.path());
+        }
+    }
+    true
+}
+
 fn sample(names: &[String]) -> String {
     let mut s = names
         .iter()
@@ -1204,5 +1267,46 @@ mod tests {
         assert!(regenerable("logs/run.log"));
         assert!(!regenerable(".env"));
         assert!(!regenerable("data/clients.db"));
+    }
+
+    #[test]
+    fn build_output_beside_its_marker_is_regenerable_and_lookalikes_are_not() {
+        let root = std::env::temp_dir().join(format!("sounding-regen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mk = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().expect("parent")).expect("dir");
+            fs::write(p, text).expect("write");
+        };
+        // compiled classes, wherever they sit
+        mk("hacks/m/java6-classes/a/B.class", "x");
+        mk("hacks/m/java6-classes/a/C.class", "x");
+        // a folder named like output that holds a source file
+        mk("lib/classes/Main.java", "x");
+        mk("lib/classes/Main.class", "x");
+        // target-* beside its Cargo.toml, and one with no Cargo.toml
+        mk("rs/Cargo.toml", "x");
+        mk("rs/target-x/debug/a.rlib", "x");
+        mk("other/target-x/debug/a.rlib", "x");
+        // .astro beside astro.config.mjs
+        mk("site/astro.config.mjs", "x");
+        mk("site/.astro/types.d.ts", "x");
+        // an empty folder
+        fs::create_dir_all(root.join(".worktrees")).expect("empty");
+        // a jar is not judged here (BUG-171)
+        mk("modernlink.jar", "x");
+
+        assert!(regenerable_in(&root, "hacks/m/java6-classes/"));
+        assert!(!regenerable_in(&root, "lib/classes/"));
+        assert!(regenerable_in(&root, "rs/target-x/"));
+        assert!(!regenerable_in(&root, "other/target-x/"));
+        assert!(regenerable_in(&root, "site/.astro/"));
+        assert!(regenerable_in(&root, ".worktrees/"));
+        assert!(!regenerable_in(&root, "modernlink.jar"));
+        assert!(
+            regenerable_in(&root, "target/"),
+            "the name rule still holds"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
