@@ -176,9 +176,9 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | open |
-| 3.2 | - | - | - | open |
-| 3.3 | - | - | - | open |
+| 3.1 | `S-before` (6d66dea): `S scan D:\extract-d7z` (4 entries) stopped by `timeout 300` → exit 124 after 300 s, stdout and stderr both empty: the stall reproduced, no stage named | - | - | open |
+| 3.2 | `S scan D:\repos\inovacc` into `plan.sqlite` (178 s), then `S plan --dest <scratch>\w3\dest --json` → exit 0 in 1 s, 78 items, stderr empty | - | - | open |
+| 3.3 | `S states <scratch>\w3\no-such-folder` → «0 indexados, 0 sin poder leer» and every category 0, exit 0, 1 s on the isolated index | - | - | open |
 
 **Amendments to wave 3**
 
