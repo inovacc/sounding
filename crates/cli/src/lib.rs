@@ -830,11 +830,44 @@ fn scan_depth(depth: usize) -> usize {
 
 /// What one repository of a scan came to.
 pub enum RepoEvent<'a> {
+    /// The search for repositories under this folder starts (before `git::discover`, which reports nothing itself).
+    Searching(&'a Path),
+    /// The search ended with this many repositories.
+    Found(usize),
+    /// One repository was read: `(done, total, root)`, `done` counting from 1.
+    Reading(usize, usize, &'a Path),
     Indexed(&'a domain::RepoSnapshot),
     /// A folder with a `.git` that could not be read: recorded in the index with its state, not imported.
     Unreadable(&'a Path, &'a domain::Unreadable),
     /// Read or saved wrongly for a reason that is not a state of the `.git`.
     Failed(&'a Path, String),
+}
+
+/// Starts the thread that says, every `interval` until `stop` is sent to (or its sender dropped), that the search of
+/// `path` is still running: «la búsqueda sigue en <path> desde hace <s> s». `git::discover` is a walk with no
+/// callback, so while it blocks this is the only sign of life (BUG-96). Join the handle after sending the stop.
+pub fn spawn_search_timer<W>(
+    interval: std::time::Duration,
+    mut writer: W,
+    path: PathBuf,
+    stop: std::sync::mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<()>
+where
+    W: std::io::Write + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        // A message, or the sender dropped, is the stop; only a full interval with neither is a line.
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(interval) {
+            let _ = writeln!(
+                writer,
+                "la búsqueda sigue en {} desde hace {} s",
+                path.display(),
+                started.elapsed().as_secs()
+            );
+            let _ = writer.flush();
+        }
+    })
 }
 
 /// What a scan did, in counts.
@@ -861,15 +894,19 @@ pub fn scan_into(
     limits: git::ScanLimits,
     on_repo: &mut dyn FnMut(RepoEvent<'_>),
 ) -> Result<ScanOutcome> {
+    on_repo(RepoEvent::Searching(path));
     let roots = git::discover(path, scan_depth(depth))
         .with_context(|| format!("searching {}", path.display()))?;
+    on_repo(RepoEvent::Found(roots.len()));
     let mut out = ScanOutcome {
         found: roots.len(),
         ..ScanOutcome::default()
     };
+    let total = roots.len();
     let mut stored = Ok(());
-    read_many(&roots, READERS, limits, &mut |_, root, read| {
+    read_many(&roots, READERS, limits, &mut |done, root, read| {
         if stored.is_ok() {
+            on_repo(RepoEvent::Reading(done, total, root));
             stored = store_read(idx, root, &read, &mut out);
             report_read(root, &read, on_repo);
         }
@@ -2068,7 +2105,29 @@ fn execute(cli: Cli) -> Result<()> {
                 return scan_from_almanac(&mut idx, &drive, limits, &db);
             }
             let path = path.context("indica una carpeta o --from-almanac <unidad>")?;
-            let outcome = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
+            // The timer runs from `Searching` to `Found`; an error inside the walk stops it after `scan_into` returns.
+            let mut timer: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)> =
+                None;
+            let scanned = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
+                RepoEvent::Searching(p) => {
+                    eprintln!("buscando repositorios en {}", p.display());
+                    let (stop, rx) = std::sync::mpsc::channel();
+                    let handle = spawn_search_timer(
+                        std::time::Duration::from_secs(10),
+                        std::io::stderr(),
+                        p.to_path_buf(),
+                        rx,
+                    );
+                    timer = Some((stop, handle));
+                }
+                RepoEvent::Found(n) => {
+                    if let Some((stop, handle)) = timer.take() {
+                        let _ = stop.send(());
+                        let _ = handle.join();
+                    }
+                    eprintln!("{n} repositorios encontrados");
+                }
+                RepoEvent::Reading(i, n, root) => eprintln!("[{i}/{n}] {}", root.display()),
                 RepoEvent::Indexed(snap) => println!(
                     "ok    {}  head={}  commits={}{}  files={}  refs={}",
                     snap.root.display(),
@@ -2085,7 +2144,12 @@ fn execute(cli: Cli) -> Result<()> {
                     u.detail
                 ),
                 RepoEvent::Failed(root, error) => println!("fail  {}  {error}", root.display()),
-            })?;
+            });
+            if let Some((stop, handle)) = timer.take() {
+                let _ = stop.send(());
+                let _ = handle.join();
+            }
+            let outcome = scanned?;
             if outcome.found == 0 {
                 anyhow::bail!("no git repository at or under {}", path.display());
             }
@@ -3206,5 +3270,105 @@ mod tests {
             assert_eq!(s.counts[k], n, "{k}: {s:?}");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scan_into_names_its_stages_in_order() {
+        let dir = tree("stages");
+        for name in ["one", "two"] {
+            let root = dir.join(name);
+            fs::create_dir_all(&root).expect("mkdir");
+            let repo = Repository::init(&root).expect("init");
+            commit(&repo, &root, "a.txt", "1\n", 1_000);
+        }
+        let mut idx = Index::open_in_memory().expect("index");
+        let mut seen: Vec<String> = Vec::new();
+        scan_into(
+            &mut idx,
+            &dir,
+            3,
+            git::ScanLimits::default(),
+            &mut |e| match e {
+                RepoEvent::Searching(p) => seen.push(format!("searching {}", p.display())),
+                RepoEvent::Found(n) => seen.push(format!("found {n}")),
+                RepoEvent::Reading(i, n, _) => seen.push(format!("reading {i}/{n}")),
+                _ => {}
+            },
+        )
+        .expect("scan");
+        assert_eq!(
+            seen,
+            [
+                format!("searching {}", dir.display()),
+                "found 2".to_owned(),
+                "reading 1/2".to_owned(),
+                "reading 2/2".to_owned()
+            ]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A writer the test can read while the timer thread still owns it.
+    #[derive(Clone, Default)]
+    struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Shared {
+        fn lines(&self) -> usize {
+            String::from_utf8_lossy(&self.0.lock().expect("lock"))
+                .lines()
+                .filter(|l| l.starts_with("la búsqueda sigue en "))
+                .count()
+        }
+    }
+
+    #[test]
+    fn search_timer_speaks_while_the_walk_blocks_and_stops_when_told() {
+        let out = Shared::default();
+        let (stop, rx) = std::sync::mpsc::channel();
+        let handle = spawn_search_timer(
+            std::time::Duration::from_millis(50),
+            out.clone(),
+            PathBuf::from("X:/somewhere"),
+            rx,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.send(()).expect("stop");
+        handle.join().expect("timer ends cleanly");
+        let at_stop = out.lines();
+        assert!(
+            at_stop >= 1,
+            "no «la búsqueda sigue en» line before the stop"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(out.lines(), at_stop, "the timer wrote after the stop");
+        assert!(
+            String::from_utf8_lossy(&out.0.lock().expect("lock"))
+                .contains("la búsqueda sigue en X:/somewhere desde hace ")
+        );
+    }
+
+    #[test]
+    fn search_timer_is_silent_when_stopped_before_the_first_interval() {
+        let out = Shared::default();
+        let (stop, rx) = std::sync::mpsc::channel();
+        let handle = spawn_search_timer(
+            std::time::Duration::from_secs(30),
+            out.clone(),
+            PathBuf::from("X:/somewhere"),
+            rx,
+        );
+        stop.send(()).expect("stop");
+        handle.join().expect("timer ends cleanly");
+        assert_eq!(out.lines(), 0);
     }
 }
