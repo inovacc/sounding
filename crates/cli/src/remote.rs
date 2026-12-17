@@ -170,7 +170,8 @@ pub fn remote_names(repos: &[String]) -> Result<Vec<String>, String> {
         .iter()
         .map(|r| {
             let path = std::path::Path::new(r);
-            if !path.is_dir() {
+            // Codex review of #129: `<org>/<repo>` is a name even when a folder of that name sits in the current one
+            if is_repo_name(r) || !path.is_dir() {
                 return Ok(r.clone());
             }
             let repo = project::worktree::main_repository(path)
@@ -186,6 +187,17 @@ pub fn remote_names(repos: &[String]) -> Result<Vec<String>, String> {
             }
         })
         .collect()
+}
+
+/// `<org>/<repo>`: two non-empty parts, one `/`, no `\`, no `:` and neither part `.` or `..`.
+fn is_repo_name(s: &str) -> bool {
+    !s.contains(['\\', ':'])
+        && s.split_once('/').is_some_and(|(o, r)| {
+            !o.is_empty()
+                && !r.is_empty()
+                && !r.contains('/')
+                && ![o, r].iter().any(|p| *p == "." || *p == "..")
+        })
 }
 
 /// Runs the inventory over `repos` and `orgs`; a repository that fails is named and the others go on.
@@ -699,5 +711,24 @@ mod tests {
         let err = remote_names(&[other.to_string_lossy().into_owned()]).expect_err("refused");
         assert!(err.contains("GitHub"), "{err}");
         let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn an_org_slash_repo_is_a_name_and_a_path_is_not() {
+        assert!(super::is_repo_name("acme/app"));
+        for p in [
+            "C:\\Users\\x\\.claude",
+            "./app",
+            "../acme",
+            "/abs/path",
+            "acme/app/sub",
+            "app",
+            "B:/x/y",
+        ] {
+            assert!(!super::is_repo_name(p), "{p}");
+        }
     }
 }
