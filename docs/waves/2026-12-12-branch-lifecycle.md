@@ -202,16 +202,19 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | open |
-| 3.2 | - | - | - | open |
-| 3.3 | - | - | - | open |
-| 3.4 | - | - | - | open |
-| 3.5 | - | - | - | open |
+| 3.1 | installed build: `carpeta se queda, rama se queda` … `tiene archivos que git ignora y ningún build rehace (lumi/core/web/page/dist/, lumi/core/web/panel/dist/, lumi/core/web/tokens/dist/)` | `worktree.rs` `a_folder_the_packages_build_script_writes_is_rebuildable`, yes | wave build: `inovacc-shared_specs_dist-a: carpeta quitada, rama se queda` (the branch holds feat/harness-learning's 369 commits) | proven |
+| 3.2 | installed build: `inovacc-core_billing_scripts-a: carpeta quitada, rama docs/scripts-a borrada` | - (the BUG-151 change, `worktree.rs:805-810`) | the Before line | already built |
+| 3.3 | installed build after `pnpm build` and `pnpm build:watchers` (dist/, node_modules/, src-tauri/watchers-dist/; no companion-dist was written): `inovacc-shared_specs_dist-b: carpeta quitada, rama se queda` | - | the Before line | already built |
+| 3.4 | - | - | (1) casement after `pnpm build`, `pnpm build:watchers` and the copy of `src-tauri/gen`: `inovacc_casement_dist-c: carpeta quitada, rama docs/dist-c borrada`; (2) sounding after `npm run build --prefix ui` and the copy of `crates/app/gen`: `inovacc_sounding_dist-e: carpeta quitada, rama docs/dist-e borrada` (installed build) | proven |
+| 3.5 | - | - | after `npx wrangler dev` in `workers/core` answered `Ready on http://127.0.0.1:8799` and was stopped (`build/`, `.wrangler/` written): `inovacc-core_connect_dist-d: carpeta quitada, rama docs/dist-d borrada` (installed build) | proven |
 
 **Amendments to wave 3**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 3.2 and 3.3 are proofs: the Before run already removed the folder | The items' own rule (3.3), and the BUG-151 change for 3.2 |
+| 2026-12-17 | The scratch homes are full clones from GitHub, not from `B:\platform` | `B:\platform\inovacc-shared\specs` is owned by another Windows account (git: dubious ownership), and libgit2 cannot read a partial clone |
+| 2026-12-17 | `pnpm install --frozen-lockfile` in browser-host exited 1 (`pnpm approve-builds` for dependency scripts); `node_modules` was installed and both builds exited 0 | Recorded, not a defect of Sounding |
 
 ### Wave 4: the two commands that end a branch stop at what they do not find
 
