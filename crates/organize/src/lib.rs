@@ -9,6 +9,7 @@ mod group;
 mod intake;
 mod keep;
 mod map;
+mod place;
 mod plan;
 mod recover;
 mod reftable;
@@ -28,6 +29,7 @@ pub use intake::{
 };
 pub use keep::{ACTIVE_DAYS, Fate, Judged, Keep, keep, moving_out, reason_kind};
 pub use map::{Area, DriveMap, Place, Placed, map};
+pub use place::{git_tree_holding, holds_git_tree, refusal};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
     join, plan, plan_into, plan_into_home, plan_under, plan_with,

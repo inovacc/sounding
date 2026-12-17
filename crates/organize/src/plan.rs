@@ -366,10 +366,12 @@ fn related(rows: Vec<RepositoryRow>, folder: &Path) -> Vec<RepositoryRow> {
 pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan, OrganizeError> {
     // A folder that is no longer on disk (moved or removed since it was indexed) is not a source: nothing can be read
     // from it. Operator, 2026-11-13: D:\Github and Downloads\mirror were moved under D:\repos\_origen and indexed there.
+    // BUG-9: nor is a folder that no longer holds a Git tree (its contents were moved away after the scan): reading it
+    // would fail with «is not a git repository».
     let rows: Vec<_> = index
         .repositories()?
         .into_iter()
-        .filter(|r| Path::new(&r.root).exists())
+        .filter(|r| Path::new(&r.root).exists() && crate::place::holds_git_tree(Path::new(&r.root)))
         .collect();
     let loaded;
     let opts = if opts.homes.is_empty() {
@@ -539,6 +541,21 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 &format!("estado desconocido: {}", u.detail),
             ),
         });
+    }
+
+    // BUG-111, BUG-112: a target that would be created below a link out of its root, or inside another Git tree, is a
+    // conflict: nothing is written for it.
+    for item in &mut items {
+        let creates = item.action == Action::Create
+            || (item.action == Action::Recoverable && item.target.is_some());
+        let Some(target) = item.target.as_deref().filter(|_| creates) else {
+            continue;
+        };
+        let org = item.org.clone().unwrap_or_default();
+        let root = opts.root_for(dest, &org);
+        if let Some(reason) = crate::place::refusal(root, Path::new(target), true) {
+            *item = conflict(item.clone(), reason);
+        }
     }
 
     items.sort_by(|a, b| {
