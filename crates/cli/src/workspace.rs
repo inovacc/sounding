@@ -50,6 +50,57 @@ pub fn resolve_repo(home: Option<&Path>, given: Option<&str>) -> Result<PathBuf>
     }
 }
 
+/// [`resolve_repo`], and when `<org>/<repo>` is not under the home, the places the index has a repository of that
+/// origin are named with the `sounding move` that brings it home (BUG-162: only «no existe …» was said while the index
+/// knew `D:\repos\inovacc\notch`). A clone outside the home is not used: branches and worktrees live in the home.
+///
+/// # Errors
+/// As [`resolve_repo`].
+pub fn resolve_repo_known(
+    idx: &index::Index,
+    home: Option<&Path>,
+    given: Option<&str>,
+) -> Result<PathBuf> {
+    let err = match resolve_repo(home, given) {
+        Ok(p) => return Ok(p),
+        Err(e) => e,
+    };
+    let (Some(home), Some((org, repo))) = (
+        home,
+        given.map(str::trim).and_then(|g| g.split_once(['/', '\\'])),
+    ) else {
+        return Err(err);
+    };
+    // Codex review of #132: an index that cannot be read is said, not taken as «not there»
+    let rows = match idx.repositories() {
+        Ok(rows) => rows,
+        Err(e) => bail!("{err:#}; el índice no se pudo leer para buscarlo: {e}"),
+    };
+    let elsewhere: Vec<String> = rows
+        .into_iter()
+        .filter(|r| r.linked_worktree != Some(true) && Path::new(&r.root).is_dir())
+        .filter(|r| {
+            r.origin
+                .as_deref()
+                .and_then(domain::origin::normalize_origin)
+                .is_some_and(|k| {
+                    k.host == "github.com"
+                        && k.org.eq_ignore_ascii_case(org)
+                        && k.repo.eq_ignore_ascii_case(repo)
+                })
+        })
+        .map(|r| r.root)
+        .collect();
+    if elsewhere.is_empty() {
+        return Err(err);
+    }
+    bail!(
+        "{err:#}; el índice lo tiene en {}: `sounding move <carpeta> --dest {}` lo trae a tu carpeta de proyectos",
+        elsewhere.join(", "),
+        home.display()
+    )
+}
+
 /// What `sounding feature` was asked besides the repository and the name.
 #[derive(Clone, Copy)]
 pub struct FeatureAsk<'a> {
@@ -2179,6 +2230,32 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).expect("mkdir");
         d
+    }
+
+    #[test]
+    fn an_org_repo_outside_the_home_is_named_where_the_index_has_it() {
+        // BUG-162: `--repo inovacc/notch` said only «no existe B:\platform\inovacc\notch» while the index knew
+        // D:\repos\inovacc\notch
+        let base = scratch("repo-hint");
+        let home = base.join("home");
+        fs::create_dir_all(&home).expect("home");
+        let elsewhere = base.join("repos").join("inovacc").join("notch");
+        let r = init(&elsewhere, "main");
+        commit(&r, &elsewhere, "a.txt");
+        r.remote("origin", "git@github.com:inovacc/notch.git")
+            .expect("origin");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let snap = git::snapshot(&elsewhere, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&snap).expect("save");
+        let err = resolve_repo_known(&idx, Some(&home), Some("inovacc/notch"))
+            .expect_err("not used from outside the home");
+        let text = format!("{err:#}");
+        assert!(text.contains(&elsewhere.display().to_string()), "{text}");
+        assert!(text.contains("sounding move"), "{text}");
+        // one the index does not know keeps the plain answer
+        let err = resolve_repo_known(&idx, Some(&home), Some("inovacc/other")).expect_err("absent");
+        assert!(!format!("{err:#}").contains("sounding move"));
+        let _ = fs::remove_dir_all(base);
     }
 
     fn init(dir: &Path, head: &str) -> git2::Repository {

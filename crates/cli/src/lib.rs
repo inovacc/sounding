@@ -1744,6 +1744,8 @@ fn execute(cli: Cli) -> Result<()> {
             owner,
         } => {
             let home = newproject::home(&db, None).ok();
+            // a repository the index has outside the home is named before anything is done (BUG-162)
+            workspace::resolve_repo_known(&idx, home.as_deref(), repo.as_deref())?;
             let kind = match kind {
                 Some(k) => k,
                 None => {
@@ -1796,7 +1798,7 @@ fn execute(cli: Cli) -> Result<()> {
             let home = newproject::home(&db, None).ok();
             let label = match repo.as_deref() {
                 Some(r) => {
-                    let path = workspace::resolve_repo(home.as_deref(), Some(r))?;
+                    let path = workspace::resolve_repo_known(&idx, home.as_deref(), Some(r))?;
                     let main = project::worktree::main_repository(&path)?;
                     Some(workspace::workstream_repo(home.as_deref(), &main)?)
                 }
