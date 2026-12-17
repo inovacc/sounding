@@ -87,7 +87,7 @@ pub fn range_diff(
     opts.context_lines(3);
     let mut diff = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
-    let (files, files_truncated) = read_files(&diff, limits)?;
+    let (files, files_truncated) = read_files(&diff, limits, |_| true)?;
 
     Ok(CommitDiff {
         commit: c.id().to_string(),
@@ -113,7 +113,8 @@ pub fn worktree_diff(path: &Path, limits: DiffLimits) -> Result<WorktreeDiff, Gi
     let head_tree = head.as_ref().map(|c| c.tree()).transpose()?;
 
     let diff = worktree_changes(&repo, head_tree.as_ref())?;
-    let (files, files_truncated) = read_files(&diff, limits)?;
+    let workdir = repo.workdir();
+    let (files, files_truncated) = read_files(&diff, limits, |d| carried(d, workdir))?;
 
     Ok(WorktreeDiff {
         head: head.map(|c| c.id().to_string()),
@@ -242,10 +243,17 @@ pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> 
 
 /// Every file of `diff`, up to the limit, with its counts and hunks; the flag
 /// says whether files were left out.
-fn read_files(diff: &Diff<'_>, limits: DiffLimits) -> Result<(Vec<FileDiff>, bool), GitError> {
-    let total = diff.deltas().len();
+fn read_files(
+    diff: &Diff<'_>,
+    limits: DiffLimits,
+    keep: impl Fn(&git2::DiffDelta<'_>) -> bool,
+) -> Result<(Vec<FileDiff>, bool), GitError> {
+    let kept: Vec<usize> = (0..diff.deltas().len())
+        .filter(|&i| diff.get_delta(i).is_some_and(|d| keep(&d)))
+        .collect();
+    let total = kept.len();
     let mut files = Vec::with_capacity(total.min(limits.max_files));
-    for idx in 0..total.min(limits.max_files) {
+    for &idx in kept.iter().take(limits.max_files) {
         let Some(delta) = diff.get_delta(idx) else {
             continue;
         };
