@@ -383,6 +383,8 @@ pub fn add_organization_counted(
         };
         match clone_target(idx, &repo, &client, dest) {
             Ok(result) if result.contains("ya está en") => already.push(result),
+            // Codex review of #128: a clone the index could not read was not added
+            Ok(result) if result.contains("; no se pudo indexar") => failures.push(result),
             Ok(result) => added.push(result),
             Err(error) => failures.push(format!("{}: {error:#}", remote.name_with_owner)),
         }
