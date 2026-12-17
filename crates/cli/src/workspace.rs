@@ -1066,6 +1066,23 @@ fn base_lag_line(repo: &git2::Repository, base: &str) -> Option<String> {
     }
 }
 
+/// What a listing says about the base checkout of the repository at `path`, one line each and only when it applies:
+/// [`base_lag_line`] when its base branch differs from `origin/<base>`, and «checkout base: N archivos sin commit»
+/// when the checkout has uncommitted files (untracked ones included, [`worktree::uncommitted`]). Empty for a clean
+/// checkout equal to its remote, or when the repository cannot be opened (BUG-141).
+fn base_checkout_lines(path: &Path) -> Vec<String> {
+    let Ok(repo) = worktree::main_repository(path) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = base_lag_line(&repo, &worktree::base_branch(&repo))
+        .into_iter()
+        .collect();
+    if let Some(n) = worktree::uncommitted(&repo).filter(|n| *n > 0) {
+        lines.push(format!("checkout base: {n} archivos sin commit"));
+    }
+    lines
+}
+
 /// The warning line when this checkout's `origin/<base>` is not the tip `origin` holds (`git ls-remote`), so the
 /// listing was judged against an old base. `None` when they match, when there is no `origin` or the remote cannot be
 /// asked (no network message).
@@ -1760,6 +1777,9 @@ pub fn worktrees(
         repo.workdir().unwrap_or_else(|| repo.path()).display(),
         worktree::base_branch(&repo)
     );
+    for l in base_checkout_lines(&path) {
+        out.push_str(&format!("  {l}\n"));
+    }
     for f in &list {
         let state = if f.missing {
             "carpeta borrada".to_owned()
@@ -1878,6 +1898,9 @@ fn worktrees_of_many(
         removed += acts.done.len();
         refused += acts.refused.len();
         out.push_str(&format!("{}\n", repo_label(home, p)));
+        for l in base_checkout_lines(p) {
+            out.push_str(&format!("  {l}\n"));
+        }
         for a in &acts.done {
             let (name, branch) = removed_parts(&a.what);
             let branch = if a.class == "resto-vacio" {
@@ -2338,6 +2361,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         let with_branches: Vec<&Janitor> = found.iter().filter(|j| j.blast_radius() > 0).collect();
         for j in with_branches.iter().take(30) {
             out.push_str(&render(j, now, false));
+            for l in base_checkout_lines(&j.repo) {
+                out.push_str(&format!("  {l}\n"));
+            }
         }
         if with_branches.len() > 30 {
             out.push_str(&format!(
@@ -2348,6 +2374,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     } else {
         for j in &found {
             out.push_str(&render(j, now, true));
+            for l in base_checkout_lines(&j.repo) {
+                out.push_str(&format!("  {l}\n"));
+            }
             if let Some(w) = stale_origin_line(&j.repo, &j.base) {
                 out.push_str(&w);
                 out.push('\n');
@@ -3555,6 +3584,59 @@ mod tests {
             main_before,
             "the local main moved"
         );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A clone whose `main` stands 1 commit ahead of and 2 behind `origin/main`, with one untracked file, and a
+    /// worktree open (so no listing skips it). Returns `(base, main checkout)`.
+    fn diverged_base(name: &str) -> (PathBuf, PathBuf) {
+        let (base, dir, _wt, remote) = delivery(name);
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "r1.txt");
+        commit(&orepo, &other, "r2.txt");
+        git_in(&other, &["push", "origin", "main"]).expect("push");
+        git_in(&dir, &["fetch", "origin"]).expect("fetch");
+        let repo = git2::Repository::open(&dir).expect("open");
+        commit(&repo, &dir, "local.txt");
+        fs::write(dir.join("nota.txt"), "n").expect("untracked");
+        (base, dir)
+    }
+
+    /// Wave 1 item 1.3 (BUG-141): `worktrees` and `janitor` name a base checkout apart from its remote and its
+    /// uncommitted files (`git status --porcelain` counts the untracked one); a clean clone equal to its remote
+    /// prints neither line.
+    #[test]
+    fn worktrees_and_janitor_name_the_base_checkout_apart_from_its_remote() {
+        let (base, dir) = diverged_base("lag-listing");
+        let arg = dir.to_string_lossy().into_owned();
+        let lag = "base: main local 1 commits por delante y 2 detrás de origin/main";
+        let dirty = "checkout base: 1 archivos sin commit";
+        let one = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        assert!(one.contains(lag), "{one}");
+        assert!(one.contains(dirty), "{one}");
+        let many = worktrees(None, Some(&arg), false, true, false).expect("worktrees --finish");
+        assert!(many.contains(lag), "{many}");
+        assert!(many.contains(dirty), "{many}");
+        let opts = JanitorOpts {
+            stale_days: 90,
+            ..JanitorOpts::default()
+        };
+        let jan = janitor(None, std::slice::from_ref(&arg), &opts).expect("janitor");
+        assert!(jan.out.contains(lag), "{}", jan.out);
+        assert!(jan.out.contains(dirty), "{}", jan.out);
+        let _ = fs::remove_dir_all(base);
+
+        let (base, dir, _wt, _remote) = delivery("lag-clean");
+        let arg = dir.to_string_lossy().into_owned();
+        let one = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        let many = worktrees(None, Some(&arg), false, true, false).expect("worktrees --finish");
+        let jan = janitor(None, std::slice::from_ref(&arg), &opts).expect("janitor");
+        for text in [&one, &many, &jan.out] {
+            assert!(!text.contains("base: main local"), "{text}");
+            assert!(!text.contains("checkout base:"), "{text}");
+        }
         let _ = fs::remove_dir_all(base);
     }
 
