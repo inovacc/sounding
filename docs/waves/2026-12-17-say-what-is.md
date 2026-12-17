@@ -164,7 +164,7 @@ command while this file was written: a fact about today, not a proof.
 * **Done-signal:** `S scan D:\extract-d7z` says on stderr each stage it reaches and, while the search runs, how long it has run, ending with the stall reproduced and named or recorded as not reproduced; `S plan` says each stage and the projects planned of the total; `S states` of a missing folder says so at once, each on an isolated index.
 * **Real data:** `D:\extract-d7z` (4 entries on 2026-12-17), read only, scanned into `SOUNDING_DB=<scratch>\w3\d7z.sqlite` made afresh. For 3.2 and 3.3, `SOUNDING_DB=<scratch>\w3\plan.sqlite` filled by `S scan D:\repos\inovacc`, and the plan's destination `<scratch>\w3\dest`, empty. Every Before and After is stopped at 5 minutes, so no run comes near the 20-minute threshold of `AGENTS.md:60`.
 * **Needs the operator:** nothing to run; decision 14 is his, default taken.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 975d268, run by the session (self-verified, same-model: 31 suites, 582 passed, 0 failed); first run exit 0 at b6f07c4 · **Judge:** Codex at b6f07c4: one UNEVIDENCED (3.1 test lines had moved; corrected), one DEFECT (3.2: an empty index gave no final count; fixed in the commit after b6f07c4 with a test seen failing), CLEAN otherwise
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
