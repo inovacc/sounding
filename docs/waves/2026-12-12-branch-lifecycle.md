@@ -249,7 +249,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** the name `sessions open` prints after «claude la llama» is the one `sessions list` prints for that session; checked by the two proofs.
 * **Real data:** live: `sessions` reads claude's own registry, which cannot be copied. The act of 5.1 opens one saved session in a Windows Terminal tab, in a folder where another claude session is already live, and the session closes that tab after the read. The inputs are read first with the installed `sounding sessions list`: it prints each saved session with its folder and whether it is open; the session to open is a closed one whose folder is that of a line that says `abierta`. With none at that moment, the proof waits for one. Item 5.2 only reads.
 * **Needs the operator:** nothing
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at f881e9a, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), two passes: one MAJOR fixed (one live session counted for two saved sessions sharing a folder); one MINOR left in the pull request (`open` reloads and stores the whole saved list, the same read-modify-write `note_open` already does)
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
