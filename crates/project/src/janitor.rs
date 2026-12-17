@@ -43,6 +43,10 @@ pub struct Janitor {
     pub gone: Vec<BranchNote>,
     /// Branches the base does not hold whose last commit is older than the stale age.
     pub stale: Vec<BranchNote>,
+    /// Branches a worktree has checked out that the base holds or that their remote holds whole, with which of the two
+    /// (`ya en la base`, `respaldada en su remoto`): the sweep leaves them while the worktree has them (wave 6 item
+    /// 6.3, BUG-138).
+    pub in_use: Vec<(BranchNote, String)>,
     /// Every other branch that is not the base or a copy: recent, neither in the base nor fully on a remote.
     pub recent: Vec<BranchNote>,
     /// `copia/*` branches Organizar brought from other copies.
@@ -250,6 +254,7 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
         pushed: Vec::new(),
         gone: Vec::new(),
         stale: Vec::new(),
+        in_use: Vec::new(),
         recent: Vec::new(),
         copies: 0,
         worktrees: 0,
@@ -298,17 +303,23 @@ pub fn inspect(path: &Path, stale_days: i64, now: i64) -> Result<Janitor, Projec
         let is_busy = busy.contains(&name);
         let mut listed = gone;
         if merged {
-            if !is_busy {
+            if is_busy {
+                j.in_use.push((note.clone(), "ya en la base".to_owned()));
+            } else {
                 j.merged.push(note.clone());
-                listed = true;
             }
+            listed = true;
         } else {
-            if !is_busy
-                && remote_ref
-                    .as_deref()
-                    .is_some_and(|r| remote_holds(&repo, r, tip.id()))
+            if remote_ref
+                .as_deref()
+                .is_some_and(|r| remote_holds(&repo, r, tip.id()))
             {
-                j.pushed.push(note.clone());
+                if is_busy {
+                    j.in_use
+                        .push((note.clone(), "respaldada en su remoto".to_owned()));
+                } else {
+                    j.pushed.push(note.clone());
+                }
                 listed = true;
             }
             if now - tip.time().seconds() > stale_days * 86_400 {
@@ -2266,6 +2277,28 @@ mod tests {
         let mut o = git2::WorktreeAddOptions::new();
         o.reference(Some(b.get()));
         repo.worktree(name, path, Some(&o)).expect("worktree");
+    }
+
+    #[test]
+    fn a_checked_out_branch_the_base_holds_is_listed_as_in_use_and_not_as_recent() {
+        // wave 6 item 6.3 (BUG-138): `feature jan-f` with no commit sat under «recientes»
+        let (dir, repo, c1) = with_main("in-use");
+        let c = repo.find_commit(c1).expect("c");
+        repo.branch("docs/jan-f", &c, false).expect("b");
+        add_worktree(&repo, "jan-f", &beside(&dir, "jan-f"), "docs/jan-f");
+        let j = inspect(&dir, 30, NOW).expect("inspect");
+        assert!(j.recent.iter().all(|n| n.name != "docs/jan-f"), "{j:#?}");
+        assert!(j.merged.iter().all(|n| n.name != "docs/jan-f"), "{j:#?}");
+        assert_eq!(
+            j.in_use
+                .iter()
+                .map(|(n, why)| (n.name.as_str(), why.as_str()))
+                .collect::<Vec<_>>(),
+            [("docs/jan-f", "ya en la base")],
+            "{j:#?}"
+        );
+        let _ = fs::remove_dir_all(beside(&dir, "jan-f"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

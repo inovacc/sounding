@@ -288,9 +288,9 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 6.1 | - | - | - | open |
-| 6.2 | - | - | - | open |
-| 6.3 | - | - | - | open |
+| 6.1 | installed build, scratch home: `limpiado …: 2 ramas borradas (… 2 nombradas) (docs/jan-a, docs/jan-b), 0 worktrees quitados` | `workspace.rs` `a_sweep_counts_the_worktrees_it_removed_and_lists_the_repository_as_it_left_it`, yes (:2697) | wave build: `limpiado …: 2 ramas borradas (… 2 nombradas) (docs/jan-a, docs/jan-b), 2 worktrees quitados` | proven |
+| 6.2 | installed build: `recientes, ni integradas ni respaldadas (3):` with docs/jan-c, docs/jan-d, docs/jan-e after the sweep deleted jan-c and jan-d | the same test (its tables assertion) | wave build: `recientes, ni integradas ni respaldadas (1):` followed by `docs/jan-e` alone | proven |
+| 6.3 | installed build: `docs/jan-f  hace 0 días` under `recientes` | `janitor.rs` `a_checked_out_branch_the_base_holds_is_listed_as_in_use_and_not_as_recent`, yes (:2284) | wave build: `en uso por un worktree (1):` followed by `docs/jan-f  hace 0 días, ya en la base` | proven |
 
 **Amendments to wave 6**
 
