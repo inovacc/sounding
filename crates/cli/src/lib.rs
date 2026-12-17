@@ -2371,7 +2371,8 @@ fn execute(cli: Cli) -> Result<()> {
             {
                 anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
             }
-            let plan = organize::plan_into(&idx, &dest, &folder)?;
+            let home = newproject::home(&db, None).ok();
+            let plan = organize::plan_into_home(&idx, &dest, &folder, home.as_deref())?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }

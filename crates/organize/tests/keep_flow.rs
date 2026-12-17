@@ -521,3 +521,55 @@ fn from_the_intake_a_move_brings_it_to_its_place_and_then_deletes_the_intake_cop
         "the leftover copy is judged only from the intake"
     );
 }
+
+/// A projects home that is itself a repository (the documents repository), and a source repository with an origin
+/// elsewhere; both indexed. Returns (index, home, source folder).
+fn home_with_a_root_repository(name: &str) -> (Index, PathBuf, PathBuf) {
+    let home = scratch(&format!("{name}-home"));
+    repo_at(&home, 5);
+    let src = scratch(&format!("{name}-src"));
+    let tool = src.join("tool");
+    let r = repo_at(&tool, 5);
+    r.remote("origin", "https://github.com/acme/tool.git")
+        .expect("remote");
+    drop(r);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &home);
+    scan(&mut idx, &src);
+    (idx, home, src)
+}
+
+#[test]
+fn the_projects_home_is_a_destination_even_with_an_indexed_repository_at_its_root() {
+    let (idx, home, src) = home_with_a_root_repository("r12-home");
+    let plan = organize::plan_into_home(&idx, &home, &src, Some(&home)).expect("plan");
+    assert!(plan.refused.is_none(), "{:?}", plan.refused);
+    assert_eq!(plan.items.len(), 1, "{:?}", plan.items);
+    // the second gate, apply's own, takes the plan too, and the repository lands at <home>\<org>\<repo>
+    organize::apply(&idx, &plan, None, &mut |_| {
+        organize::ControlFlow::Continue(())
+    })
+    .expect("apply");
+    assert!(home.join("acme").join("tool").exists());
+}
+
+#[test]
+fn a_destination_inside_an_indexed_repository_that_is_not_the_home_stays_refused() {
+    let (idx, home, src) = home_with_a_root_repository("r12-inside");
+    let inside = home.join("acme");
+    let plan = organize::plan_into_home(&idx, &inside, &src, Some(&home)).expect("plan");
+    assert!(plan.refused.is_some(), "{:?}", plan.refused);
+    assert!(plan.items.is_empty());
+}
+
+#[test]
+fn with_no_home_set_the_destination_at_a_repository_root_stays_refused() {
+    let (idx, home, src) = home_with_a_root_repository("r12-nohome");
+    for plan in [
+        organize::plan_into_home(&idx, &home, &src, None).expect("plan"),
+        organize::plan_into(&idx, &home, &src).expect("plan"),
+    ] {
+        assert!(plan.refused.is_some(), "{:?}", plan.refused);
+        assert!(plan.items.is_empty());
+    }
+}
