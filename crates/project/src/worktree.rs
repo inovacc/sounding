@@ -1058,7 +1058,21 @@ fn held_by_content(repo: &Repository, name: &str, base: &str, earlier: Option<Oi
         let changes = repo.diff_tree_to_tree(Some(&ancestor.tree()?), Some(&tip_tree), None)?;
         // A path the branch added and the base holds, changed there afterwards, is an add/add conflict against the
         // merge base. The merge base the test uses carries the branch's version of such a path, so that later change
-        // merges as one side's edit; a path the base lacks stays out and shows up as a difference.
+        // merges as one side's edit; a path the base lacks stays out and shows up as a difference. A path is seeded
+        // only when the base's history since the ancestor held the branch's exact blob at it (a squash commit does);
+        // a path the base added on its own with other content is not seeded, so it conflicts and the branch is kept.
+        let history_holds = |path: &Path, blob: Oid| -> Result<bool, git2::Error> {
+            let mut walk = repo.revwalk()?;
+            walk.push(base_commit.id())?;
+            walk.hide(ancestor.id())?;
+            for id in walk {
+                let tree = repo.find_commit(id?)?.tree()?;
+                if tree.get_path(path).is_ok_and(|e| e.id() == blob) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
         let mut seed = git2::Index::new()?;
         seed.read_tree(&ancestor.tree()?)?;
         for delta in changes
@@ -1070,6 +1084,7 @@ fn held_by_content(repo: &Repository, name: &str, base: &str, earlier: Option<Oi
             };
             if let (Ok(held), Ok(mine)) = (base_tree.get_path(path), tip_tree.get_path(path))
                 && held.kind() == mine.kind()
+                && history_holds(path, mine.id())?
             {
                 seed.add(&git2::IndexEntry {
                     ctime: git2::IndexTime::new(0, 0),
@@ -2559,6 +2574,34 @@ mod tests {
         );
         let d = done(&repo, "sq-a").expect("done");
         assert_eq!(d.deleted_branch.as_deref(), Some("docs/sq-a"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_branch_whose_added_file_the_base_added_on_its_own() {
+        // wave 1 item 1.1 (BUG-109, Codex CRITICAL): the base added `x.txt` independently with other content; its
+        // history never held the branch's blob, so the branch is not held by content
+        let (base, repo, _remote, other) = squash_fixture("squash-own", "sq-a");
+        let f = start_kind(&repo, "own", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "x.txt", "mine\n");
+        gitc(&f.path, &["push", "-u", "origin", "docs/own"]);
+        gitc(&other, &["pull", "origin", "main"]);
+        fs::write(other.join("x.txt"), "theirs\n").expect("write");
+        gitc(&other, &["add", "x.txt"]);
+        gitc(&other, &["commit", "-m", "theirs"]);
+        gitc(&other, &["push", "origin", "main"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "own").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            !d.kept.iter().any(|k| k.contains("por contenido (squash)")),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/own", BranchType::Local).is_ok());
         let _ = fs::remove_dir_all(base);
     }
 
