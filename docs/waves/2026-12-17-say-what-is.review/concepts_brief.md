@@ -1,7 +1,8 @@
 # Concepts brief: waves 2026-12-17, second file (`say-what-is`)
 
 Written by the session that collected the rows (steps 1 and 2 of `/project:waves:generate`), for the readers of the
-review. It says why the rows were grouped this way, what was traded off and what was left out.
+review, and brought to the resolved file after EGM stage 5 (`goldfish_review_report.md`) and Codex's plan judgement
+(`codex_plan.md`). It says why the rows were grouped this way, what was traded off and what was left out.
 
 ## What was read
 
@@ -10,7 +11,8 @@ review. It says why the rows were grouped this way, what was traded off and what
   and whose item reads `proven` or `already built` in that file's ledger, is *verdict owed* and excluded. Each of the
   35 was checked against the ledger it cites. Result: closed 11, verdict owed 35, built with proof owed 59, open 63.
 - `docs/BACKLOG.md` at `6e7a5ca`: 85 rows, closed 2, open 83. Issue #1 (no acceptance). No `docs/ROADMAP.md`.
-- BUG-172, filed in this branch (`92e95e0`) by the calling session from the `warden` session's report.
+- Filed in this branch: BUG-172 (`92e95e0`), from the `warden` session's report, and B-87 to B-92 (d41b679), the work
+  only stalled pull requests hold. Total 248.
 - The calling session ran the product path before this run: no live defect, so class 1 is empty.
 - Read-only facts taken while writing: three answers of the installed `sounding` (BUG-87's owner error, BUG-143's
   `1	1	crates/safe`, BUG-22's zeros after 14.4 s on a missing folder); `Get-Acl` on the folders the ownership rows
@@ -38,41 +40,50 @@ The skill takes the cause with more rows first. Sessions is the largest and stay
 file gave: each proof starts claude with `--remote-control`, which registers a session on the operator's claude.ai
 account.
 
-1. **A branch merged by content.** The branch-end cause is the next largest. Most of its rows need a write on GitHub
-   to be proven (`janitor --remote --apply`, `--deliver --merge`), which this run may not do. Three rows can be
-   proven on a copy made afresh: a squash merge (BUG-109, and part (c) of BUG-139) and a rewritten base (BUG-118)
-   both fail in one function, `against_base`, which knows only ancestry. A squash and a rewrite both leave the
-   branch's change in the base under other commit ids, so one content check serves both. BUG-118 adds the line that
-   names the rewrite.
-2. **What stands in the way of a checkout.** The same cause's rows that only need the local disk: a base checkout
-   apart from its remote with uncommitted work, which `worktrees` and `janitor` never mention (BUG-141), and a
-   submodule another Windows account owns, which `status` counts as modified and nothing names (BUG-143 b). BUG-87
-   rides here because its reason is the same as BUG-143 (b): an owner check on a folder another account owns, given
-   to the person in libgit2's words. One way of naming it serves both, and both proofs only read real folders.
-3. **A long command says nothing.** Eight rows. The ones that ask for words, not speed: `scan` silent on
-   `D:\extract-d7z` (BUG-96), `plan` with no count (BUG-113 a), `states` on a missing folder (BUG-22). The speed
-   rows wait for a measurement (R7).
+1. **A branch and its base are read against the remote by ancestry only.** The branch-end cause is the next
+   largest. Most of its rows need a write on GitHub to be proven (`janitor --remote --apply`, `--deliver --merge`),
+   which this run may not do. Three rows can be proven on copies made afresh. A squash merge (BUG-109, and part (c)
+   of BUG-139) and a rewritten base (BUG-118) both fail because `done` knows only ancestry. A squash and a rewrite
+   both leave the branch's change in the base under other commit ids, so one content check serves both. The check is
+   called only from `done` and `done_branch_only`; `against_base` and everything that reads `Feature.merged` stay
+   ancestry-only (decision 8). BUG-118 adds the line that names the rewrite. BUG-141 (a base checkout apart from its
+   remote, with uncommitted work, never mentioned by `worktrees` and `janitor`) is the same cause, reading the base
+   against its remote, and the same file, so it is item 1.3 of this wave.
+2. **What another Windows account owns is not named.** A submodule another account owns, which `status` counts as
+   modified and nothing names (BUG-143 b), and a `--repo` folder another account owns, answered in libgit2's words
+   (BUG-87). Both are an owner check on a folder another account owns. BUG-143's ownership cause is not falsified
+   yet, so its item reproduces it first. Both proofs only read real folders.
+3. **A long command says nothing.** The rows that ask for words, not speed: `scan` silent on `D:\extract-d7z`
+   (BUG-96), `plan` with no count (BUG-113 a), `states` on a missing folder (BUG-22). The speed rows wait for a
+   measurement (R7). BUG-96's item stays inside Sounding: stage lines and a timer, and the Before decides whether the
+   stall is in the walk.
 4. **The index keeps rows of repositories that are gone.** From the `duplicates`/`intake` cause, the two rows a
    scratch copy can prove: a scan never removes a row (BUG-15, BUG-160 b), and an intake that could not delete its
-   source keeps the source's row (BUG-160 a).
+   source keeps the source's row (BUG-160 a). One function removes the rows of folders that are missing or no longer
+   hold a Git tree, for `scan`, `intake --delete` and the window's «añadir carpeta».
 
-Waves 2, 3 and 4 each depend on the one before through a shared file (`worktree.rs` and `workspace.rs`, then
-`crates/cli/src/lib.rs`).
+Waves 2, 3 and 4 each depend on the one before through a shared file (`worktree.rs`, then `crates/cli/src/lib.rs`).
 
 ## What was traded off
 
 - **Deleting a squash-merged branch.** `AGENTS.md:103-107` says nothing `--done` removes may be held nowhere else.
   A squash leaves the branch's commits outside the base. The default keeps that rule: the branch goes only when
-  `origin/<branch>` holds its tip, and stays with a line otherwise. Where GitHub deletes the branch on merge, the
-  local branch therefore stays. Changing the rule (log the tip, then delete) is the operator's call (decision 5).
+  `origin/<branch>` holds its tip, and stays with a line otherwise. `--deliver --merge` judges the branch before it
+  deletes the remote branch, so there the tip is still on `origin`. Where GitHub deletes the branch on merge and a
+  plain `--done` runs later, the local branch stays. The operator may choose instead a local `archive/<name>` ref, or
+  counting `refs/pull/*/head` (decision 5).
 - **Empty branches.** Every feature starts with an empty commit that states its done-signal. A branch that changes
   no path would pass a content check by default, so such a branch is judged by ancestry only (decision 7).
-- **The janitor's sweep** keeps judging by ancestry. No row asks for it, and a sweep deletes many branches at once
-  (decision 8).
+- **The janitor, `worktrees`, `land`** keep judging by ancestry: the content check is not in `against_base`, so no
+  listing reads extra trees and no sweep deletes by content (decision 8).
 - **BUG-96's walk lives in another repository.** `git::discover` is `github::disk::discover` of
-  inovacc-shared/github. Naming the folder the walk is stuck in needs a callback there: that repository's own pull
-  request, delivered first, instead of a copy of the walk in Sounding. The Before may also show the stall outside
-  the walk, which is why the item says "reproduce, then fix".
+  inovacc-shared/github. Naming the folder inside the walk needs a callback there and a move of the pin at
+  `.github/workflows/release.yml:56`. That waits for a later file, and only if item 3.1's Before shows the stall
+  inside the walk (decision 11). This file changes nothing outside Sounding.
+- **BUG-22's answer.** Refusing a missing folder with `scan`'s «cannot resolve» would hide the index rows still under
+  it; the default says the folder is missing and how many rows lie under it (decision 14, the operator's).
+- **`update_base`** is reached only through `--deliver --merge` or `land --apply`, so BUG-143 (a)'s proof and the
+  line item 2.1 adds there have tests only; their proofs are left open (decision 2).
 - **BUG-5** has the same cause as BUG-87 but needs a destination another account owns. On this machine those are
   under `B:\platform`, where a proof may not write. It waits.
 - **BUG-164** (`land` prints as it goes) is built and belongs to wave 3's cause. Its proof needs a long run over
@@ -84,8 +95,9 @@ Waves 2, 3 and 4 each depend on the one before through a shared file (`worktree.
 
 ## What is left out
 
-Sessions, the window and Lumi, the speed rows, the GitHub remote and `--deliver --merge` rows, and the rest of
-`duplicates`/`intake` (BUG-93, 95, 145, 153) wait for later runs. The janitor's built rows (BUG-24 to 35) form a
-cause with no open row that needs code, so they make no wave (the skill: a cause of only proof-owed rows gives no
-wave). BUG-123 asks for a test to stop failing, which no proof on real data can show. Every row is in the file's
-count, either in this run, excluded with its class, or not reached.
+Sessions, the window and Lumi (the window's part of BUG-113 included), the speed rows, the GitHub remote and
+`--deliver --merge` rows, and the rest of `duplicates`/`intake` (BUG-93, 95, 145, 153) wait for later runs. B-68 is
+not reached. The janitor's built rows (BUG-24 to 35) form a cause with no open row that needs code, so they make no
+wave (the skill: a cause of only proof-owed rows gives no wave). BUG-123 asks for a test to stop failing, which no
+proof on real data can show. Every row is in the file's count, either in this run, excluded with its class, or not
+reached: 11 + 0 + 46 + 191 = 248.

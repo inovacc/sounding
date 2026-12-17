@@ -45,13 +45,25 @@ with whose decision each one is.
 | 16 | PROPOSE FIX | `states.rs:88` region (prefix filter); `BUGS.md:30` | Decision 14 added, the operator's, with both options; default «la carpeta no existe: <path>; <N> filas del índice bajo ella», exit 1; 3.3 and its proof follow it |
 | 17 | PROPOSE FIX | `~/.claude/skills/project-waves/references/waves-file.md:95-96` | B-68 moved to not reached (now 89 backlog rows there); excluded 47 → 46, not reached 190 → 191, 11 + 0 + 46 + 191 = 248. The parts left open of rows in this run (BUG-139 (c) half, BUG-143 (b) half, BUG-96 (b) and (c) halves, BUG-113 window part and (b)) are listed under that class and not counted again |
 
+## Codex (plan)
+
+Codex 0.172.0 judged the plan at 1cd4eb3 (`codex_plan.md`). All five findings applied to the waves file.
+
+| # | Kind | Code read | What changed in the waves file |
+|---|---|---|---|
+| 1 | ALREADY-BUILT | `worktree.rs:2289-2300`, `:2367-2376`, `:1017-1032` | The two tests pin ancestry against `base_ref` (BUG-91 b) and contain no content check, so 1.1's change still stands. 1.1 now cites both and says they stay unchanged and must still pass, because the content check uses the same `base_ref` and only runs where ancestry says "not merged". Both positions, for the operator: Codex reads them as the behaviour being already built; the code shows ancestry only |
+| 2 | PROOF | `workspace.rs:240-258`, `:991-1000` | 1.2 states part (b): the ancestor is `merge_base(tip, <earlier origin/<base> id>)`, and `merge_trees(ancestor, <rewritten origin/<base> tree>, <tip tree>)` must give no conflicts and a tree equal to the rewritten one |
+| 3 | ACCEPTANCE | `workspace.rs:1313-1340` | BUG-143 (a) is now built at 1809d68 with its proof `part left open` (decision 2), because no proof on this machine runs `update_base`; listed under "Not in this run" with (b)'s `update_base` line; decision 2 reworded. Counts unchanged: the row stays in this run |
+| 4 | PROOF | `lib.rs:830-840` | 3.1's timer is one function taking an interval, a writer and a stop signal; its test blocks for 300 ms at a 50 ms interval and asserts at least one «la búsqueda sigue en» line before the stop and none after, and none when the stop comes first |
+| 5 | DEPENDENCY | `organize_tools.rs:35-68` | 4.1 builds the window's `add_folder` call with its own test in `crates/app`, its real-data proof owed under decision 3 (no row asks for the window, so no part left open); wave 4's dependency line names `crates/app/src/organize_tools.rs`; decision 12 says the same |
+
 ## Counts after the resolve
 
 Waves: 1 (3 items), 2 (2), 3 (3), 4 (2). Rows in this run 11, unchanged. In this run 11 · in an undelivered wave of
 an earlier file 0 · excluded 46 · not reached 191 · 11 + 0 + 46 + 191 = 248.
 
-Not edited, outside this resolve's files: `docs/waves/2026-12-17-say-what-is.review/concepts_brief.md` still
-describes BUG-141 in wave 2 and 3.1's callback in inovacc-shared/github.
+`docs/waves/2026-12-17-say-what-is.review/concepts_brief.md` was brought to the resolved file after Codex's plan
+judgement: BUG-141 in wave 1, 3.1 inside Sounding only.
 
 ## Escalated
 
