@@ -1304,6 +1304,8 @@ pub struct Done {
     pub deleted_branch: Option<String>,
     /// Why something was kept; empty when everything went.
     pub kept: Vec<String>,
+    /// No worktree answered to the name: only its branch was judged (an earlier `--done` removed the folder).
+    pub branch_only: bool,
 }
 
 /// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
@@ -1315,16 +1317,19 @@ pub struct Done {
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
     let all = list(repo)?;
     let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
-    let f = all
+    let Some(f) = all
         .iter()
         .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
-        .ok_or_else(|| git2::Error::from_str(&format!("no hay un worktree «{name}»")))?;
+    else {
+        return done_branch_only(repo, name);
+    };
     let mut out = Done {
         worktree: f.name.clone(),
         removed_folder: false,
         cleared_leftover: false,
         deleted_branch: None,
         kept: Vec::new(),
+        branch_only: false,
     };
     if f.leftover {
         match remove_checkout(repo, f) {
@@ -1374,6 +1379,69 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
                 base_ref(repo, &base_branch(repo))
             ));
         }
+    }
+    Ok(out)
+}
+
+/// `done` when no worktree answers to `name` (wave 4 item 4.2, BUG-127 b): an earlier `--done` removed the folder and
+/// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
+/// ends in `/<name>`) is deleted when the base holds it, and kept with its line when it does not; two or more are
+/// listed and none is ended.
+fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+    let tail = format!("/{name}");
+    let mut found: Vec<String> = repo
+        .branches(Some(BranchType::Local))?
+        .flatten()
+        .filter_map(|(b, _)| b.name().ok().flatten().map(str::to_owned))
+        .filter(|n| n == name || n.ends_with(&tail))
+        .collect();
+    found.sort();
+    let branch = match found.len() {
+        0 => {
+            return Err(git2::Error::from_str(&format!(
+                "no hay un worktree «{name}» ni una rama que termine en /{name}"
+            ))
+            .into());
+        }
+        1 => found.remove(0),
+        _ => {
+            return Err(git2::Error::from_str(&format!(
+                "no hay un worktree «{name}» y hay varias ramas con ese nombre: {}; ninguna se tocó",
+                found.join(", ")
+            ))
+            .into());
+        }
+    };
+    // the checked-out branch of the main checkout is never deleted
+    if repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .is_some_and(|h| h == branch)
+    {
+        return Err(git2::Error::from_str(&format!(
+            "la rama {branch} es la del checkout principal: no se borra"
+        ))
+        .into());
+    }
+    let base = base_branch(repo);
+    let (merged, ahead) = against_base(repo, &branch, &base);
+    let mut out = Done {
+        worktree: name.to_owned(),
+        removed_folder: false,
+        cleared_leftover: false,
+        deleted_branch: None,
+        kept: Vec::new(),
+        branch_only: true,
+    };
+    if merged {
+        repo.find_branch(&branch, BranchType::Local)?.delete()?;
+        out.deleted_branch = Some(branch);
+    } else {
+        out.kept.push(format!(
+            "la rama {branch} tiene {ahead} commits que {} no tiene: se queda",
+            base_ref(repo, &base)
+        ));
     }
     Ok(out)
 }
@@ -2156,6 +2224,59 @@ mod tests {
             "{d:#?}"
         );
         assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_second_done_ends_the_branch_whose_folder_an_earlier_done_removed() {
+        // wave 4 item 4.2 (BUG-127 b): the first `--done` removed the folder and kept the unmerged branch; the
+        // merge came later; a second `--done` stopped at «no hay un worktree»
+        let base = scratch("second-done");
+        let (_dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
+        let root = base.join("wts");
+        let f = start_kind(&repo, "gone-a", "docs", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "g.txt", "g\n");
+        let first = done(&repo, "gone-a").expect("first done");
+        assert!(
+            first.removed_folder && first.deleted_branch.is_none(),
+            "{first:#?}"
+        );
+        // a branch the base does not hold stays, with today's line
+        let d = done(&repo, "gone-a").expect("second done, not merged");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept
+                .iter()
+                .any(|k| k.contains("docs/gone-a") && k.contains("se queda")),
+            "{d:#?}"
+        );
+        // the remote base moves to the branch's tip (merged on GitHub)
+        let tip = repo
+            .find_branch("docs/gone-a", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        repo.reference("refs/remotes/origin/main", tip, true, "merged")
+            .expect("merge");
+        let d = done(&repo, "gone-a").expect("second done, merged");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/gone-a"), "{d:#?}");
+        // two branches of one name are listed and none is ended
+        let c = repo.head().expect("h").peel_to_commit().expect("c");
+        repo.branch("feat/dup", &c, false).expect("b1");
+        repo.branch("fix/dup", &c, false).expect("b2");
+        let e = done(&repo, "dup").expect_err("two branches");
+        let text = e.to_string();
+        assert!(
+            text.contains("feat/dup") && text.contains("fix/dup"),
+            "{text}"
+        );
+        assert!(repo.find_branch("feat/dup", BranchType::Local).is_ok());
         let _ = fs::remove_dir_all(base);
     }
 

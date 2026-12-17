@@ -233,13 +233,15 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | open |
-| 4.2 | - | - | - | open |
+| 4.1 | installed build, on this wave's own draft pull request 138 opened seconds before, with `gh search prs --repo inovacc/sounding --head fix/deliver-existing-pr --state open --json number` → `[]`: `pull request: ya hay uno abierto, https://github.com/inovacc/sounding/pull/138` | - (commit 7fdab2a, BUG-149: `open_prs` reads `pullRequests(headRefName:)` of the repository, not the search) | the Before line | already built |
+| 4.2 | installed build: first `--done` → `inovacc_sounding_gone-b: carpeta quitada, rama se queda`; after the remote merge, second `--done` → `error: no hay un worktree «gone-b»` | `worktree.rs` `a_second_done_ends_the_branch_whose_folder_an_earlier_done_removed`, yes (:2178) | wave build: `gone-c: sin carpeta (la quitó un --done anterior), rama docs/gone-c borrada` (scratch home, bare local origin) | proven |
 
 **Amendments to wave 4**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 4.1 is a proof: the Before run found the pull request search did not list | Commit 7fdab2a (BUG-149) had already made `open_prs` read the repository's pull requests by branch |
+| 2026-12-17 | The line of a second `--done` says `sin carpeta (la quitó un --done anterior)` instead of `carpeta se queda` | With no folder left, «se queda» named a folder that is not there |
 
 ### Wave 5: `sessions open` and `sessions list` give one session two names
 
