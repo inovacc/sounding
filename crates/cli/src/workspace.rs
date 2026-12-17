@@ -1220,9 +1220,13 @@ pub fn deliver(
         })?;
         lines.push(format!("fusión: {} fusionado ({method})", pr.url));
         lines.push(update_base(&main, &main_dir, &base)?);
+    }
+    // the worktree ends first: judged while `origin/<branch>` still holds the tip, a branch the base holds only by
+    // content (a squash) is deleted; once the remote branch is gone it would stay (BUG-109)
+    let ended = worktree::done(&main, name)?;
+    if merge {
         lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
-    let ended = worktree::done(&main, name)?;
     let mut said = done_lines(&ended);
     if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
         said.push_str(&line);
@@ -2800,6 +2804,8 @@ mod tests {
         remote: PathBuf,
         created: std::cell::RefCell<Vec<(String, String, String, String)>>,
         merges: std::cell::Cell<u32>,
+        /// The squash is already on the remote's `main`: merging moves nothing.
+        squashed_already: bool,
     }
 
     impl FakeForge {
@@ -2817,7 +2823,14 @@ mod tests {
                 remote: remote.to_path_buf(),
                 created: std::cell::RefCell::default(),
                 merges: std::cell::Cell::new(0),
+                squashed_already: false,
             }
+        }
+
+        /// The merge was a squash another clone already pushed to `main`.
+        fn squashed_already(mut self) -> Self {
+            self.squashed_already = true;
+            self
         }
 
         /// An open pull request of the same branch name from somebody's fork.
@@ -2853,10 +2866,12 @@ mod tests {
                 bail!("checks pendientes");
             }
             // the branch holds the base, so merging it is moving the base to its tip
-            git_in(
-                &self.remote,
-                &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
-            )?;
+            if !self.squashed_already {
+                git_in(
+                    &self.remote,
+                    &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+                )?;
+            }
             Ok("merge")
         }
         fn default_branch(&self) -> Result<String> {
@@ -3438,6 +3453,33 @@ mod tests {
         deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
         let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
         assert!(!left.trim().is_empty(), "sin --merge se borró: {left}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 1 item 1.1 (BUG-109): another clone squash-merged the branch and pushed `main`; `--deliver --merge` judges
+    /// the branch while `origin/<branch>` still holds its tip, then deletes the remote branch.
+    #[test]
+    fn deliver_with_merge_judges_a_squashed_branch_before_it_deletes_the_remote_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-squash");
+        git_in(&wt, &["push", "-u", "origin", "feat/login"]).expect("push");
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let run = |args: &[&str]| {
+            let all: Vec<&str> = id.iter().copied().chain(args.iter().copied()).collect();
+            git_in(&other, &all).expect("other");
+        };
+        run(&["merge", "--squash", "origin/feat/login"]);
+        run(&["commit", "-m", "login"]);
+        run(&["push", "origin", "main"]);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false).squashed_already();
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("borrada en origin"), "{said}");
+        assert!(
+            !has(&git2::Repository::open(&dir).expect("open"), "feat/login"),
+            "la rama quedó: se juzgó con origin/feat/login ya borrada: {said}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
