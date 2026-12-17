@@ -276,7 +276,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** after `janitor --sweep --worktrees` the count is the number of worktrees the call removed, the tables are those of the repository as the call left it, and a checked-out branch is listed as in use; checked by the three proofs.
 * **Real data:** scratch homes of `inovacc/sounding`, one per run. No item reads live data.
 * **Needs the operator:** nothing
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at dd28923, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), two passes: one MAJOR fixed (a repository unreadable after the sweep vanished from the answer without an error); two MINOR fixed (`--all` now counts the branches in use; a read error is dropped only when the same error was already named)
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -288,9 +288,9 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 6.1 | - | - | - | open |
-| 6.2 | - | - | - | open |
-| 6.3 | - | - | - | open |
+| 6.1 | installed build, scratch home: `limpiado …: 2 ramas borradas (… 2 nombradas) (docs/jan-a, docs/jan-b), 0 worktrees quitados` | `workspace.rs` `a_sweep_counts_the_worktrees_it_removed_and_lists_the_repository_as_it_left_it`, yes (:2697) | wave build: `limpiado …: 2 ramas borradas (… 2 nombradas) (docs/jan-a, docs/jan-b), 2 worktrees quitados` | proven |
+| 6.2 | installed build: `recientes, ni integradas ni respaldadas (3):` with docs/jan-c, docs/jan-d, docs/jan-e after the sweep deleted jan-c and jan-d | the same test (its tables assertion) | wave build: `recientes, ni integradas ni respaldadas (1):` followed by `docs/jan-e` alone | proven |
+| 6.3 | installed build: `docs/jan-f  hace 0 días` under `recientes` | `janitor.rs` `a_checked_out_branch_the_base_holds_is_listed_as_in_use_and_not_as_recent`, yes (:2284) | wave build: `en uso por un worktree (1):` followed by `docs/jan-f  hace 0 días, ya en la base` | proven |
 
 **Amendments to wave 6**
 

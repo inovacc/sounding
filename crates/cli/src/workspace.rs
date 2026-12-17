@@ -1935,6 +1935,19 @@ fn render(j: &Janitor, now: i64, detail: bool) -> String {
     section("su rama remota ya no existe", &j.gone);
     section("sin tocar hace tiempo y no están en la base", &j.stale);
     section("recientes, ni integradas ni respaldadas", &j.recent);
+    if !j.in_use.is_empty() {
+        out.push_str(&format!("  en uso por un worktree ({}):\n", j.in_use.len()));
+        for (n, why) in j.in_use.iter().take(40) {
+            out.push_str(&format!(
+                "    {:<48} hace {} días, {why}\n",
+                n.name,
+                days(n.last_commit)
+            ));
+        }
+        if j.in_use.len() > 40 {
+            out.push_str(&format!("    … y {} más\n", j.in_use.len() - 40));
+        }
+    }
     if !j.broken_worktrees.is_empty() {
         out.push_str(&format!(
             "  registros de worktree sin gitdir ({}): {}\n",
@@ -2116,9 +2129,10 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         (found, unread)
     };
     let (mut found, unread) = inspect_all(&paths);
-    let unreadable = unread.len();
+    let mut unreadable = unread.len();
     errors.extend(unread);
     let mut swept: Vec<(PathBuf, janitor::Swept)> = Vec::new();
+    let mut removed_wt: Vec<(PathBuf, Vec<String>)> = Vec::new();
     if sweep {
         if *worktrees {
             let mut removed = false;
@@ -2126,6 +2140,15 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 match janitor::remove_worktrees(&j.repo, what, branches, now) {
                     Ok(a) => {
                         removed |= !a.done.is_empty();
+                        // what the line «worktrees quitados» counts with the pruned records (wave 6 item 6.1)
+                        removed_wt.push((
+                            j.repo.clone(),
+                            a.done
+                                .iter()
+                                .filter(|d| d.class == "worktree")
+                                .map(|d| d.what.clone())
+                                .collect::<Vec<_>>(),
+                        ));
                         acts_of(&mut acts, &j.repo).absorb(a);
                     }
                     Err(e) => errors.push((j.repo.clone(), format!("worktrees: {e}"))),
@@ -2133,11 +2156,22 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             }
             if removed {
                 // the branches of the removed worktrees are checked out nowhere now
-                found = inspect_all(&paths).0;
+                // a repository that cannot be read again is named, not dropped (Codex review of #140)
+                let (again, unread) = inspect_all(&paths);
+                found = again;
+                for (p, e) in unread {
+                    if !errors.iter().any(|(q, f)| q == &p && f == &e) {
+                        unreadable += 1;
+                        errors.push((p, e));
+                    }
+                }
             }
         }
         for j in &found {
             let mut s = janitor::Swept::default();
+            for (_, names) in removed_wt.iter().filter(|(p, _)| p == &j.repo) {
+                s.pruned_worktrees.extend(names.iter().cloned());
+            }
             if !branches.is_empty() {
                 match janitor::sweep_named(&j.repo, branches, now) {
                     Ok(n) => s.absorb(n),
@@ -2164,6 +2198,18 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             }
             if s != janitor::Swept::default() {
                 swept.push((j.repo.clone(), s));
+            }
+        }
+        if !swept.is_empty() {
+            // the tables show the repository as this call left it (wave 6 item 6.2)
+            // a repository that cannot be read again is named, not dropped (Codex review of #140)
+            let (again, unread) = inspect_all(&paths);
+            found = again;
+            for (p, e) in unread {
+                if !errors.iter().any(|(q, f)| q == &p && f == &e) {
+                    unreadable += 1;
+                    errors.push((p, e));
+                }
             }
         }
     }
@@ -2207,6 +2253,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         let stale: usize = found.iter().map(|j| j.stale.len()).sum();
         let gone: usize = found.iter().map(|j| j.gone.len()).sum();
         let recent: usize = found.iter().map(|j| j.recent.len()).sum();
+        let in_use: usize = found.iter().map(|j| j.in_use.len()).sum();
         let missing: usize = found
             .iter()
             .map(|j| {
@@ -2215,7 +2262,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             .sum();
         let radius: usize = found.iter().map(Janitor::blast_radius).sum();
         out.push_str(&format!(
-            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} respaldadas en su remoto, {} sin rama remota, {} viejas sin integrar, {} recientes, {} worktrees sin carpeta o sin gitdir\n\n",
+            "{} repositorios ({} no se pudieron leer): {} ramas y worktrees a tener en cuenta; {} ya en la base, {} respaldadas en su remoto, {} sin rama remota, {} viejas sin integrar, {} en uso por un worktree, {} recientes, {} worktrees sin carpeta o sin gitdir\n\n",
             found.len(),
             unreadable,
             radius,
@@ -2223,6 +2270,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             pushed,
             gone,
             stale,
+            in_use,
             recent,
             missing
         ));
@@ -2639,6 +2687,60 @@ mod tests {
             "{v:#}"
         );
         assert_eq!(v["errors"][0]["error"], failure.to_string(), "{v:#}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_sweep_counts_the_worktrees_it_removed_and_lists_the_repository_as_it_left_it() {
+        // wave 6 items 6.1 and 6.2 (BUG-132): «0 worktrees quitados» after removing two, and the tables still listed
+        // the branches the same call had deleted
+        let base = scratch("jan-report");
+        let dir = base.join("r");
+        let repo = sweepable(&dir);
+        let head = repo.head().expect("h").peel_to_commit().expect("c");
+        let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+        let tree = head.tree().expect("tree");
+        for n in ["w1", "w2", "w3"] {
+            repo.branch(n, &head, false).expect("branch");
+            repo.commit(
+                Some(&format!("refs/heads/{n}")),
+                &sig,
+                &sig,
+                n,
+                &tree,
+                &[&head],
+            )
+            .expect("commit");
+            let b = repo.find_branch(n, git2::BranchType::Local).expect("b");
+            let mut o = git2::WorktreeAddOptions::new();
+            o.reference(Some(b.get()));
+            repo.worktree(n, &base.join(format!("wt-{n}")), Some(&o))
+                .expect("worktree");
+        }
+        let opts = JanitorOpts {
+            worktrees: true,
+            branches: vec!["w1".to_owned(), "w2".to_owned()],
+            ..sweep_opts()
+        };
+        let out = janitor(None, &[dir.to_string_lossy().into_owned()], &opts)
+            .expect("janitor")
+            .out;
+        let cleaned = out
+            .lines()
+            .find(|l| l.starts_with("limpiado "))
+            .unwrap_or_else(|| panic!("{out}"));
+        assert!(cleaned.contains(", 2 worktrees quitados"), "{cleaned}");
+        let tables: String = out
+            .lines()
+            .take_while(|l| !l.starts_with("limpiado "))
+            .filter(|l| !l.starts_with("hecho "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            tables.contains("recientes, ni integradas ni respaldadas (1):"),
+            "{tables}"
+        );
+        assert!(!tables.contains("w1") && !tables.contains("w2"), "{tables}");
         let _ = fs::remove_dir_all(base);
     }
 
