@@ -86,6 +86,11 @@ tasks:
     cmds:
       - npm run typecheck --prefix ui
 
+  ui:build:
+    desc: Build the window's sources into ui/dist (tsc -b, then vite build)
+    cmds:
+      - npm run build --prefix ui
+
   version:show:
     desc: The workspace and UI version (scripts/release-version.ps1)
     cmds:
