@@ -49,6 +49,23 @@ fn inside(root: &str, prefix: &str) -> bool {
             .is_some_and(|r| r.starts_with('/'))
 }
 
+/// How many index rows (repositories and folders recorded as unreadable) lie under `path`, by the same prefix test
+/// [`states`] filters with. For a folder that is not on disk, where no category is worth computing (BUG-22).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn rows_under(index: &Index, path: &str) -> Result<usize, IndexError> {
+    let prefix = norm(path);
+    let keep = |root: &str| prefix.is_empty() || inside(root, &prefix);
+    let repositories = index
+        .repositories()?
+        .iter()
+        .filter(|r| keep(&r.root))
+        .count();
+    let unreadable = index.unreadable()?.iter().filter(|r| keep(&r.root)).count();
+    Ok(repositories.saturating_add(unreadable))
+}
+
 /// The states of what the index holds under `path` (all of it when `None`).
 ///
 /// # Errors

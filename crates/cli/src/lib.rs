@@ -903,6 +903,19 @@ fn plan_saying_progress(
     }
 }
 
+/// The answer of `states` for a folder that is not on disk, before any category is computed (BUG-22): the line, or
+/// `None` when the folder exists.
+fn missing_folder_answer(idx: &Index, path: &Path) -> Result<Option<String>> {
+    if path.exists() {
+        return Ok(None);
+    }
+    let rows = organize::rows_under(idx, &path.to_string_lossy())?;
+    Ok(Some(format!(
+        "la carpeta no existe: {}; {rows} filas del índice bajo ella",
+        path.display()
+    )))
+}
+
 /// What a scan did, in counts.
 #[derive(Debug, Default)]
 pub struct ScanOutcome {
@@ -2624,6 +2637,14 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::States { path, json } => {
+            if let Some(line) = path
+                .as_deref()
+                .map(|p| missing_folder_answer(&idx, p))
+                .transpose()?
+                .flatten()
+            {
+                anyhow::bail!(line);
+            }
             let path = path.map(|p| p.to_string_lossy().into_owned());
             let states = organize::states(&idx, path.as_deref())?;
             if json {
@@ -3302,6 +3323,51 @@ mod tests {
         ] {
             assert_eq!(s.counts[k], n, "{k}: {s:?}");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-22: a folder that is not on disk is said so, with the index rows under it, instead of every category 0.
+    #[test]
+    fn states_of_a_missing_folder_says_so_with_the_rows_under_it_and_fails() {
+        let dir = tree("states-missing");
+        let root = dir.join("gone").join("repo");
+        fs::create_dir_all(&root).expect("mkdir");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "a.txt", "1\n", 1_000);
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save");
+        drop(idx);
+        let missing = dir.join("gone");
+        // indexed, then gone from the disk
+        fs::remove_dir_all(&missing).expect("remove folder");
+
+        let idx = Index::open(&db).expect("index");
+        let line = missing_folder_answer(&idx, &missing)
+            .expect("answer")
+            .expect("the folder is missing");
+        assert_eq!(
+            line,
+            format!(
+                "la carpeta no existe: {}; 1 filas del índice bajo ella",
+                missing.display()
+            )
+        );
+        assert_eq!(
+            missing_folder_answer(&idx, &dir).expect("answer"),
+            None,
+            "a folder on disk gets no such answer"
+        );
+        drop(idx);
+        let code = run([
+            OsString::from("sounding"),
+            "--db".into(),
+            db.as_os_str().to_owned(),
+            "states".into(),
+            missing.as_os_str().to_owned(),
+        ]);
+        assert_eq!(code, 1);
         let _ = fs::remove_dir_all(dir);
     }
 
