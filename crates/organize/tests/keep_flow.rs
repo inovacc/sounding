@@ -466,6 +466,7 @@ fn every_reason_keep_writes_has_a_kind() {
         r"D:\repos no tiene su trabajo sin commit: a.md",
         "el destino tiene sus 3 refs y sus 2 archivos sin commit",
         "no se pudo abrir: x",
+        r"su trabajo sin commit es el árbol de 1a2b3c4 (copia/x/wip) en B:\x",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
@@ -616,5 +617,250 @@ fn with_no_home_set_the_destination_at_a_repository_root_stays_refused() {
     ] {
         assert!(plan.refused.is_some(), "{:?}", plan.refused);
         assert!(plan.items.is_empty());
+    }
+}
+
+/// Every file below `dir`, by path: what judging must leave as it found it (BUG-99).
+fn files_below(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .flatten()
+                .flat_map(|e| {
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        files_below(&e.path())
+                    } else {
+                        vec![e.path().to_string_lossy().into_owned()]
+                    }
+                })
+                .collect()
+        },
+    );
+    out.sort();
+    out
+}
+
+/// A home repository under `dest` and a copy of it under `src` whose working tree has `draft.txt` not committed with
+/// `copy_text`. The home holds `copia/x/wip`, the commit `join` makes: its parent's tree plus `draft.txt` with "wip".
+/// The home has a remote (`remote`), and `copia/x/wip` is on it (`pushed`) or only local.
+fn copy_with_wip_in_home(
+    name: &str,
+    remote: bool,
+    pushed: bool,
+    copy_text: &str,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    copy_with_wip(
+        name,
+        remote,
+        pushed,
+        &[("draft.txt", b"wip")],
+        &[("draft.txt", copy_text.as_bytes())],
+        None,
+        false,
+    )
+}
+
+/// The general form: the wip commit adds `wip` files over the home's head; the copy gets `copy` files not committed,
+/// git ignores `exclude` in the copy (its `.git/info/exclude`), and `autocrlf` sets the copy's `core.autocrlf`.
+fn copy_with_wip(
+    name: &str,
+    remote: bool,
+    pushed: bool,
+    wip: &[(&str, &[u8])],
+    copy: &[(&str, &[u8])],
+    exclude: Option<&str>,
+    autocrlf: bool,
+) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let home_dir = dest.join("o").join(name);
+    let home = repo_at(&home_dir, 400);
+    if remote {
+        home.remote("origin", "https://github.com/o/thing.git")
+            .expect("remote");
+    }
+    let copy_dir = src.join(name);
+    let copied = Repository::clone(&url(&home_dir), &copy_dir).expect("clone");
+    if autocrlf {
+        copied
+            .config()
+            .expect("config")
+            .set_bool("core.autocrlf", true)
+            .expect("autocrlf");
+    }
+    if let Some(pattern) = exclude {
+        fs::write(copy_dir.join(".git/info/exclude"), format!("{pattern}\n")).expect("exclude");
+    }
+
+    let parent = home.head().expect("head").peel_to_commit().expect("commit");
+    let mut builder = home
+        .treebuilder(Some(&parent.tree().expect("tree")))
+        .expect("builder");
+    for (path, bytes) in wip {
+        let blob = home.blob(bytes).expect("blob");
+        builder.insert(*path, blob, 0o100_644).expect("insert");
+    }
+    let tree = home
+        .find_tree(builder.write().expect("write"))
+        .expect("tree");
+    let sig =
+        Signature::new("t", "t@example.invalid", &Time::new(NOW - 399 * DAY, 0)).expect("sig");
+    let wip_id = home
+        .commit(
+            Some("refs/heads/copia/x/wip"),
+            &sig,
+            &sig,
+            "wip",
+            &tree,
+            &[&parent],
+        )
+        .expect("commit");
+    if remote && pushed {
+        home.reference("refs/remotes/origin/copia/x/wip", wip_id, false, "test")
+            .expect("ref");
+    }
+
+    for (path, bytes) in copy {
+        fs::write(copy_dir.join(path), bytes).expect("write");
+    }
+    (src, dest, copy_dir, home_dir)
+}
+
+fn judge_copy(src: &Path, dest: &Path, copy: &Path, home: &Path) -> (Fate, Vec<String>) {
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, src);
+    scan(&mut idx, dest);
+    let (copy_before, home_before) = (
+        files_below(&copy.join(".git")),
+        files_below(&home.join(".git")),
+    );
+    let k = keep(&idx, src, dest, NOW, false).expect("keep");
+    assert_eq!(
+        files_below(&copy.join(".git")),
+        copy_before,
+        "judging wrote into the copy"
+    );
+    assert_eq!(
+        files_below(&home.join(".git")),
+        home_before,
+        "judging wrote into the home"
+    );
+    let why = k
+        .repos
+        .iter()
+        .find(|r| {
+            r.root.to_lowercase().replace('/', "\\")
+                == copy.to_string_lossy().to_lowercase().replace('/', "\\")
+        })
+        .map(|r| r.why.clone())
+        .expect("judged");
+    (fate_of(&k, copy), why)
+}
+
+#[test]
+fn work_not_committed_that_a_home_holds_as_a_pushed_commit_does_not_keep_the_copy() {
+    // BUG-99: the copy stayed for «archivos sin commit» though `join` had already made them a wip branch in the home
+    let (src, dest, copy, home) = copy_with_wip_in_home("wip-held", true, true, "wip");
+    let (fate, why) = judge_copy(&src, &dest, &copy, &home);
+    assert_eq!(fate, Fate::Goes, "{why:?}");
+    assert!(why.iter().any(|w| w.contains("copia/x/wip")), "{why:?}");
+    assert!(
+        !why.iter().any(|w| w.contains("archivos sin commit")),
+        "{why:?}"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn one_byte_of_difference_in_the_work_keeps_the_copy() {
+    let (src, dest, copy, home) = copy_with_wip_in_home("wip-differs", true, true, "wiP");
+    let (fate, why) = judge_copy(&src, &dest, &copy, &home);
+    assert_eq!(fate, Fate::Stays, "{why:?}");
+    assert!(
+        why.iter().any(|w| w.contains("archivos sin commit")),
+        "{why:?}"
+    );
+    assert!(!why.iter().any(|w| w.contains("copia/x/wip")), "{why:?}");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_wip_commit_only_local_in_a_home_with_a_remote_keeps_the_copy() {
+    let (src, dest, copy, home) = copy_with_wip_in_home("wip-local", true, false, "wip");
+    let (fate, why) = judge_copy(&src, &dest, &copy, &home);
+    assert_eq!(fate, Fate::Stays, "{why:?}");
+    assert!(
+        why.iter().any(|w| w.contains("archivos sin commit")),
+        "{why:?}"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_local_wip_commit_is_enough_in_a_home_with_no_remote() {
+    let (src, dest, copy, home) = copy_with_wip_in_home("wip-noremote", false, false, "wip");
+    let (fate, why) = judge_copy(&src, &dest, &copy, &home);
+    assert_eq!(fate, Fate::Goes, "{why:?}");
+    assert!(why.iter().any(|w| w.contains("copia/x/wip")), "{why:?}");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_wip_stored_with_crlf_bytes_matches_a_copy_with_autocrlf() {
+    // `join` stores the file's bytes as they are; the copy's autocrlf must not make keep build another tree
+    let text: &[u8] = b"one\r\ntwo\r\n";
+    let (src, dest, copy, home) = copy_with_wip(
+        "wip-crlf",
+        true,
+        true,
+        &[("draft.txt", text)],
+        &[("draft.txt", text)],
+        None,
+        true,
+    );
+    let (fate, why) = judge_copy(&src, &dest, &copy, &home);
+    assert_eq!(fate, Fate::Goes, "{why:?}");
+    assert!(why.iter().any(|w| w.contains("copia/x/wip")), "{why:?}");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_file_the_copy_ignores_now_counts_only_with_the_same_bytes() {
+    // the wip holds `local.json`, which the copy ignores since (a global excludes file added after `join`)
+    let same = copy_with_wip(
+        "wip-ignored",
+        true,
+        true,
+        &[("draft.txt", b"wip"), ("local.json", b"{}")],
+        &[("draft.txt", b"wip"), ("local.json", b"{}")],
+        Some("local.json"),
+        false,
+    );
+    let (fate, why) = judge_copy(&same.0, &same.1, &same.2, &same.3);
+    assert_eq!(fate, Fate::Goes, "{why:?}");
+    assert!(why.iter().any(|w| w.contains("copia/x/wip")), "{why:?}");
+
+    let other = copy_with_wip(
+        "wip-ignored-other",
+        true,
+        true,
+        &[("draft.txt", b"wip"), ("local.json", b"{}")],
+        &[("draft.txt", b"wip"), ("local.json", b"{\"a\":1}")],
+        Some("local.json"),
+        false,
+    );
+    let (fate, why) = judge_copy(&other.0, &other.1, &other.2, &other.3);
+    assert!(
+        why.iter().any(|w| w.contains("archivos sin commit")),
+        "{fate:?} {why:?}"
+    );
+    for p in [same.0, same.1, other.0, other.1] {
+        let _ = fs::remove_dir_all(p);
     }
 }

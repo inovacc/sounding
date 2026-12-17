@@ -1422,80 +1422,7 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         }
         Err(e) => return Err(e),
     }
-    let mut tree_index = git2::Index::new()?;
-    tree_index.read_tree(&head.tree()?)?;
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let mut files = 0usize;
-    for entry in src.statuses(Some(&mut opts))?.iter() {
-        let Some(rel) = entry.path() else { continue };
-        let full = workdir.join(rel);
-        let meta = fs::symlink_metadata(&full);
-        let gone = entry.status().contains(Status::WT_DELETED)
-            || meta
-                .as_ref()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        if gone {
-            let _ = tree_index.remove_path(Path::new(rel));
-            continue;
-        }
-        let Ok(meta) = meta else { continue };
-        if meta.is_dir() {
-            // A submodule that moved to another commit is a change of this repository: its gitlink takes the commit
-            // the submodule's folder is at. Changes inside a submodule are the submodule's own (its repository is
-            // indexed on its own), and an untracked folder is left to its own repository too.
-            if let Some(e) = tree_index.get_path(Path::new(rel), 0)
-                && e.mode == 0o160_000
-                && let Some(at) = git::open_repository(&full)
-                    .ok()
-                    .and_then(|r| r.head().ok().and_then(|h| h.target()))
-                && at != e.id
-            {
-                let moved = IndexEntry {
-                    ctime: IndexTime::new(0, 0),
-                    mtime: IndexTime::new(0, 0),
-                    dev: 0,
-                    ino: 0,
-                    mode: 0o160_000,
-                    uid: 0,
-                    gid: 0,
-                    file_size: 0,
-                    id: at,
-                    flags: e.flags,
-                    flags_extended: 0,
-                    path: e.path.clone(),
-                };
-                tree_index.add(&moved)?;
-                files += 1;
-            }
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
-        let id = dst.blob_path(&full)?;
-        let mode = tree_index
-            .get_path(Path::new(rel), 0)
-            .map_or(0o100_644, |e| e.mode);
-        tree_index.add(&IndexEntry {
-            ctime: IndexTime::new(0, 0),
-            mtime: IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode,
-            uid: 0,
-            gid: 0,
-            file_size: u32::try_from(meta.len()).unwrap_or(u32::MAX),
-            id,
-            flags: u16::try_from(rel.len().min(0x0FFF)).unwrap_or(0x0FFF),
-            flags_extended: 0,
-            path: rel.as_bytes().to_vec(),
-        })?;
-        files += 1;
-    }
-    let tree_id = tree_index.write_tree_to(&dst)?;
+    let (tree_id, files) = wip_tree(&src, workdir, &dst, &head.tree()?, &|p| dst.blob_path(p))?;
     let mut stats = Stats::default();
     if tree_id == head.tree_id() {
         stats.detail = format!("{}: no hay commit", crate::plan::WIP_WITHOUT_CHANGES);
@@ -1627,4 +1554,91 @@ fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
     stats.verified = blobs;
     stats.detail = format!("{files} archivos");
     Ok(stats)
+}
+
+/// The tree of the work in `src`'s working tree (`workdir`) laid over `head_tree`: what `sounding join` commits as a
+/// `wip` branch. Blobs and trees are written into `dst`, each blob made by `blob` (`join`: `dst.blob_path`, the file's bytes as they are, since `dst` is not the copy); `keep` passes a handle whose object database has an in-memory
+/// backend first, so that judging a copy writes nothing. Also returns how many files were changed or added.
+pub(crate) fn wip_tree(
+    src: &Repository,
+    workdir: &Path,
+    dst: &Repository,
+    head_tree: &git2::Tree<'_>,
+    blob: &dyn Fn(&Path) -> Result<Oid, git2::Error>,
+) -> Result<(Oid, usize), git2::Error> {
+    let mut tree_index = git2::Index::new()?;
+    tree_index.read_tree(head_tree)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let mut files = 0usize;
+    for entry in src.statuses(Some(&mut opts))?.iter() {
+        let Some(rel) = entry.path() else { continue };
+        let full = workdir.join(rel);
+        let meta = fs::symlink_metadata(&full);
+        let gone = entry.status().contains(Status::WT_DELETED)
+            || meta
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            let _ = tree_index.remove_path(Path::new(rel));
+            continue;
+        }
+        let Ok(meta) = meta else { continue };
+        if meta.is_dir() {
+            // A submodule that moved to another commit is a change of this repository: its gitlink takes the commit
+            // the submodule's folder is at. Changes inside a submodule are the submodule's own (its repository is
+            // indexed on its own), and an untracked folder is left to its own repository too.
+            if let Some(e) = tree_index.get_path(Path::new(rel), 0)
+                && e.mode == 0o160_000
+                && let Some(at) = git::open_repository(&full)
+                    .ok()
+                    .and_then(|r| r.head().ok().and_then(|h| h.target()))
+                && at != e.id
+            {
+                let moved = IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o160_000,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: at,
+                    flags: e.flags,
+                    flags_extended: 0,
+                    path: e.path.clone(),
+                };
+                tree_index.add(&moved)?;
+                files += 1;
+            }
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let id = blob(&full)?;
+        let mode = tree_index
+            .get_path(Path::new(rel), 0)
+            .map_or(0o100_644, |e| e.mode);
+        tree_index.add(&IndexEntry {
+            ctime: IndexTime::new(0, 0),
+            mtime: IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: u32::try_from(meta.len()).unwrap_or(u32::MAX),
+            id,
+            flags: u16::try_from(rel.len().min(0x0FFF)).unwrap_or(0x0FFF),
+            flags_extended: 0,
+            path: rel.as_bytes().to_vec(),
+        })?;
+        files += 1;
+    }
+    let tree_id = tree_index.write_tree_to(dst)?;
+    Ok((tree_id, files))
 }

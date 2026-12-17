@@ -320,7 +320,11 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 19] = [
+    const KINDS: [(&str, &str); 20] = [
+        (
+            "su trabajo sin commit es el árbol de",
+            "su trabajo sin commit ya es un commit del destino",
+        ),
         ("sin cambios, sin stashes", "nada que no esté en el destino"),
         ("el destino tiene sus", "nada que no esté en el destino"),
         (
@@ -423,7 +427,10 @@ impl Ctx<'_> {
                 .filter(|days| *days <= ACTIVE_DAYS)
                 .map(|days| format!("commit propio hace {} días", days.max(0)))
         };
-        let base = self.judged(row);
+        let mut note = None;
+        let mut base = self.judged(row, &mut note);
+        // the commit that already holds its uncommitted work is named whatever the verdict (BUG-99)
+        base.why.extend(note);
         match recent {
             // what keeps it besides the commit is said too: a wait reason hidden here left an identical copy
             // kept for "commit propio" alone (BUG-148)
@@ -453,7 +460,9 @@ impl Ctx<'_> {
     }
 
     /// The verdict for `row` without the recent-commit reason, which [`Self::base`] weighs after it.
-    fn judged(&self, row: &RepositoryRow) -> Base {
+    ///
+    /// `note` takes the line naming the commit of a home repository whose tree is the copy's working tree (BUG-99).
+    fn judged(&self, row: &RepositoryRow, note: &mut Option<String>) -> Base {
         let root = Path::new(&row.root);
         let repo = match git::open_repository(root) {
             Ok(r) => r,
@@ -474,8 +483,23 @@ impl Ctx<'_> {
         };
         let stashes = stash_oids(&repo);
 
+        // Work not committed that a home repository already holds as a commit (the `copia/<slug>/wip` branch `join`
+        // makes) is not a reason to stay. Not in a move, which checks each file's content on its own below.
+        let mut opened: Option<Vec<(PathBuf, Repository)>> = None;
+        let mut held_work = false;
+        let mut held_ignored: Vec<String> = Vec::new();
+        if !tree.dirty.is_empty() && !self.moving {
+            let homes = self.open_holders(row);
+            if let Some((line, ignored)) = work_held_as_commit(&repo, root, &homes) {
+                *note = Some(line);
+                held_ignored = ignored;
+                held_work = true;
+            }
+            opened = Some(homes);
+        }
+
         let mut stay = Vec::new();
-        if !tree.dirty.is_empty() {
+        if !tree.dirty.is_empty() && !held_work {
             stay.push(format!(
                 "{} archivos sin commit ({})",
                 tree.dirty.len(),
@@ -513,6 +537,8 @@ impl Ctx<'_> {
             .ignored
             .iter()
             .filter(|p| !regenerable(p))
+            // an ignored file the home's commit of the copy's work holds with the same bytes (BUG-99)
+            .filter(|p| !held_ignored.iter().any(|h| h == p.trim_end_matches('/')))
             .cloned()
             .collect();
         let lost_line = |names: &[String]| {
@@ -569,11 +595,7 @@ impl Ctx<'_> {
                 Base::new(Fate::Waits, wait)
             };
         }
-        let holders: Vec<(PathBuf, Repository)> = self
-            .candidates(row)
-            .into_iter()
-            .filter_map(|p| git::open_repository(&p).ok().map(|r| (p, r)))
-            .collect();
+        let holders = opened.unwrap_or_else(|| self.open_holders(row));
         if holders.is_empty() {
             if !lost.is_empty() {
                 wait.push(lost_line(&lost));
@@ -728,6 +750,14 @@ impl Ctx<'_> {
         out
     }
 
+    /// [`Self::candidates`] opened; the ones that cannot be opened are left out.
+    fn open_holders(&self, row: &RepositoryRow) -> Vec<(PathBuf, Repository)> {
+        self.candidates(row)
+            .into_iter()
+            .filter_map(|p| git::open_repository(&p).ok().map(|r| (p, r)))
+            .collect()
+    }
+
     /// Folders with a `.git` inside `root` that the index does not hold: deleting `root` would lose them unseen.
     fn unindexed_inside(&self, root: &Path) -> Vec<String> {
         let mut out = Vec::new();
@@ -813,6 +843,148 @@ impl Ctx<'_> {
     }
 }
 
+/// When `holders` (home repositories) hold the copy's uncommitted work as a commit, the line that names it: the work
+/// is built as a tree the way `join` builds a `wip` (so the tree is the same when the work is), and a holder's ref
+/// tip must have exactly that tree. A holder with a remote counts only a commit its remote-tracking refs reach, since
+/// a commit only on this machine is not kept elsewhere. Nothing is written to disk: the blobs and trees live in a
+/// memory backend of a second handle on the copy. `None` when nothing matches or anything cannot be read (the copy
+/// then keeps its reason to stay).
+fn work_held_as_commit(
+    repo: &Repository,
+    root: &Path,
+    holders: &[(PathBuf, Repository)],
+) -> Option<(String, Vec<String>)> {
+    if repo.is_bare() || holders.is_empty() {
+        return None;
+    }
+    let head_tree = repo.head().ok()?.peel_to_commit().ok()?.tree().ok()?;
+    let workdir = repo.workdir()?;
+    // a second handle: the memory backend is added to its object database only, and takes every write
+    let scratch = git::open_repository(root).ok()?;
+    scratch.odb().ok()?.add_new_mempack_backend(1000).ok()?;
+    // the file's bytes as they are, as `join` stores them (it writes into the home, outside the copy, so no filter
+    // such as autocrlf applies); a buffer write goes to the memory backend
+    let raw = |p: &Path| -> Result<Oid, git2::Error> {
+        let too_big = fs::metadata(p).map_or(true, |m| m.len() > RAW_MAX);
+        if too_big {
+            return Err(git2::Error::from_str("archivo demasiado grande o ilegible"));
+        }
+        let bytes = fs::read(p).map_err(|e| git2::Error::from_str(&e.to_string()))?;
+        scratch.blob(&bytes)
+    };
+    let (tree_id, _) = crate::apply::wip_tree(repo, workdir, &scratch, &head_tree, &raw).ok()?;
+    let head_id = repo.head().ok()?.target()?;
+    let copy_tree = scratch.find_tree(tree_id).ok()?;
+    let copy_entries = tree_entries(&copy_tree);
+    for (path, holder) in holders {
+        if same(&path.to_string_lossy(), &root.to_string_lossy()) {
+            continue;
+        }
+        let holds = |c: &git2::Commit<'_>| {
+            c.tree_id() == tree_id
+                || (c.parent_id(0).is_ok_and(|p| p == head_id)
+                    && c.tree().is_ok_and(|t| {
+                        differs_only_by_ignored(repo, workdir, &copy_entries, &tree_entries(&t))
+                    }))
+        };
+        if let Some((name, at)) = ref_holding(holder, holds) {
+            // the ignored files the commit holds with the copy's bytes are held too
+            let ignored: Vec<String> = holder
+                .find_commit(at)
+                .and_then(|c| c.tree())
+                .map(|t| {
+                    tree_entries(&t)
+                        .into_keys()
+                        .filter(|p| !copy_entries.contains_key(p))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Some((
+                format!(
+                    "su trabajo sin commit es el árbol de {name} en {}",
+                    path.display()
+                ),
+                ignored,
+            ));
+        }
+    }
+    None
+}
+
+/// Largest file read whole to judge whether a home holds a copy's work; a larger one keeps the copy's reason to stay.
+const RAW_MAX: u64 = 256 * 1024 * 1024;
+
+/// Every blob and submodule entry of `tree`, by path with `/`.
+fn tree_entries(tree: &git2::Tree<'_>) -> BTreeMap<String, Oid> {
+    let mut out = BTreeMap::new();
+    let _ = tree.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+        if e.kind() != Some(git2::ObjectType::Tree)
+            && let Some(name) = e.name()
+        {
+            out.insert(format!("{dir}{name}"), e.id());
+        }
+        git2::TreeWalkResult::Ok
+    });
+    out
+}
+
+/// Whether a home's commit holds the copy's work although its tree is not the copy's: every path where the two differ
+/// is one the commit has and the copy's tree lacks only because git ignores it in the copy now (a global excludes file
+/// added after `join`), with the copy's file holding the same bytes. Anything else, a path the copy has that the
+/// commit lacks or holds otherwise, is a difference.
+fn differs_only_by_ignored(
+    repo: &Repository,
+    workdir: &Path,
+    copy: &BTreeMap<String, Oid>,
+    commit: &BTreeMap<String, Oid>,
+) -> bool {
+    if copy.iter().any(|(p, id)| commit.get(p) != Some(id)) {
+        return false;
+    }
+    commit
+        .iter()
+        .filter(|(p, _)| !copy.contains_key(*p))
+        .all(|(p, id)| {
+            repo.is_path_ignored(p).unwrap_or(false)
+                && git2::Oid::hash_file(git2::ObjectType::Blob, workdir.join(p))
+                    .is_ok_and(|h| h == *id)
+        })
+}
+
+/// `<short oid> (<branch>)` for a commit under `refs/heads` or `refs/remotes` of `holder` that `holds` the copy's work,
+/// and that is on its remote when it has one.
+fn ref_holding(
+    holder: &Repository,
+    holds: impl Fn(&git2::Commit<'_>) -> bool,
+) -> Option<(String, Oid)> {
+    let has_remote = holder.remotes().is_ok_and(|r| !r.is_empty());
+    let mut tips: Vec<(String, Oid, bool)> = Vec::new();
+    for r in holder.references().ok()?.flatten() {
+        let Some(name) = r.name() else { continue };
+        let (short, remote) = if let Some(s) = name.strip_prefix("refs/heads/") {
+            (s, false)
+        } else if let Some(s) = name.strip_prefix("refs/remotes/") {
+            (s, true)
+        } else {
+            continue;
+        };
+        if let Ok(c) = r.peel_to_commit() {
+            tips.push((short.to_owned(), c.id(), remote));
+        }
+    }
+    let on_remote = |oid: Oid| {
+        tips.iter().any(|(_, tip, remote)| {
+            *remote && (*tip == oid || holder.graph_descendant_of(*tip, oid).unwrap_or(false))
+        })
+    };
+    // a local branch is named before a remote one
+    tips.iter()
+        .filter(|(_, oid, _)| holder.find_commit(*oid).is_ok_and(|c| holds(&c)))
+        .filter(|(_, oid, _)| !has_remote || on_remote(*oid))
+        .min_by_key(|(_, _, remote)| *remote)
+        .map(|(name, oid, _)| (format!("{} ({name})", &oid.to_string()[..7]), *oid))
+}
+
 /// The working tree: paths not committed, and paths git ignores (without descending into an ignored folder).
 struct TreeState {
     dirty: Vec<String>,
@@ -883,6 +1055,10 @@ fn uncommitted_files(
 }
 
 fn stash_oids(repo: &Repository) -> Vec<Oid> {
+    // reading the reflog of a ref that does not exist makes its empty log file: judging writes nothing
+    if repo.find_reference("refs/stash").is_err() {
+        return Vec::new();
+    }
     repo.reflog("refs/stash")
         .map(|log| log.iter().map(|e| e.id_new()).collect())
         .unwrap_or_default()
