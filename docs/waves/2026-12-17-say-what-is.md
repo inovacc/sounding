@@ -149,8 +149,8 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | open |
-| 2.2 | - | - | - | open |
+| 2.1 | `S-before` (d260522): `S status B:\platform\inovacc-core\warden` → `1	1	crates/safe` (exit 0); git itself in warden: `git status --porcelain` prints nothing, `git submodule status --recursive` reads `crates/safe/upstream` at 9b4632a8. Falsification: pending | - | - | open |
+| 2.2 | `S feature x --repo B:\platform --kind docs --check` → «error: repository path 'B:/platform' is not owned by current user; class=Config (7); code=Owner (-36)» (exit 1) | - | - | open |
 
 **Amendments to wave 2**
 
