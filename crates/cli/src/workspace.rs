@@ -1361,6 +1361,7 @@ pub fn land(
     repos: &[String],
     opts: &LandOpts,
     forge_for: &dyn Fn(&Path) -> Result<Box<dyn Forge>>,
+    emit: &mut dyn FnMut(&str),
 ) -> Result<LandAnswer> {
     let paths: Vec<PathBuf> = if opts.all {
         let home =
@@ -1384,20 +1385,54 @@ pub fn land(
     };
     let many = paths.len() > 1;
     let mut rows: Vec<LandRow> = Vec::new();
-    let mut lines: Vec<(bool, String)> = Vec::new();
     let mut failures: Vec<anyhow::Error> = Vec::new();
+    // each line is said as soon as it is known (BUG-164: a ten-minute --all printed everything at its end); with --json
+    // the text goes to stderr so that stdout holds only the array, and the rows go into that array
+    let json = opts.json;
+    let mut say = |row: bool, l: &str| {
+        if !json {
+            emit(l);
+        } else if !row {
+            eprintln!("{l}");
+        }
+    };
+    let mut skipped = 0usize;
     for p in &paths {
-        let step = || -> Result<(String, LandRepo)> {
+        // Err(reason): with --all, a clone whose origin is not on GitHub has no pull requests to land (BUG-165)
+        let step = || -> Result<std::result::Result<(String, LandRepo), String>> {
             let main = worktree::main_repository(p)?;
             let label = workstream_repo(home, &main)?;
+            if opts.all {
+                let origin = main
+                    .find_remote("origin")
+                    .ok()
+                    .and_then(|r| r.url().map(str::to_owned));
+                match origin {
+                    None => return Ok(Err(format!("se salta {label}: no tiene origin"))),
+                    // the host as the origin parser reads it (https and scp-like ssh), never a substring of the URL
+                    Some(u)
+                        if domain::origin::normalize_origin(&u)
+                            .is_none_or(|k| k.host != "github.com") =>
+                    {
+                        return Ok(Err(format!(
+                            "se salta {label}: su origin no está en GitHub ({u})"
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
             let forge = forge_for(p)?;
             let done = land_one(&label, &main, forge.as_ref(), opts.apply, &opts.skip)?;
-            Ok((label, done))
+            Ok(Ok((label, done)))
         };
         match step() {
-            Ok((label, done)) => {
+            Ok(Err(why)) => {
+                skipped += 1;
+                say(false, &why);
+            }
+            Ok(Ok((label, done))) => {
                 for r in &done.rows {
-                    lines.push((true, land_line(r, many)));
+                    say(true, &land_line(r, many));
                 }
                 if !done.rows.is_empty() || !done.notes.is_empty() {
                     let to_merge = done
@@ -1406,9 +1441,9 @@ pub fn land(
                         .filter(|r| r.verdict == Verdict::Merge)
                         .count();
                     let merged = done.rows.iter().filter(|r| r.merged == Some(true)).count();
-                    lines.push((
+                    say(
                         false,
-                        format!(
+                        &format!(
                             "{label}: {to_merge} para fusionar, {} que se dejan{}",
                             done.rows.len() - to_merge,
                             if opts.apply {
@@ -1417,24 +1452,30 @@ pub fn land(
                                 String::new()
                             }
                         ),
-                    ));
+                    );
                 }
                 for n in &done.notes {
-                    lines.push((false, n.clone()));
+                    say(false, n);
                 }
                 rows.extend(done.rows);
             }
             Err(e) => {
-                lines.push((false, format!("error en {}: {e:#}", p.display())));
+                say(false, &format!("error en {}: {e:#}", p.display()));
                 failures.push(e);
             }
         }
     }
-    if !opts.apply && rows.iter().any(|r| r.verdict == Verdict::Merge) {
-        lines.push((
+    if skipped > 0 {
+        say(
             false,
-            "sin --apply no se fusionó nada: --apply fusiona los que dicen «fusionar»".to_owned(),
-        ));
+            &format!("{skipped} repositorios sin origin en GitHub se saltaron"),
+        );
+    }
+    if !opts.apply && rows.iter().any(|r| r.verdict == Verdict::Merge) {
+        say(
+            false,
+            "sin --apply no se fusionó nada: --apply fusiona los que dicen «fusionar»",
+        );
     }
     // with --all a failing repository does not stop the others, but the exit code still says that one failed
     let failure = if many {
@@ -1442,18 +1483,10 @@ pub fn land(
     } else {
         failures.pop()
     };
-    let out = if opts.json {
-        // the text of the run stays off stdout so that it holds only the array
-        for (_, l) in lines.iter().filter(|(row, _)| !row) {
-            eprintln!("{l}");
-        }
+    let out = if json {
         serde_json::to_string_pretty(&rows.iter().map(land_row_json).collect::<Vec<_>>())?
     } else {
-        lines
-            .into_iter()
-            .map(|(_, l)| l)
-            .collect::<Vec<_>>()
-            .join("\n")
+        String::new()
     };
     Ok(LandAnswer { out, failure })
 }
@@ -3349,6 +3382,109 @@ mod tests {
         assert!(land_one("acme/app", &main, &forge, true, &[]).is_err());
         assert!(forge.merged.borrow().is_empty());
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// A home `acme/` with `a-local` (no origin), `b-file` (origin a local folder) and `c-gh` (origin on GitHub).
+    fn home_of_three(name: &str) -> PathBuf {
+        let home = scratch(name);
+        let org = home.join("acme");
+        let a = org.join("a-local");
+        commit(&init(&a, "main"), &a, "a.txt");
+        let b = org.join("b-file");
+        let rb = init(&b, "main");
+        commit(&rb, &b, "b.txt");
+        // Codex review of #127: a host that only contains «github.com» is not GitHub
+        rb.remote("origin", "https://github.com.evil.example/acme/b-file.git")
+            .expect("origin b");
+        let c = org.join("c-gh");
+        let rc = init(&c, "main");
+        commit(&rc, &c, "c.txt");
+        rc.remote("origin", "git@github.com:acme/c-gh.git")
+            .expect("origin c");
+        home
+    }
+
+    #[test]
+    fn land_all_skips_a_clone_without_a_github_origin_and_does_not_count_it_as_failed() {
+        // BUG-165: «el repositorio no tiene origin» and a file:// origin were counted as failures
+        let home = home_of_three("land-skip");
+        let opts = LandOpts {
+            all: true,
+            ..LandOpts::default()
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut said = Vec::new();
+        let answer = land(
+            Some(&home),
+            &[],
+            &opts,
+            &|dir: &Path| {
+                asked.borrow_mut().push(dir.to_path_buf());
+                bail!("sin red en la prueba")
+            },
+            &mut |l: &str| said.push(l.to_owned()),
+        )
+        .expect("land");
+        let text = said.join("\n");
+        assert_eq!(
+            asked.borrow().len(),
+            1,
+            "only the GitHub clone reaches the forge: {text}"
+        );
+        assert!(
+            text.contains("a-local") && text.contains("b-file") && text.contains("se salta"),
+            "{text}"
+        );
+        let failure = answer.failure.expect("c-gh failed");
+        assert!(format!("{failure}").starts_with("1 "), "{failure}");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn land_names_an_explicit_repository_without_a_github_origin_as_a_failure() {
+        let home = home_of_three("land-explicit");
+        let answer = land(
+            Some(&home),
+            &["acme/a-local".to_owned()],
+            &LandOpts::default(),
+            &|_: &Path| bail!("not reached"),
+            &mut |_: &str| {},
+        )
+        .expect("land");
+        assert!(answer.failure.is_some());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn land_prints_each_repository_before_it_reads_the_next() {
+        // BUG-164: every line came at the end of a ten-minute --all
+        let home = home_of_three("land-stream");
+        let events = std::cell::RefCell::new(Vec::new());
+        let _ = land(
+            Some(&home),
+            &[],
+            &LandOpts {
+                all: true,
+                ..LandOpts::default()
+            },
+            &|_: &Path| {
+                events.borrow_mut().push("forge c-gh".to_owned());
+                bail!("sin red en la prueba")
+            },
+            &mut |l: &str| events.borrow_mut().push(l.to_owned()),
+        )
+        .expect("land");
+        let ev = events.borrow();
+        let first_skip = ev
+            .iter()
+            .position(|e| e.contains("a-local"))
+            .expect("a-local said");
+        let forge = ev
+            .iter()
+            .position(|e| e == "forge c-gh")
+            .expect("forge asked");
+        assert!(first_skip < forge, "{ev:?}");
+        let _ = fs::remove_dir_all(home);
     }
 
     #[test]
