@@ -222,7 +222,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** `--deliver` names the open pull request of its branch when GitHub's search does not list it yet, and a second `--done` ends a branch whose folder is gone; checked by the two proofs. The two items have one path in common, the ending that `--deliver` hands to `done`; they are two seams.
 * **Real data:** item 4.1 reads GitHub and, where the defect shows, asks it for a pull request that GitHub refuses. The pull requests it reads are real ones (decision 5): the draft a branch opens at its first push with `gh pr create --draft`, which every wave does until Sounding opens it (B-39); the proof adds one read, `gh search prs`. `AGENTS.md:77-81` keeps inventory and cleaning for Sounding's commands; neither act is one of those. The profile's standing go covers pull requests of this repository (`AGENTS.md`, `DLV-1 profile`, 5). The program run is the wave's own build, called by its path (`<CARGO_TARGET_DIR>\debug\sounding-cli.exe`) from inside the worktree of the pull request's branch: `task run:cli` there would build that branch's sources, and the compile would outlast the window. Run inside the worktree it would remove, the command keeps the folder: Windows refuses to rename a folder a process stands in, and `worktree::done` then keeps it (`worktree.rs:1163-1166`). Seen 2026-12-12 with the installed product, inside this file's worktree, on its pull request 90, opened two hours before: `sounding feature lifecycle-plan --repo inovacc/sounding --kind docs --deliver` printed `pull request: ya hay uno abierto, https://github.com/inovacc/sounding/pull/90`, then `worktree: inovacc_sounding_lifecycle-plan: carpeta se queda, rama se queda` and «la tiene en uso otro proceso … no se borró nada». A pull request two hours old is found; BUG-117 (a) reports one made seconds before, and BUG-86 and BUG-131 give no age. Item 4.2 writes: a scratch home of `inovacc/sounding`.
 * **Needs the operator:** nothing. The gate compiles the checkout `B:\platform\inovacc-shared\github`, which held 22 uncommitted files of another session on 2026-12-12 (`docs/BUGS.md` BUG-51); the wave changes nothing there.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at e0c5c3a, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), two passes: one MAJOR fixed (a bare branch named like the argument matched); the second (a sole `<x>/<name>` branch matches) is the wave's own rule, and the branch is deleted only when the base holds its tip
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -233,13 +233,15 @@ outside this machine unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | open |
-| 4.2 | - | - | - | open |
+| 4.1 | installed build, on this wave's own draft pull request 138 opened seconds before, with `gh search prs --repo inovacc/sounding --head fix/deliver-existing-pr --state open --json number` → `[]`: `pull request: ya hay uno abierto, https://github.com/inovacc/sounding/pull/138` | - (commit 7fdab2a, BUG-149: `open_prs` reads `pullRequests(headRefName:)` of the repository, not the search) | the Before line | already built |
+| 4.2 | installed build: first `--done` → `inovacc_sounding_gone-b: carpeta quitada, rama se queda`; after the remote merge, second `--done` → `error: no hay un worktree «gone-b»` | `worktree.rs` `a_second_done_ends_the_branch_whose_folder_an_earlier_done_removed`, yes (:2178) | wave build: `gone-c: sin carpeta (la quitó un --done anterior), rama docs/gone-c borrada` (scratch home, bare local origin) | proven |
 
 **Amendments to wave 4**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 4.1 is a proof: the Before run found the pull request search did not list | Commit 7fdab2a (BUG-149) had already made `open_prs` read the repository's pull requests by branch |
+| 2026-12-17 | The line of a second `--done` says `sin carpeta (la quitó un --done anterior)` instead of `carpeta se queda` | With no folder left, «se queda» named a folder that is not there |
 
 ### Wave 5: `sessions open` and `sessions list` give one session two names
 

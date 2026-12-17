@@ -481,14 +481,16 @@ fn check_verdict(
 /// What `--done` says: the folder and the branch, then each reason something stayed.
 fn done_lines(d: &worktree::Done) -> String {
     let mut s = format!(
-        "{}: carpeta {}, rama {}",
+        "{}: {}, rama {}",
         d.worktree,
         if d.cleared_leftover {
-            "quitada (era un resto vacío de una baja a medias; registro limpiado)"
+            "carpeta quitada (era un resto vacío de una baja a medias; registro limpiado)"
+        } else if d.branch_only {
+            "sin carpeta (la quitó un --done anterior)"
         } else if d.removed_folder {
-            "quitada"
+            "carpeta quitada"
         } else {
-            "se queda"
+            "carpeta se queda"
         },
         d.deleted_branch
             .as_deref()
