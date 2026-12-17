@@ -429,13 +429,15 @@ impl Run<'_, '_> {
         // A target lies under the destination, or under the root of one of the person's own organizations
         // (operator, 2026-11-13: B:\platform); the same safe-path check holds for both.
         let homes = self.index.homes()?;
-        let rel = target
+        let (root, rel) = target
             .strip_prefix(self.dest)
             .ok()
+            .map(|rel| (self.dest, rel))
             .or_else(|| {
-                homes
-                    .iter()
-                    .find_map(|(_, root)| target.strip_prefix(Path::new(root)).ok())
+                homes.iter().find_map(|(_, root)| {
+                    let root = Path::new(root);
+                    target.strip_prefix(root).ok().map(|rel| (root, rel))
+                })
             })
             .ok_or_else(|| {
                 Stop::Failed(format!("{} no está dentro del destino", target.display()))
@@ -450,6 +452,11 @@ impl Run<'_, '_> {
             )));
         }
         if item.action == Action::Create || item.class == Class::Recoverable {
+            // BUG-111, BUG-112: the plan checked this, but the disk may have changed since (a link or a repository
+            // appeared on the way). Nothing is written below a link out of the root or inside another Git tree.
+            if let Some(reason) = crate::place::refusal(root, &target, true) {
+                return Err(Stop::Failed(reason));
+            }
             self.create(&target)?;
         }
         if item.class == Class::Recoverable {

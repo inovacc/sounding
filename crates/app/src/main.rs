@@ -291,23 +291,9 @@ fn real_folder(folder: &str) -> Option<String> {
     None
 }
 
-/// The nearest folder at or above `folder` that is a Git tree: it holds a `.git` (a repository or a worktree), or it
-/// is a bare repository (`HEAD`, `objects`, `refs`), whether indexed or not.
-/// `None` for an empty `folder`.
-fn git_tree_holding(folder: &str) -> Option<String> {
-    if folder.is_empty() {
-        return None;
-    }
-    std::path::Path::new(folder)
-        .ancestors()
-        .find(|a| {
-            a.join(".git").exists()
-                || (a.join("HEAD").is_file()
-                    && a.join("objects").is_dir()
-                    && a.join("refs").is_dir())
-        })
-        .map(|a| a.to_string_lossy().into_owned())
-}
+// The one predicate for "this folder is inside a Git tree" lives in the organize crate (`organize::git_tree_holding`),
+// shared with the plan and apply checks that refuse to write inside another repository.
+use organize::git_tree_holding;
 
 /// Saves both folders (an empty one is cleared). Each must be an absolute path; a folder that does not exist yet is
 /// created (operator, 2026-12-03: «quiero que crees una carpeta»). Creating an empty folder overwrites nothing.

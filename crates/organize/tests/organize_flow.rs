@@ -1968,3 +1968,140 @@ fn a_shallow_copy_is_brought_as_a_shallow_repository_and_a_later_plan_finds_it_h
         .map(|r| r.place);
     assert_eq!(place, Some(organize::Place::Held), "{m:#?}");
 }
+
+/// One indexed repository with an origin, so its target is `<dest>/<org>/<repo>`.
+fn one_source(src: &Path) {
+    let d = src.join("solo");
+    fs::create_dir_all(&d).expect("mkdir");
+    let r = Repository::init(&d).expect("init");
+    r.remote("origin", "https://github.com/Acme/Widget.git")
+        .expect("remote");
+    commit(&r, &d, "base.txt", "1\n", 1_000);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_target_below_a_junction_out_of_the_destination_is_a_conflict_and_apply_writes_nothing_outside()
+{
+    let src = scratch("junction-src");
+    let dest = scratch("junction-dest");
+    let outside = scratch("junction-outside");
+    one_source(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // the plan made before the link exists says `crear`
+    let before = plan(&idx, &dest).expect("plan");
+    let item = before
+        .items
+        .iter()
+        .find(|i| i.target.is_some())
+        .expect("item");
+    assert_eq!(item.action, Action::Create, "{item:?}");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    let org_dir = target.parent().expect("org folder").to_path_buf();
+    assert_ne!(org_dir, dest, "the target is below an org folder");
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&org_dir)
+        .arg(&outside)
+        .output()
+        .expect("mklink");
+    assert!(status.status.success(), "{status:?}");
+
+    let after = plan(&idx, &dest).expect("plan");
+    let item = after
+        .items
+        .iter()
+        .find(|i| i.source.ends_with("solo"))
+        .expect("item");
+    assert_eq!(item.action, Action::Conflict, "{item:?}");
+    assert!(
+        item.reason.contains("enlace o una unión"),
+        "{}",
+        item.reason
+    );
+
+    // apply given the stale `crear` item: its own check refuses
+    let out = apply(&idx, &before, None, &mut no_events).expect("apply");
+    let r = out
+        .projects
+        .iter()
+        .find(|r| r.target.is_some())
+        .expect("result");
+    assert_eq!(r.status, ProjectStatus::Failed, "{out:#?}");
+    assert!(
+        r.error
+            .as_deref()
+            .is_some_and(|e| e.contains("enlace o una unión")),
+        "{r:?}"
+    );
+    assert_eq!(
+        fs::read_dir(&outside).expect("outside").count(),
+        0,
+        "nothing may be written outside the destination"
+    );
+}
+
+#[test]
+fn a_target_inside_a_checkout_is_a_conflict_and_apply_writes_nothing_inside_it() {
+    let src = scratch("inside-src");
+    let dest = scratch("inside-dest");
+    one_source(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let before = plan(&idx, &dest).expect("plan");
+    let item = before
+        .items
+        .iter()
+        .find(|i| i.target.is_some())
+        .expect("item");
+    assert_eq!(item.action, Action::Create, "{item:?}");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    let org_dir = target.parent().expect("org folder").to_path_buf();
+    assert_ne!(org_dir, dest, "the target is below an org folder");
+    fs::create_dir_all(&org_dir).expect("mkdir");
+    Repository::init(&org_dir).expect("init checkout");
+
+    let after = plan(&idx, &dest).expect("plan");
+    let item = after
+        .items
+        .iter()
+        .find(|i| i.source.ends_with("solo"))
+        .expect("item");
+    assert_eq!(item.action, Action::Conflict, "{item:?}");
+    assert!(item.reason.contains("es un repositorio"), "{}", item.reason);
+
+    let out = apply(&idx, &before, None, &mut no_events).expect("apply");
+    let r = out
+        .projects
+        .iter()
+        .find(|r| r.target.is_some())
+        .expect("result");
+    assert_eq!(r.status, ProjectStatus::Failed, "{out:#?}");
+    assert!(
+        !target.exists(),
+        "no repository may be created inside a checkout"
+    );
+}
+
+#[test]
+fn a_source_whose_folder_lost_its_git_tree_is_not_planned() {
+    let src = scratch("moved-src");
+    let dest = scratch("moved-dest");
+    let moved = scratch("moved-away");
+    one_source(&src);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let folder = src.join("solo");
+    for e in fs::read_dir(&folder).expect("dir").flatten() {
+        fs::rename(e.path(), moved.join(e.file_name())).expect("move out");
+    }
+    assert!(folder.exists(), "the folder stays, empty");
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(
+        p.items.iter().all(|i| !i.source.ends_with("solo")),
+        "{:#?}",
+        p.items
+    );
+    apply(&idx, &p, None, &mut no_events).expect("apply returns Ok");
+}
