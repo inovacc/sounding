@@ -122,9 +122,9 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | open |
-| 1.2 | - | - | - | open |
-| 1.3 | - | - | - | open |
+| 1.1 |  | - | - | open |
+| 1.2 |  | - | - | open |
+| 1.3 |  | - | - | open |
 
 **Amendments to wave 1**
 
