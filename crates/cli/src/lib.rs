@@ -830,11 +830,90 @@ fn scan_depth(depth: usize) -> usize {
 
 /// What one repository of a scan came to.
 pub enum RepoEvent<'a> {
+    /// The search for repositories under this folder starts (before `git::discover`, which reports nothing itself).
+    Searching(&'a Path),
+    /// The search ended with this many repositories.
+    Found(usize),
+    /// One repository was read: `(done, total, root)`, `done` counting from 1.
+    Reading(usize, usize, &'a Path),
     Indexed(&'a domain::RepoSnapshot),
     /// A folder with a `.git` that could not be read: recorded in the index with its state, not imported.
     Unreadable(&'a Path, &'a domain::Unreadable),
     /// Read or saved wrongly for a reason that is not a state of the `.git`.
     Failed(&'a Path, String),
+}
+
+/// Starts the thread that says, every `interval` until `stop` is sent to (or its sender dropped), that the search of
+/// `path` is still running: «la búsqueda sigue en <path> desde hace <s> s». `git::discover` is a walk with no
+/// callback, so while it blocks this is the only sign of life (BUG-96). Join the handle after sending the stop.
+pub fn spawn_search_timer<W>(
+    interval: std::time::Duration,
+    mut writer: W,
+    path: PathBuf,
+    stop: std::sync::mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<()>
+where
+    W: std::io::Write + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        // A message, or the sender dropped, is the stop; only a full interval with neither is a line.
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(interval) {
+            let _ = writeln!(
+                writer,
+                "la búsqueda sigue en {} desde hace {} s",
+                path.display(),
+                started.elapsed().as_secs()
+            );
+            let _ = writer.flush();
+        }
+    })
+}
+
+/// The progress of a plan on stderr (BUG-113 a): each stage line when it starts, and «plan: <planned> de <total>
+/// proyectos» at most once a second and once at the end.
+fn plan_progress_printer() -> impl FnMut(organize::PlanProgress) {
+    let mut last: Option<std::time::Instant> = None;
+    move |step| match step {
+        organize::PlanProgress::Checking(n) => eprintln!("plan: comprobando {n} carpetas"),
+        organize::PlanProgress::ReadingHistories => eprintln!("plan: leyendo historias"),
+        organize::PlanProgress::Planning(total) => {
+            eprintln!("plan: planificando {total} proyectos")
+        }
+        organize::PlanProgress::Planned(planned, total) => {
+            let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+            if due || planned == total {
+                last = Some(std::time::Instant::now());
+                eprintln!("plan: {planned} de {total} proyectos");
+            }
+        }
+    }
+}
+
+/// The plan of everything indexed, or of what is under `under`, saying its progress on stderr.
+fn plan_saying_progress(
+    idx: &Index,
+    dest: &Path,
+    under: Option<&Path>,
+) -> Result<organize::Plan, organize::OrganizeError> {
+    let mut progress = plan_progress_printer();
+    match under {
+        Some(folder) => organize::plan_under_progress(idx, dest, folder, &mut progress),
+        None => organize::plan_progress(idx, dest, &mut progress),
+    }
+}
+
+/// The answer of `states` for a folder that is not on disk, before any category is computed (BUG-22): the line, or
+/// `None` when the folder exists.
+fn missing_folder_answer(idx: &Index, path: &Path) -> Result<Option<String>> {
+    if path.exists() {
+        return Ok(None);
+    }
+    let rows = organize::rows_under(idx, &path.to_string_lossy())?;
+    Ok(Some(format!(
+        "la carpeta no existe: {}; {rows} filas del índice bajo ella",
+        path.display()
+    )))
 }
 
 /// What a scan did, in counts.
@@ -861,15 +940,19 @@ pub fn scan_into(
     limits: git::ScanLimits,
     on_repo: &mut dyn FnMut(RepoEvent<'_>),
 ) -> Result<ScanOutcome> {
+    on_repo(RepoEvent::Searching(path));
     let roots = git::discover(path, scan_depth(depth))
         .with_context(|| format!("searching {}", path.display()))?;
+    on_repo(RepoEvent::Found(roots.len()));
     let mut out = ScanOutcome {
         found: roots.len(),
         ..ScanOutcome::default()
     };
+    let total = roots.len();
     let mut stored = Ok(());
-    read_many(&roots, READERS, limits, &mut |_, root, read| {
+    read_many(&roots, READERS, limits, &mut |done, root, read| {
         if stored.is_ok() {
+            on_repo(RepoEvent::Reading(done, total, root));
             stored = store_read(idx, root, &read, &mut out);
             report_read(root, &read, on_repo);
         }
@@ -2068,7 +2151,29 @@ fn execute(cli: Cli) -> Result<()> {
                 return scan_from_almanac(&mut idx, &drive, limits, &db);
             }
             let path = path.context("indica una carpeta o --from-almanac <unidad>")?;
-            let outcome = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
+            // The timer runs from `Searching` to `Found`; an error inside the walk stops it after `scan_into` returns.
+            let mut timer: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)> =
+                None;
+            let scanned = scan_into(&mut idx, &path, depth, limits, &mut |event| match event {
+                RepoEvent::Searching(p) => {
+                    eprintln!("buscando repositorios en {}", p.display());
+                    let (stop, rx) = std::sync::mpsc::channel();
+                    let handle = spawn_search_timer(
+                        std::time::Duration::from_secs(10),
+                        std::io::stderr(),
+                        p.to_path_buf(),
+                        rx,
+                    );
+                    timer = Some((stop, handle));
+                }
+                RepoEvent::Found(n) => {
+                    if let Some((stop, handle)) = timer.take() {
+                        let _ = stop.send(());
+                        let _ = handle.join();
+                    }
+                    eprintln!("{n} repositorios encontrados");
+                }
+                RepoEvent::Reading(i, n, root) => eprintln!("[{i}/{n}] {}", root.display()),
                 RepoEvent::Indexed(snap) => println!(
                     "ok    {}  head={}  commits={}{}  files={}  refs={}",
                     snap.root.display(),
@@ -2085,7 +2190,12 @@ fn execute(cli: Cli) -> Result<()> {
                     u.detail
                 ),
                 RepoEvent::Failed(root, error) => println!("fail  {}  {error}", root.display()),
-            })?;
+            });
+            if let Some((stop, handle)) = timer.take() {
+                let _ = stop.send(());
+                let _ = handle.join();
+            }
+            let outcome = scanned?;
             if outcome.found == 0 {
                 anyhow::bail!("no git repository at or under {}", path.display());
             }
@@ -2228,10 +2338,7 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::Plan { dest, under, json } => {
-            let plan = match &under {
-                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
-                None => organize::plan(&idx, &dest)?,
-            };
+            let plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
@@ -2400,7 +2507,13 @@ fn execute(cli: Cli) -> Result<()> {
                 anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
             }
             let home = newproject::home(&db, None).ok();
-            let plan = organize::plan_into_home(&idx, &dest, &folder, home.as_deref())?;
+            let plan = organize::plan_into_home_progress(
+                &idx,
+                &dest,
+                &folder,
+                home.as_deref(),
+                &mut plan_progress_printer(),
+            )?;
             if let Some(why) = &plan.refused {
                 anyhow::bail!("el destino no es aceptable: {why}");
             }
@@ -2480,10 +2593,7 @@ fn execute(cli: Cli) -> Result<()> {
             under,
             shard,
         } => {
-            let mut plan = match &under {
-                Some(folder) => organize::plan_under(&idx, &dest, folder)?,
-                None => organize::plan(&idx, &dest)?,
-            };
+            let mut plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
             let (part, parts) = shard.unwrap_or((0, 1));
             if parts > 1 {
                 plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
@@ -2527,6 +2637,14 @@ fn execute(cli: Cli) -> Result<()> {
             }
         }
         Cmd::States { path, json } => {
+            if let Some(line) = path
+                .as_deref()
+                .map(|p| missing_folder_answer(&idx, p))
+                .transpose()?
+                .flatten()
+            {
+                anyhow::bail!(line);
+            }
             let path = path.map(|p| p.to_string_lossy().into_owned());
             let states = organize::states(&idx, path.as_deref())?;
             if json {
@@ -3206,5 +3324,150 @@ mod tests {
             assert_eq!(s.counts[k], n, "{k}: {s:?}");
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-22: a folder that is not on disk is said so, with the index rows under it, instead of every category 0.
+    #[test]
+    fn states_of_a_missing_folder_says_so_with_the_rows_under_it_and_fails() {
+        let dir = tree("states-missing");
+        let root = dir.join("gone").join("repo");
+        fs::create_dir_all(&root).expect("mkdir");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "a.txt", "1\n", 1_000);
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save");
+        drop(idx);
+        let missing = dir.join("gone");
+        // indexed, then gone from the disk
+        fs::remove_dir_all(&missing).expect("remove folder");
+
+        let idx = Index::open(&db).expect("index");
+        let line = missing_folder_answer(&idx, &missing)
+            .expect("answer")
+            .expect("the folder is missing");
+        assert_eq!(
+            line,
+            format!(
+                "la carpeta no existe: {}; 1 filas del índice bajo ella",
+                missing.display()
+            )
+        );
+        assert_eq!(
+            missing_folder_answer(&idx, &dir).expect("answer"),
+            None,
+            "a folder on disk gets no such answer"
+        );
+        drop(idx);
+        let code = run([
+            OsString::from("sounding"),
+            "--db".into(),
+            db.as_os_str().to_owned(),
+            "states".into(),
+            missing.as_os_str().to_owned(),
+        ]);
+        assert_eq!(code, 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scan_into_names_its_stages_in_order() {
+        let dir = tree("stages");
+        for name in ["one", "two"] {
+            let root = dir.join(name);
+            fs::create_dir_all(&root).expect("mkdir");
+            let repo = Repository::init(&root).expect("init");
+            commit(&repo, &root, "a.txt", "1\n", 1_000);
+        }
+        let mut idx = Index::open_in_memory().expect("index");
+        let mut seen: Vec<String> = Vec::new();
+        scan_into(
+            &mut idx,
+            &dir,
+            3,
+            git::ScanLimits::default(),
+            &mut |e| match e {
+                RepoEvent::Searching(p) => seen.push(format!("searching {}", p.display())),
+                RepoEvent::Found(n) => seen.push(format!("found {n}")),
+                RepoEvent::Reading(i, n, _) => seen.push(format!("reading {i}/{n}")),
+                _ => {}
+            },
+        )
+        .expect("scan");
+        assert_eq!(
+            seen,
+            [
+                format!("searching {}", dir.display()),
+                "found 2".to_owned(),
+                "reading 1/2".to_owned(),
+                "reading 2/2".to_owned()
+            ]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A writer the test can read while the timer thread still owns it.
+    #[derive(Clone, Default)]
+    struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Shared {
+        fn lines(&self) -> usize {
+            String::from_utf8_lossy(&self.0.lock().expect("lock"))
+                .lines()
+                .filter(|l| l.starts_with("la búsqueda sigue en "))
+                .count()
+        }
+    }
+
+    #[test]
+    fn search_timer_speaks_while_the_walk_blocks_and_stops_when_told() {
+        let out = Shared::default();
+        let (stop, rx) = std::sync::mpsc::channel();
+        let handle = spawn_search_timer(
+            std::time::Duration::from_millis(50),
+            out.clone(),
+            PathBuf::from("X:/somewhere"),
+            rx,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        stop.send(()).expect("stop");
+        handle.join().expect("timer ends cleanly");
+        let at_stop = out.lines();
+        assert!(
+            at_stop >= 1,
+            "no «la búsqueda sigue en» line before the stop"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(out.lines(), at_stop, "the timer wrote after the stop");
+        assert!(
+            String::from_utf8_lossy(&out.0.lock().expect("lock"))
+                .contains("la búsqueda sigue en X:/somewhere desde hace ")
+        );
+    }
+
+    #[test]
+    fn search_timer_is_silent_when_stopped_before_the_first_interval() {
+        let out = Shared::default();
+        let (stop, rx) = std::sync::mpsc::channel();
+        let handle = spawn_search_timer(
+            std::time::Duration::from_secs(30),
+            out.clone(),
+            PathBuf::from("X:/somewhere"),
+            rx,
+        );
+        stop.send(()).expect("stop");
+        handle.join().expect("timer ends cleanly");
+        assert_eq!(out.lines(), 0);
     }
 }

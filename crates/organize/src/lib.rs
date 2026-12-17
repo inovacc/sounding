@@ -32,12 +32,13 @@ pub use map::{Area, DriveMap, Place, Placed, map};
 pub use place::{git_tree_holding, holds_git_tree, refusal};
 pub use plan::{
     Action, AddKind, BranchAdd, Class, CopyRef, Item, OWNER_WITHOUT_ORIGIN, Plan, PlanOptions,
-    join, plan, plan_into, plan_into_home, plan_under, plan_with,
+    PlanProgress, join, plan, plan_into, plan_into_home, plan_into_home_progress, plan_progress,
+    plan_under, plan_under_progress, plan_with, plan_with_progress,
 };
 pub use release::{Release, RepoRelease, RepoState, canonical, release, source_allowed};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
-pub use states::{Entry, LIST_CAP, States, states};
+pub use states::{Entry, LIST_CAP, States, rows_under, states};
 
 use std::path::PathBuf;
 

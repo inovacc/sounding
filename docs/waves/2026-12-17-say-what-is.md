@@ -164,7 +164,7 @@ command while this file was written: a fact about today, not a proof.
 * **Done-signal:** `S scan D:\extract-d7z` says on stderr each stage it reaches and, while the search runs, how long it has run, ending with the stall reproduced and named or recorded as not reproduced; `S plan` says each stage and the projects planned of the total; `S states` of a missing folder says so at once, each on an isolated index.
 * **Real data:** `D:\extract-d7z` (4 entries on 2026-12-17), read only, scanned into `SOUNDING_DB=<scratch>\w3\d7z.sqlite` made afresh. For 3.2 and 3.3, `SOUNDING_DB=<scratch>\w3\plan.sqlite` filled by `S scan D:\repos\inovacc`, and the plan's destination `<scratch>\w3\dest`, empty. Every Before and After is stopped at 5 minutes, so no run comes near the 20-minute threshold of `AGENTS.md:60`.
 * **Needs the operator:** nothing to run; decision 14 is his, default taken.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 975d268, run by the session (self-verified, same-model: 31 suites, 582 passed, 0 failed); first run exit 0 at b6f07c4 · **Judge:** Codex at b6f07c4: one UNEVIDENCED (3.1 test lines had moved; corrected), one DEFECT (3.2: an empty index gave no final count; fixed in the commit after b6f07c4 with a test seen failing), CLEAN otherwise
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -176,9 +176,9 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | open |
-| 3.2 | - | - | - | open |
-| 3.3 | - | - | - | open |
+| 3.1 | `S-before` (6d66dea): `S scan D:\extract-d7z` (4 entries) stopped by `timeout 300` → exit 124 after 300 s, stdout and stderr both empty: the stall reproduced, no stage named | `crates/cli/src/lib.rs:3375` `scan_into_names_its_stages_in_order` · yes (`left: []`, expected `["searching <dir>", "found 2", "reading 1/2", "reading 2/2"]`); `:3434`, `:3460` timer tests · failed first against a stub that dropped the receiver («stop: SendError»), not on a missing-timer assertion | `S` at 4c70e53, `timeout 300` → stderr «buscando repositorios en D:\extract-d7z», then «la búsqueda sigue en D:\extract-d7z desde hace 10 s» … «desde hace 290 s» (30 lines), no «repositorios encontrados», exit 124. Outcome: reproduced inside the walk (`github::disk::discover`); part (c)'s fix goes to decision 11's later file | proven (a), (b); (c) part left open |
+| 3.2 | `S scan D:\repos\inovacc` into `plan.sqlite` (178 s), then `S plan --dest <scratch>\w3\dest --json` → exit 0 in 1 s, 78 items, stderr empty | `crates/organize/src/plan.rs:1792` `plan_with_progress_reports_the_stages_then_each_project` · yes (`left: []`); `:1836` `plan_with_progress_of_an_empty_index_ends_with_zero_of_zero` (Codex DEFECT: no final count for an empty index) · yes (`left: [Checking(0), ReadingHistories, Planning(0)]`) | `S` at 4c70e53, same index → stderr «plan: comprobando 80 carpetas», «plan: leyendo historias», «plan: planificando 78 proyectos», «plan: 1 de 78 proyectos», «plan: 78 de 78 proyectos»; exit 0 in 2 s, 78 items | proven |
+| 3.3 | `S states <scratch>\w3\no-such-folder` → «0 indexados, 0 sin poder leer» and every category 0, exit 0, 1 s on the isolated index | `crates/cli/src/lib.rs:3331` `states_of_a_missing_folder_says_so_with_the_rows_under_it_and_fails` · yes (panic «the folder is missing») | `S` at 4c70e53: «error: la carpeta no existe: …\w3\no-such-folder; 0 filas del índice bajo ella», exit 1, 0 s on the isolated index; read only on the real index, `S states B:\projects` → «error: la carpeta no existe: B:\projects; 0 filas del índice bajo ella», exit 1, 13 s (the index load; BUG-15's 488 rows are no longer there) | proven |
 
 **Amendments to wave 3**
 

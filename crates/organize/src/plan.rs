@@ -232,11 +232,23 @@ impl PlanOptions {
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
+    plan_progress(index, dest, &mut |_| {})
+}
+
+/// [`plan`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_progress(
+    index: &Index,
+    dest: &Path,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     let mut opts = PlanOptions::default();
     if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
         opts.owner = owner;
     }
-    plan_with(index, dest, &opts)
+    plan_with_progress(index, dest, &opts, progress)
 }
 
 /// The plan of the projects with a repository under `folder` (a disk too), each with all its copies: [`plan`] limited
@@ -245,12 +257,28 @@ pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    plan_under_progress(index, dest, folder, &mut |_| {})
+}
+
+/// [`plan_under`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_under_progress(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     let mut opts = PlanOptions::default();
     if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
         opts.owner = owner;
     }
     opts.only = Some(folder.to_path_buf());
-    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+    Ok(crate::scoped(
+        &plan_with_progress(index, dest, &opts, progress)?,
+        folder,
+    ))
 }
 
 /// [`plan_under`] for a move into `dest`: every project goes under `dest`, the person's own organizations too, whose
@@ -272,6 +300,20 @@ pub fn plan_into_home(
     dest: &Path,
     folder: &Path,
     home: Option<&Path>,
+) -> Result<Plan, OrganizeError> {
+    plan_into_home_progress(index, dest, folder, home, &mut |_| {})
+}
+
+/// [`plan_into_home`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_into_home_progress(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    home: Option<&Path>,
+    progress: &mut dyn FnMut(PlanProgress),
 ) -> Result<Plan, OrganizeError> {
     // refused before anything is planned or written: a source under the destination is judged only from its intake
     if let Err(why) = crate::release::source_allowed(folder, dest) {
@@ -301,7 +343,10 @@ pub fn plan_into_home(
     }
     opts.only = Some(folder.to_path_buf());
     opts.home = home.map(Path::to_path_buf);
-    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+    Ok(crate::scoped(
+        &plan_with_progress(index, dest, &opts, progress)?,
+        folder,
+    ))
 }
 
 /// The rows of the projects with a repository under `folder`: those rows, every row that shares an origin or a root
@@ -359,17 +404,46 @@ fn related(rows: Vec<RepositoryRow>, folder: &Path) -> Vec<RepositoryRow> {
         .collect()
 }
 
+/// A step of [`plan_with_progress`], handed to its callback before the step runs (BUG-113 a: the plan said nothing
+/// until it returned).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanProgress {
+    /// Checking that this many indexed folders are still on disk and still hold a Git tree.
+    Checking(usize),
+    /// Reading the histories of the repositories that have one.
+    ReadingHistories,
+    /// Planning this many projects.
+    Planning(usize),
+    /// `(planned, total)`: one more project is planned.
+    Planned(usize, usize),
+}
+
 /// [`plan`] with options. Decides from the index; reads the disk only for the two things in the module doc.
 ///
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan, OrganizeError> {
+    plan_with_progress(index, dest, opts, &mut |_| {})
+}
+
+/// [`plan_with`] telling `progress` each stage before it runs and, per project, how many are planned of the total.
+/// The callback is a parameter, not a field of [`PlanOptions`], which is `Clone` and rebuilt inside.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_with_progress(
+    index: &Index,
+    dest: &Path,
+    opts: &PlanOptions,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     // A folder that is no longer on disk (moved or removed since it was indexed) is not a source: nothing can be read
     // from it. Operator, 2026-11-13: D:\Github and Downloads\mirror were moved under D:\repos\_origen and indexed there.
     // BUG-9: nor is a folder that no longer holds a Git tree (its contents were moved away after the scan): reading it
     // would fail with «is not a git repository».
-    let rows: Vec<_> = index
-        .repositories()?
+    let indexed = index.repositories()?;
+    progress(PlanProgress::Checking(indexed.len()));
+    let rows: Vec<_> = indexed
         .into_iter()
         .filter(|r| Path::new(&r.root).exists() && crate::place::holds_git_tree(Path::new(&r.root)))
         .collect();
@@ -446,6 +520,7 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
     }
 
     let mut namer = Namer::default();
+    progress(PlanProgress::ReadingHistories);
     let report = group_min(&eligible, plan.generated_at.clone(), 1, |row| {
         history_of(index, row)
     })?;
@@ -482,8 +557,17 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         }
     }
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
+    let total = candidates.len().saturating_add(unborn.len());
+    progress(PlanProgress::Planning(total));
+    if total == 0 {
+        // Nothing to plan still ends with the final count, «0 de 0».
+        progress(PlanProgress::Planned(0, 0));
+    }
+    let mut planned = 0usize;
     for c in &candidates {
         items.push(project_item(index, c, dest, opts, &mut namer));
+        planned = planned.saturating_add(1);
+        progress(PlanProgress::Planned(planned, total));
     }
 
     let mut unborn_sorted = unborn;
@@ -498,6 +582,8 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         items.push(no_history_item(
             index, &row.root, org, origin, dest, opts, &mut namer,
         ));
+        planned = planned.saturating_add(1);
+        progress(PlanProgress::Planned(planned, total));
     }
 
     for u in index
@@ -1704,6 +1790,74 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-113 a: the plan tells its three stages in order, then how many projects are planned of the total.
+    #[test]
+    fn plan_with_progress_reports_the_stages_then_each_project() {
+        let dir =
+            std::env::temp_dir().join(format!("sounding-plan-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut idx = Index::open_in_memory().expect("index");
+        for (name, origin) in [("a", "Acme/One"), ("b", "Acme/Two")] {
+            let root = dir.join("src").join(name);
+            std::fs::create_dir_all(&root).expect("mkdir");
+            let repo = git2::Repository::init(&root).expect("init");
+            repo.remote("origin", &format!("https://github.com/{origin}.git"))
+                .expect("remote");
+            std::fs::write(root.join("f.txt"), "1\n").expect("write");
+            let mut gi = repo.index().expect("index");
+            gi.add_path(Path::new("f.txt")).expect("add");
+            gi.write().expect("write index");
+            let tree = repo
+                .find_tree(gi.write_tree().expect("tree"))
+                .expect("find");
+            let sig = git2::Signature::new("t", "t@example.invalid", &git2::Time::new(1_000, 0))
+                .expect("sig");
+            repo.commit(Some("HEAD"), &sig, &sig, "step", &tree, &[])
+                .expect("commit");
+            idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+                .expect("save");
+        }
+        let mut seen = Vec::new();
+        let plan = plan_with_progress(&idx, &dir.join("dest"), &PlanOptions::default(), &mut |p| {
+            seen.push(p)
+        })
+        .expect("plan");
+        assert_eq!(plan.items.len(), 2, "{plan:?}");
+        assert_eq!(
+            seen,
+            [
+                PlanProgress::Checking(2),
+                PlanProgress::ReadingHistories,
+                PlanProgress::Planning(2),
+                PlanProgress::Planned(1, 2),
+                PlanProgress::Planned(2, 2),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// BUG-113 a (Codex, wave 3): an empty index still ends with the final count, «0 de 0».
+    #[test]
+    fn plan_with_progress_of_an_empty_index_ends_with_zero_of_zero() {
+        let idx = Index::open_in_memory().expect("index");
+        let dest = std::env::temp_dir().join(format!(
+            "sounding-plan-progress-empty-{}",
+            std::process::id()
+        ));
+        let mut seen = Vec::new();
+        plan_with_progress(&idx, &dest, &PlanOptions::default(), &mut |p| seen.push(p))
+            .expect("plan");
+        assert_eq!(
+            seen,
+            [
+                PlanProgress::Checking(0),
+                PlanProgress::ReadingHistories,
+                PlanProgress::Planning(0),
+                PlanProgress::Planned(0, 0),
+            ]
+        );
+    }
 
     #[test]
     fn a_name_that_climbs_or_is_not_one_folder_is_not_safe() {
