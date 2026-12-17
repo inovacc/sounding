@@ -1826,10 +1826,13 @@ fn execute(cli: Cli) -> Result<()> {
         Cmd::Org { cmd } => match cmd {
             OrgCmd::Add { organization } => {
                 let dest = repocmd::destination(&idx, None)?;
-                println!(
-                    "{}",
-                    repocmd::add_organization(&mut idx, &organization, &dest)?
-                );
+                let (report, failed) =
+                    repocmd::add_organization_counted(&mut idx, &organization, &dest)?;
+                println!("{report}");
+                // the report names each failure; the exit code says that there was one (BUG-170)
+                if failed > 0 {
+                    anyhow::bail!("{failed} repositorios no se agregaron");
+                }
             }
         },
         Cmd::Setting { key, value } => {
