@@ -50,33 +50,38 @@ pub fn resolve_repo(home: Option<&Path>, given: Option<&str>) -> Result<PathBuf>
     }
 }
 
-/// [`resolve_repo`], and when `<org>/<repo>` is not under the home, the places the index has a repository of that
-/// origin are named with the `sounding move` that brings it home (BUG-162: only «no existe …» was said while the index
-/// knew `D:\repos\inovacc\notch`). A clone outside the home is not used: branches and worktrees live in the home.
+/// The value of `--repo` made into one the rest of Sounding reads (wave 2 item 2.1, BUG-135, BUG-90, BUG-162): what
+/// [`resolve_repo`] already finds is returned as given; an `<org>/<repo>` that is not under the home is looked for
+/// under the destination (`sounding setting destination`), then in the index by its github.com `origin`, and its
+/// folder is returned. Several copies by origin are listed and none is chosen.
 ///
 /// # Errors
-/// As [`resolve_repo`].
-pub fn resolve_repo_known(
-    idx: &index::Index,
-    home: Option<&Path>,
-    given: Option<&str>,
-) -> Result<PathBuf> {
-    let err = match resolve_repo(home, given) {
-        Ok(p) => return Ok(p),
+/// As [`resolve_repo`]; also when several copies match, or the index cannot be read.
+pub fn locate(idx: &index::Index, home: Option<&Path>, given: &str) -> Result<String> {
+    let err = match resolve_repo(home, Some(given)) {
+        Ok(_) => return Ok(given.to_owned()),
         Err(e) => e,
     };
-    let (Some(home), Some((org, repo))) = (
-        home,
-        given.map(str::trim).and_then(|g| g.split_once(['/', '\\'])),
-    ) else {
+    let Some((org, repo)) = given.trim().split_once(['/', '\\']) else {
         return Err(err);
     };
+    if repo.contains(['/', '\\']) {
+        return Err(err);
+    }
+    if let Ok(Some(dest)) = idx.setting(index::SETTING_DESTINATION)
+        && !dest.trim().is_empty()
+    {
+        let p = Path::new(dest.trim()).join(org).join(repo);
+        if p.is_dir() {
+            return Ok(p.display().to_string());
+        }
+    }
     // Codex review of #132: an index that cannot be read is said, not taken as «not there»
     let rows = match idx.repositories() {
         Ok(rows) => rows,
         Err(e) => bail!("{err:#}; el índice no se pudo leer para buscarlo: {e}"),
     };
-    let elsewhere: Vec<String> = rows
+    let found: Vec<String> = rows
         .into_iter()
         .filter(|r| r.linked_worktree != Some(true) && Path::new(&r.root).is_dir())
         .filter(|r| {
@@ -91,22 +96,104 @@ pub fn resolve_repo_known(
         })
         .map(|r| r.root)
         .collect();
-    if elsewhere.is_empty() {
-        return Err(err);
+    match found.len() {
+        0 => Err(err),
+        1 => Ok(found.into_iter().next().unwrap_or_default()),
+        _ => bail!(
+            "{err:#}; el índice tiene varias copias de {given}: {}; indica la carpeta con --repo",
+            found.join(", ")
+        ),
     }
-    // the move is named only for an organization the home already holds: another one does not belong there (live
-    // check of #132: atlassian/twg-cli was told to move into B:\platform)
-    if home.join(org).is_dir() {
-        bail!(
-            "{err:#}; el índice lo tiene en {}: `sounding move <carpeta> --dest {}` lo trae a tu carpeta de proyectos",
-            elsewhere.join(", "),
-            home.display()
-        )
+}
+
+/// [`locate`] for each of `repos`; one it cannot locate stays as given, so the command names it as before.
+#[must_use]
+pub fn locate_all(idx: &index::Index, home: Option<&Path>, repos: Vec<String>) -> Vec<String> {
+    repos
+        .into_iter()
+        .map(|r| locate(idx, home, &r).unwrap_or(r))
+        .collect()
+}
+
+/// [`resolve_repo`] over the value [`locate`] makes of `given`.
+///
+/// # Errors
+/// As [`locate`] and [`resolve_repo`].
+pub fn resolve_repo_known(
+    idx: &index::Index,
+    home: Option<&Path>,
+    given: Option<&str>,
+) -> Result<PathBuf> {
+    match given.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(g) => resolve_repo(home, Some(&locate(idx, home, g)?)),
+        None => resolve_repo(home, None),
     }
-    bail!(
-        "{err:#}; el índice lo tiene en {}, fuera de tu carpeta de proyectos, donde {org} no tiene sitio",
-        elsewhere.join(", ")
-    )
+}
+
+/// Whether `a` and `b` name the same folder: compared without case, separator or trailing separator.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    norm(a) == norm(b)
+}
+
+fn norm(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+/// Whether `p` is `root` or inside it.
+fn is_under(p: &Path, root: &Path) -> bool {
+    let (p, r) = (norm(p), norm(root));
+    p == r || p.starts_with(&format!("{r}/"))
+}
+
+/// Where the worktrees of the repository at `workdir` go (wave 2 item 2.2, BUG-134).
+/// `<home>\worktrees` for a repository under the home; `<work area of the destination>\worktrees` for one under the
+/// destination (`D:\repos` → `D:\sounding\repos\worktrees`); `worktrees` beside the repository's folder for any other
+/// (decision 2 of the waves file).
+fn worktrees_root_for(home: Option<&Path>, dest: Option<&Path>, workdir: &Path) -> PathBuf {
+    if let Some(h) = home
+        && is_under(workdir, h)
+    {
+        return worktree::worktrees_root(h);
+    }
+    if let Some(d) = dest
+        && is_under(workdir, d)
+        && let Some(area) = organize::work_area(d)
+    {
+        return area.join("worktrees");
+    }
+    workdir
+        .parent()
+        .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees"))
+}
+
+/// The `--repo` value a printed command gives for the repository at `path` (wave 2 item 2.3, BUG-128, BUG-136 b):
+/// `<org>/<repo>` when that form finds this same folder, else the path with forward slashes inside double quotes, a
+/// form no shell eats a backslash of.
+fn repo_arg(idx: &index::Index, home: Option<&Path>, path: &Path) -> String {
+    let p: PathBuf = path.components().collect();
+    if let (Some(repo), Some(org)) = (
+        p.file_name().and_then(|n| n.to_str()),
+        p.parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str()),
+    ) {
+        let short = format!("{org}/{repo}");
+        if resolve_repo_known(idx, home, Some(&short)).is_ok_and(|back| same_folder(&back, &p)) {
+            return short;
+        }
+    }
+    format!("\"{}\"", norm_case_kept(&p))
+}
+
+/// `p` with forward slashes, its case kept.
+fn norm_case_kept(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned()
 }
 
 /// What `sounding feature` was asked besides the repository and the name.
@@ -150,7 +237,7 @@ pub fn feature(
         owner,
         interactive,
     } = *ask;
-    let path = resolve_repo(home, repo)?;
+    let path = resolve_repo_known(idx, home, repo)?;
     let repo = worktree::main_repository(&path)?;
     let label = workstream_repo(home, &repo)?;
     print_claims(idx, &label);
@@ -161,13 +248,18 @@ pub fn feature(
         println!("{said}");
         return Ok(());
     }
-    let root = match home {
-        Some(h) => worktree::worktrees_root(h),
-        None => repo
-            .workdir()
-            .and_then(Path::parent)
-            .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees")),
-    };
+    // a repository under the destination gets its worktrees in the work area (wave 2 item 2.2, BUG-134)
+    let dest = idx
+        .setting(index::SETTING_DESTINATION)
+        .ok()
+        .flatten()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| PathBuf::from(d.trim()));
+    let root = worktrees_root_for(
+        home,
+        dest.as_deref(),
+        repo.workdir().unwrap_or_else(|| Path::new(".")),
+    );
     let name = project::slug(name);
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
@@ -175,26 +267,28 @@ pub fn feature(
         if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
             println!("{n}");
         }
+        // the printed command is one a shell keeps whole and that finds this repository again (wave 2 item 2.3), with
+        // the estimate given, when one was (amendment of wave 2: `--estimate 1d --check` still said «<duración>»)
+        let arg = repo_arg(idx, home, repo.workdir().unwrap_or(&path));
+        let est = estimate.unwrap_or("<duración>");
         match &v.refusal {
             None if v.reopen => println!(
-                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
+                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {arg} --kind {kind} --estimate {est}",
                 v.branch,
                 v.folder.display(),
-                path.display()
             ),
             None => println!(
-                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {} --kind {kind} --estimate <duración>",
+                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {arg} --kind {kind} --estimate {est}",
                 v.branch,
                 v.folder.display(),
                 v.base,
-                path.display()
             ),
             Some(why) => {
                 println!("no  {}: {why}", v.branch);
                 bail!("Sounding no deja crear {} ahora", v.branch);
             }
         }
-        if v.refusal.is_none() {
+        if v.refusal.is_none() && estimate.is_none() {
             println!("estimación: obligatoria (--estimate)");
         }
         return Ok(());
@@ -2281,45 +2375,94 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// A repository at `dir` with one commit and `origin` at `url`, saved in `idx`.
+    fn indexed(idx: &mut index::Index, dir: &Path, url: &str) {
+        let r = init(dir, "main");
+        commit(&r, dir, "a.txt");
+        r.remote("origin", url).expect("origin");
+        let snap = git::snapshot(dir, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&snap).expect("save");
+    }
+
     #[test]
-    fn an_org_repo_outside_the_home_is_named_where_the_index_has_it() {
-        // BUG-162: `--repo inovacc/notch` said only «no existe B:\platform\inovacc\notch» while the index knew
-        // D:\repos\inovacc\notch
-        let base = scratch("repo-hint");
+    fn an_org_repo_resolves_under_the_destination_then_by_its_origin() {
+        // wave 2 item 2.1 (BUG-135, BUG-90): `--repo <org>/<repo>` knew only the home
+        let base = scratch("repo-locate");
         let home = base.join("home");
-        fs::create_dir_all(home.join("inovacc")).expect("home with its organization");
-        let elsewhere = base.join("repos").join("inovacc").join("notch");
-        let r = init(&elsewhere, "main");
-        commit(&r, &elsewhere, "a.txt");
-        r.remote("origin", "git@github.com:inovacc/notch.git")
-            .expect("origin");
+        let dest = base.join("repos");
+        fs::create_dir_all(&home).expect("home");
         let mut idx = index::Index::open_in_memory().expect("index");
-        let snap = git::snapshot(&elsewhere, git::ScanLimits::default()).expect("snapshot");
-        idx.save_snapshot(&snap).expect("save");
-        let err = resolve_repo_known(&idx, Some(&home), Some("inovacc/notch"))
-            .expect_err("not used from outside the home");
-        let text = format!("{err:#}");
-        assert!(text.contains(&elsewhere.display().to_string()), "{text}");
-        assert!(text.contains("sounding move"), "{text}");
-        // one the index does not know keeps the plain answer
-        let err = resolve_repo_known(&idx, Some(&home), Some("inovacc/other")).expect_err("absent");
-        assert!(!format!("{err:#}").contains("sounding move"));
-        // an organization the home does not hold is named where it is, and no move into the home is suggested
-        let foreign = base.join("repos").join("acme").join("tool");
-        let r = init(&foreign, "main");
-        commit(&r, &foreign, "a.txt");
-        r.remote("origin", "https://github.com/acme/tool")
-            .expect("origin");
-        let snap = git::snapshot(&foreign, git::ScanLimits::default()).expect("snapshot");
-        idx.save_snapshot(&snap).expect("save");
+        idx.set_setting(index::SETTING_DESTINATION, &dest.display().to_string())
+            .expect("destination");
+        // the short form of a repository under the destination
+        let under_dest = dest.join("acme").join("tool");
+        indexed(&mut idx, &under_dest, "https://github.com/acme/tool");
+        let got = resolve_repo_known(&idx, Some(&home), Some("acme/tool")).expect("destination");
+        assert!(same_folder(&got, &under_dest), "{}", got.display());
+        // one found only by its origin
+        let by_origin = base.join("elsewhere").join("notch");
+        indexed(&mut idx, &by_origin, "git@github.com:inovacc/notch.git");
+        let got = resolve_repo_known(&idx, Some(&home), Some("inovacc/notch")).expect("origin");
+        assert!(same_folder(&got, &by_origin), "{}", got.display());
+        // two copies are listed and none is chosen
+        let second = base.join("other").join("notch");
+        indexed(&mut idx, &second, "https://github.com/inovacc/notch");
         let text = format!(
             "{:#}",
-            resolve_repo_known(&idx, Some(&home), Some("acme/tool")).expect_err("outside")
+            resolve_repo_known(&idx, Some(&home), Some("inovacc/notch")).expect_err("two")
         );
         assert!(
-            text.contains(&foreign.display().to_string()) && !text.contains("sounding move"),
+            text.contains(&by_origin.display().to_string())
+                && text.contains(&second.display().to_string()),
             "{text}"
         );
+        // a name in no place keeps the error
+        let text = format!(
+            "{:#}",
+            resolve_repo_known(&idx, Some(&home), Some("acme/absent")).expect_err("absent")
+        );
+        assert!(text.contains("no existe"), "{text}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_repository_under_the_destination_gets_its_worktrees_in_the_work_area() {
+        // wave 2 item 2.2 (BUG-134)
+        let home = Path::new("B:/platform");
+        let dest = Path::new("D:/repos");
+        assert_eq!(
+            worktrees_root_for(Some(home), Some(dest), Path::new("D:/repos/acme/tool/")),
+            Path::new("D:/sounding/repos/worktrees")
+        );
+        assert_eq!(
+            worktrees_root_for(
+                Some(home),
+                Some(dest),
+                Path::new("B:/platform/inovacc/sounding/")
+            ),
+            Path::new("B:/platform/worktrees")
+        );
+        assert_eq!(
+            worktrees_root_for(Some(home), Some(dest), Path::new("E:/x/acme/tool")),
+            Path::new("E:/x/acme/worktrees")
+        );
+    }
+
+    #[test]
+    fn the_command_check_prints_names_the_repository_in_a_form_that_resolves_back() {
+        // wave 2 item 2.3 (BUG-128, BUG-136 b)
+        let base = scratch("repo-arg");
+        let home = base.join("home");
+        let under_home = home.join("inovacc").join("sounding");
+        fs::create_dir_all(&under_home).expect("repo");
+        let idx = index::Index::open_in_memory().expect("index");
+        assert_eq!(repo_arg(&idx, Some(&home), &under_home), "inovacc/sounding");
+        let loose = base.join("loose folder").join("tool");
+        fs::create_dir_all(&loose).expect("loose");
+        let arg = repo_arg(&idx, Some(&home), &loose);
+        assert!(arg.starts_with('"') && !arg.contains('\\'), "{arg}");
+        let back = resolve_repo(Some(&home), Some(arg.trim_matches('"'))).expect("resolves back");
+        assert!(same_folder(&back, &loose), "{}", back.display());
         let _ = fs::remove_dir_all(base);
     }
 
