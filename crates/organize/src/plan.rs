@@ -559,6 +559,10 @@ pub fn plan_with_progress(
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
     let total = candidates.len().saturating_add(unborn.len());
     progress(PlanProgress::Planning(total));
+    if total == 0 {
+        // Nothing to plan still ends with the final count, «0 de 0».
+        progress(PlanProgress::Planned(0, 0));
+    }
     let mut planned = 0usize;
     for c in &candidates {
         items.push(project_item(index, c, dest, opts, &mut namer));
@@ -1831,6 +1835,28 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// BUG-113 a (Codex, wave 3): an empty index still ends with the final count, «0 de 0».
+    #[test]
+    fn plan_with_progress_of_an_empty_index_ends_with_zero_of_zero() {
+        let idx = Index::open_in_memory().expect("index");
+        let dest = std::env::temp_dir().join(format!(
+            "sounding-plan-progress-empty-{}",
+            std::process::id()
+        ));
+        let mut seen = Vec::new();
+        plan_with_progress(&idx, &dest, &PlanOptions::default(), &mut |p| seen.push(p))
+            .expect("plan");
+        assert_eq!(
+            seen,
+            [
+                PlanProgress::Checking(0),
+                PlanProgress::ReadingHistories,
+                PlanProgress::Planning(0),
+                PlanProgress::Planned(0, 0),
+            ]
+        );
     }
 
     #[test]
