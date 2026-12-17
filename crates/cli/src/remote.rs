@@ -160,12 +160,40 @@ pub fn line(inv: &RemoteInventory) -> String {
     )
 }
 
+/// The `<org>/<repo>` names `--repo` gives. A folder is read as its main repository's `origin` on github.com (BUG-166:
+/// the path went to gh, which answered 404); anything else is taken as a name already.
+///
+/// # Errors
+/// A folder that is not a repository, or whose `origin` is missing or not on github.com.
+pub fn remote_names(repos: &[String]) -> Result<Vec<String>, String> {
+    repos
+        .iter()
+        .map(|r| {
+            let path = std::path::Path::new(r);
+            if !path.is_dir() {
+                return Ok(r.clone());
+            }
+            let repo = project::worktree::main_repository(path)
+                .map_err(|e| format!("{r}: no es un repositorio: {e}"))?;
+            let url = repo
+                .find_remote("origin")
+                .ok()
+                .and_then(|o| o.url().map(str::to_owned))
+                .ok_or_else(|| format!("{r}: no tiene origin, no hay nada que leer en GitHub"))?;
+            match domain::origin::normalize_origin(&url) {
+                Some(k) if k.host == "github.com" => Ok(format!("{}/{}", k.org, k.repo)),
+                _ => Err(format!("{r}: su origin no está en GitHub ({url})")),
+            }
+        })
+        .collect()
+}
+
 /// Runs the inventory over `repos` and `orgs`; a repository that fails is named and the others go on.
 ///
 /// # Errors
 /// When an organization cannot be listed.
-pub fn run(repos: &[String], orgs: &[String], json: bool) -> Result<String, String> {
-    let mut names: Vec<String> = repos.to_vec();
+pub fn run(repos: &[String], orgs: &[String], json: bool) -> Result<(String, usize), String> {
+    let mut names: Vec<String> = remote_names(repos)?;
     for org in orgs {
         names.extend(org_repos(org)?);
     }
@@ -188,12 +216,18 @@ pub fn run(repos: &[String], orgs: &[String], json: bool) -> Result<String, Stri
     let prs: usize = rows.iter().map(|r| r.prs.len()).sum();
     let branches: usize = rows.iter().map(|r| r.branches.len()).sum();
     if json {
-        return serde_json::to_string_pretty(&rows).map_err(|e| e.to_string());
+        return Ok((
+            serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?,
+            failed,
+        ));
     }
-    Ok(format!(
-        "{} repositorios en el remoto ({failed} no se pudieron leer): {dirty} con algo además de su rama base, {prs} PR abiertos, {branches} ramas\n\n{}",
-        names.len(),
-        lines.join("\n")
+    Ok((
+        format!(
+            "{} repositorios en el remoto ({failed} no se pudieron leer): {dirty} con algo además de su rama base, {prs} PR abiertos, {branches} ramas\n\n{}",
+            names.len(),
+            lines.join("\n")
+        ),
+        failed,
     ))
 }
 
@@ -585,7 +619,7 @@ pub fn apply_repo(repo: &str) -> Applied {
 /// # Errors
 /// When an organization cannot be listed.
 pub fn apply(repos: &[String], orgs: &[String], json: bool) -> Result<String, String> {
-    let mut names: Vec<String> = repos.to_vec();
+    let mut names: Vec<String> = remote_names(repos)?;
     for org in orgs {
         names.extend(org_repos(org)?);
     }
@@ -614,4 +648,56 @@ pub fn apply(repos: &[String], orgs: &[String], json: bool) -> Result<String, St
         log_path().display(),
         lines.join("\n")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sounding-remote-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("mkdir");
+        d
+    }
+
+    fn repo_with_origin(dir: &Path, origin: Option<&str>) {
+        let r = git2::Repository::init(dir).expect("init");
+        if let Some(o) = origin {
+            r.remote("origin", o).expect("origin");
+        }
+    }
+
+    #[test]
+    fn a_folder_given_to_repo_is_read_as_its_github_origin() {
+        // BUG-166: `janitor --repo C:\Users\dyamm\.claude --remote` passed the path to gh: «Not Found (HTTP 404)»
+        let base = scratch("folder");
+        let ssh = base.join("ssh");
+        repo_with_origin(&ssh, Some("git@github.com:acme/app.git"));
+        let https = base.join("https");
+        repo_with_origin(&https, Some("https://github.com/acme/web"));
+        let names = remote_names(&[
+            ssh.to_string_lossy().into_owned(),
+            https.to_string_lossy().into_owned(),
+            "acme/api".to_owned(),
+        ])
+        .expect("names");
+        assert_eq!(names, ["acme/app", "acme/web", "acme/api"]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_folder_without_a_github_origin_is_named_not_sent_to_gh() {
+        let base = scratch("no-origin");
+        let none = base.join("none");
+        repo_with_origin(&none, None);
+        let err = remote_names(&[none.to_string_lossy().into_owned()]).expect_err("refused");
+        assert!(err.contains("origin"), "{err}");
+        let other = base.join("other");
+        repo_with_origin(&other, Some("https://gitlab.com/acme/app.git"));
+        let err = remote_names(&[other.to_string_lossy().into_owned()]).expect_err("refused");
+        assert!(err.contains("GitHub"), "{err}");
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
