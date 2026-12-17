@@ -58,6 +58,10 @@ tasks:
         msg: set CARGO_TARGET_DIR in the session before this task
     cmds:
       - task: build:cli
+      # a running sounding.exe cannot be overwritten on Windows but can be renamed: the installed one becomes
+      # sounding.prev.exe (the rollback), then the new one is copied in; a first install has nothing to rename
+      - cmd: mv "{{toSlash .USERPROFILE}}/.local/bin/sounding.exe" "{{toSlash .USERPROFILE}}/.local/bin/sounding.prev.exe"
+        ignore_error: true
       - cp "{{toSlash .CARGO_TARGET_DIR}}/release/sounding-cli.exe" "{{toSlash .USERPROFILE}}/.local/bin/sounding.exe"
 
   run:
