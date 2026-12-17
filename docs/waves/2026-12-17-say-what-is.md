@@ -122,9 +122,9 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 |  | - | - | open |
-| 1.2 |  | - | - | open |
-| 1.3 |  | - | - | open |
+| 1.1 | `S-before` (a2f1dc0 + this branch's empty commit): `sq-a` → «la rama docs/sq-a tiene 2 commits que origin/main no tiene: se queda»; `sq-b` (remote branch deleted) → «la rama docs/sq-b tiene 2 commits que origin/main no tiene: se queda» | - | - | open |
+| 1.2 | «la rama docs/rw-a tiene 3 commits que origin/main no tiene: se queda»; no line about the rewrite; `rev-parse main` a2f1dc0 before and after | - | - | open |
+| 1.3 | `worktrees` → only «inovacc_sounding_lag … abierto limpio ya en la base»; `janitor` → «base main ramas 2 … 2 a tener en cuenta»; neither names `main` 1 ahead and 2 behind (`git status -sb`: «[ahead 1, behind 2]») nor `nota.txt` | - | - | open |
 
 **Amendments to wave 1**
 
