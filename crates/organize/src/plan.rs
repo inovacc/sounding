@@ -200,6 +200,10 @@ pub struct PlanOptions {
     /// (`--under`). The rest of the index is not read: a plan of one folder no longer costs a plan of every disk
     /// (BUG-13). `None` plans everything.
     pub only: Option<PathBuf>,
+    /// The person's projects home (`sounding projects --set-home`). A destination equal to it is accepted even when an
+    /// indexed repository sits at its root (R-12 skips only that repository); any other destination inside an indexed
+    /// repository stays refused.
+    pub home: Option<PathBuf>,
 }
 
 impl Default for PlanOptions {
@@ -208,6 +212,7 @@ impl Default for PlanOptions {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: Vec::new(),
             only: None,
+            home: None,
         }
     }
 }
@@ -254,6 +259,20 @@ pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Org
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    plan_into_home(index, dest, folder, None)
+}
+
+/// [`plan_into`] knowing the person's projects `home`: a `dest` equal to it is accepted although an indexed repository
+/// sits at its root.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_into_home(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    home: Option<&Path>,
+) -> Result<Plan, OrganizeError> {
     // refused before anything is planned or written: a source under the destination is judged only from its intake
     if let Err(why) = crate::release::source_allowed(folder, dest) {
         return Ok(Plan {
@@ -281,6 +300,7 @@ pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Orga
         opts.homes.push((opts.owner.clone(), dest.to_path_buf()));
     }
     opts.only = Some(folder.to_path_buf());
+    opts.home = home.map(Path::to_path_buf);
     Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
 }
 
@@ -361,6 +381,7 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 .map(|(o, r)| (o, PathBuf::from(r)))
                 .collect(),
             only: opts.only.clone(),
+            home: opts.home.clone(),
         };
         &loaded
     } else {
@@ -377,7 +398,23 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         possible_forks: Vec::new(),
     };
     // R-12: never plan a destination inside a repository Sounding reads.
-    if let Some(row) = rows.iter().find(|r| is_inside(dest, &r.root)) {
+    // The projects home is the one exception: a repository at its root (the documents repository) does not make the
+    // home a refused destination; a row whose root is exactly the home is skipped, and only when dest is the home.
+    let same = |a: &Path, b: &Path| {
+        is_inside(a, &b.to_string_lossy()) && is_inside(b, &a.to_string_lossy())
+    };
+    let dest_is_home = opts.home.as_deref().is_some_and(|h| same(dest, h));
+    let is_home_root = |root: &str| {
+        dest_is_home
+            && opts
+                .home
+                .as_deref()
+                .is_some_and(|h| same(Path::new(root), h))
+    };
+    if let Some(row) = rows
+        .iter()
+        .find(|r| is_inside(dest, &r.root) && !is_home_root(&r.root))
+    {
         plan.refused = Some(format!(
             "el destino está dentro del repositorio indexado {}",
             row.root
@@ -1623,6 +1660,7 @@ mod tests {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: vec![("inovacc".to_owned(), PathBuf::from(r"B:\platform"))],
             only: None,
+            home: None,
         };
         let dest = Path::new(r"D:\repos");
         assert_eq!(opts.root_for(dest, "InovAcc"), Path::new(r"B:\platform"));
