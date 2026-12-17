@@ -578,7 +578,8 @@ fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) 
 /// libgit2 does not, and on a fresh worktree under `core.autocrlf` its `statuses` reports files as modified that git
 /// calls clean. `None` when the checkout has no working folder, git cannot answer, or a path git reports cannot be
 /// opened: git reports a file another process holds open as modified (` M`, exit 0, seen 2026-12-16), and such a
-/// state is unreadable, not uncommitted work (BUG-146).
+/// state is unreadable, not uncommitted work (BUG-146). A file modified only in its line endings is not counted
+/// (BUG-167).
 pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
     let dir = r.workdir()?;
     let out = std::process::Command::new("git")
@@ -608,7 +609,27 @@ pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
             return None;
         }
     }
-    Some(lines.len())
+    // a file modified only in the working tree whose diff is empty once a CR at the end of a line is ignored is a
+    // line-ending artefact (an attribute that normalises a file committed with CRLF), not work (BUG-167)
+    let line_endings_only = |line: &&str| {
+        line.starts_with(" M ")
+            && line.get(3..).is_some_and(|path| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args([
+                        "diff",
+                        "--ignore-cr-at-eol",
+                        "--quiet",
+                        "--",
+                        path.trim_matches('"'),
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+    };
+    Some(lines.iter().filter(|l| !line_endings_only(l)).count())
 }
 
 /// Uncommitted paths of the checkout of `r`, counted by git (see [`dirty_count`]); `None` when it cannot be read.
@@ -1292,6 +1313,39 @@ mod tests {
         let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
         repo.commit(Some("HEAD"), &sig, &sig, "c", &tree, &parents)
             .expect("commit");
+    }
+
+    #[test]
+    fn a_file_modified_only_in_its_line_endings_is_not_uncommitted_work() {
+        // BUG-167: a fresh worktree showed ` M cli/tests/.gitattributes`, `git diff --ignore-cr-at-eol` was empty,
+        // and `--done` kept it for «1 archivos sin commit»
+        let base = scratch("crlf");
+        let dir = base.join("app");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let repo = Repository::init(&dir).expect("init");
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", false)
+            .expect("autocrlf");
+        commit(&repo, &dir, "a.txt", "one\r\ntwo\r\n");
+        commit(&repo, &dir, ".gitattributes", "a.txt text eol=lf\n");
+        // the same bytes written again: git now reads the file through the attribute and calls it modified
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(dir.join("a.txt"), "one\r\ntwo\r\n").expect("rewrite");
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["status", "--porcelain=v1"])
+            .output()
+            .expect("git status");
+        assert!(
+            String::from_utf8_lossy(&status.stdout).contains(" M a.txt"),
+            "precondition: git calls it modified"
+        );
+        assert_eq!(dirty_count(&repo), Some(0));
+        fs::write(dir.join("a.txt"), "one\r\nthree\r\n").expect("edit");
+        assert_eq!(dirty_count(&repo), Some(1), "a real change still counts");
+        let _ = fs::remove_dir_all(base);
     }
 
     fn main_repo(base: &Path) -> (PathBuf, Repository) {
