@@ -138,7 +138,7 @@ command while this file was written: a fact about today, not a proof.
 * **Done-signal:** `S status B:\platform\inovacc-core\warden` names `crates/safe/upstream` as unreadable instead of counting `crates/safe`, or the Before records that the ownership is not the cause; `S feature x --repo B:\platform --kind docs --check` names the folder and its other owner instead of libgit2's words.
 * **Real data:** read only: `B:\platform\inovacc-core\warden`, whose `crates\safe\upstream` another account owns, and `B:\platform` (same owner, `S-1-5-21-1848885711-…-1001`, `Get-Acl` 2026-12-17), with `SOUNDING_DB=<scratch>\w2\live.sqlite` and `S projects --set-home B:\platform` written only into that index.
 * **Needs the operator:** nothing to run; decision 9 is his, default taken.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 92134f0, run by the session (self-verified, same-model: 31 suites, 576 passed, 0 failed) · **Judge:** Codex at 92134f0: one UNFALSIFIABLE (2.1's Before cell was completed after its first commit: the Before line `1	1	crates/safe` stayed as first written, the falsification was added as the item's "reproduce" step, d595c1d), CLEAN otherwise
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
