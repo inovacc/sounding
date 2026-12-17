@@ -1,0 +1,11 @@
+[ALREADY-BUILT] 1.1: The item describes `against_base` as ancestry-only and says no content check exists, but the worktree already has `done_keeps_a_branch_merged_only_into_the_local_base_when_origin_base_exists` and `done_deletes_a_branch_merged_into_the_local_base_when_there_is_no_origin`; reconcile these behaviors with the proposed change (`crates/project/src/worktree.rs:2290`, `:2368`; `docs/waves/2026-12-17-say-what-is.md`, item 1.1).
+
+[PROOF] 1.2: The proof rewrites `main` in the bare remote after fetching in the home clone, then expects `--done` to recognize a branch held by that rewrite. The item says the content check uses the *earlier* `origin/<base>` id, which cannot establish that the rewritten tip holds the branch; specify which ref and comparison establish acceptance part (b) (`docs/waves/2026-12-17-say-what-is.md`, item 1.2).
+
+[ACCEPTANCE] 2.1: BUG-143 asks that the check agree with `git status --porcelain`, but the item’s test covers only `worktree_diff`’s submodule counting and an owner-error message. Its real-data proof does not exercise `update_base`, so acceptance part (a) lacks proof (`docs/BUGS.md:164`; `docs/waves/2026-12-17-say-what-is.md`, item 2.1).
+
+[PROOF] 3.1: The proof expects the search-start line within one second and later outcomes, but the added test only checks `scan_into` event order; it does not show the timer emits during a stalled walk. Add a proof that distinguishes a missing timer from the planned behavior (`docs/waves/2026-12-17-say-what-is.md`, item 3.1).
+
+[DEPENDENCY] 4: Wave 4 depends on wave 3’s `scan_into` and `RepoEvent` changes, but its central pruning operation is also called by intake and the window’s `add_folder`; the window path is explicitly out of scope. Clarify whether leaving that path unpruned is intended, given BUG-15’s scan behavior and item 4.1’s statement that one function covers `scan`, `intake --delete`, and the window (`docs/waves/2026-12-17-say-what-is.md`, item 4.1; `crates/app/src/organize_tools.rs:35-68`).
+
+CLEAN: Checked all four waves’ items, cited seams, register rows, proof descriptions, dependencies, and “Not in this run” arithmetic. The recorded total is 248 rows, with 11 in this run, 46 excluded, and 191 not reached; the counts add up. Current checkout is `1cd4eb3`; `docs/ROADMAP.md` is absent.
