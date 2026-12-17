@@ -1141,7 +1141,7 @@ fn last_own_commit(repo: &Repository) -> Option<i64> {
 }
 
 /// Whether an ignored `path` is something a build or an editor makes again.
-fn regenerable(path: &str) -> bool {
+pub(crate) fn regenerable(path: &str) -> bool {
     let p = path.trim_end_matches(['/', '\\']).to_lowercase();
     let parts: Vec<&str> = p.split(['/', '\\']).collect();
     if parts.iter().any(|c| REGENERABLE.contains(c)) {

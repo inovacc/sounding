@@ -1712,6 +1712,166 @@ fn join_brings_unrelated_sources_into_an_existing_target_as_copy_branches_and_to
     assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
 }
 
+/// BUG-94 (waves decision 7): a copy's branch that is already one of Sounding's own (`copia/…`) keeps its name in the
+/// target; no round adds a `copia/<slug>/` level, and a second round writes nothing.
+#[test]
+fn a_copy_branch_that_is_already_a_copia_branch_keeps_its_name_and_never_nests() {
+    let src = scratch("nest-src");
+    let home = scratch("nest-home");
+    let target = home.join("acme").join("live");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    commit(&t, &target, "base.txt", "1\n", 1_000);
+    drop(t);
+    // the copy holds the same first commit and a branch of Sounding's own with a commit the target lacks
+    let a = src.join("a");
+    fs::create_dir_all(&a).expect("mkdir");
+    let ra = Repository::init(&a).expect("init");
+    let base = commit(&ra, &a, "base.txt", "1\n", 1_000);
+    ra.branch(
+        "copia/x/wip",
+        &ra.find_commit(base).expect("base commit"),
+        false,
+    )
+    .expect("branch");
+    ra.set_head("refs/heads/copia/x/wip").expect("set head");
+    let tip = commit(&ra, &a, "own.txt", "mine\n", 2_000);
+    drop(ra);
+
+    let mut seen = Vec::new();
+    for round in 0..2 {
+        let mut idx = Index::open_in_memory().expect("index");
+        scan(&mut idx, &src);
+        scan(&mut idx, &home);
+        let p = organize::join(&idx, &target, std::slice::from_ref(&a)).expect("join");
+        assert!(p.refused.is_none(), "{p:#?}");
+        let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+        let t = Repository::open(&target).expect("open");
+        let names = branches(&t);
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("copia/") && n[6..].contains("/copia/")),
+            "round {round}: {names:?}"
+        );
+        assert_eq!(
+            t.find_reference("refs/heads/copia/x/wip")
+                .expect("kept under its own name")
+                .target(),
+            Some(tip),
+            "round {round}: {names:?}"
+        );
+        if round == 1 {
+            assert_eq!(names, seen, "a second round writes no new branch");
+            assert!(out.projects.iter().all(|p| p.refs_written == 0), "{out:#?}");
+        }
+        seen = names;
+    }
+}
+
+/// A copy with uncommitted work, joined into a fresh target: the target and the names of the branches it got.
+fn wip_case(
+    name: &str,
+    prepare: impl FnOnce(&Repository, &Path),
+) -> (Repository, String, Vec<String>) {
+    let src = scratch(&format!("{name}-src"));
+    let home = scratch(&format!("{name}-home"));
+    let target = home.join("acme").join("live");
+    fs::create_dir_all(&target).expect("mkdir");
+    let t = Repository::init(&target).expect("init");
+    commit(&t, &target, "live.txt", "live\n", 1_000);
+    drop(t);
+    let c = src.join("c");
+    fs::create_dir_all(&c).expect("mkdir");
+    let rc = Repository::init(&c).expect("init");
+    prepare(&rc, &c);
+    drop(rc);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &home);
+    let p = organize::join(&idx, &target, std::slice::from_ref(&c)).expect("join");
+    assert!(p.refused.is_none(), "{p:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    let wip = branches(&t)
+        .into_iter()
+        .find(|n| n.starts_with("copia/") && n.ends_with("/wip"))
+        .expect("a wip branch");
+    (t, wip, out.projects[0].notes.clone())
+}
+
+fn wip_files(t: &Repository, wip: &str) -> Vec<String> {
+    let tree = t
+        .find_branch(wip, git2::BranchType::Local)
+        .expect("branch")
+        .get()
+        .peel_to_commit()
+        .expect("commit")
+        .tree()
+        .expect("tree");
+    let mut v = Vec::new();
+    tree.walk(git2::TreeWalkMode::PreOrder, |dir, e| {
+        if e.kind() == Some(git2::ObjectType::Blob) {
+            v.push(format!("{dir}{}", e.name().unwrap_or("")));
+        }
+        0
+    })
+    .expect("walk");
+    v
+}
+
+/// BUG-100: untracked build output stays out of a copy's wip commit, a tracked file that changed does not.
+#[test]
+fn a_copys_wip_leaves_out_untracked_build_output_and_what_the_heads_gitignore_ignores_but_keeps_tracked_changes()
+ {
+    let (t, wip, notes) = wip_case("wip-out", |r, c| {
+        commit(r, c, "base.txt", "1\n", 1_000);
+        commit(r, c, "tool.exe", "v1\n", 1_500);
+        // the head's `.gitignore`, which the copy then lost from its folder
+        commit(r, c, ".gitignore", "*.exe\n*.tmpdata\n", 2_000);
+        fs::remove_file(c.join(".gitignore")).expect("lose .gitignore");
+        fs::write(c.join("tool.exe"), "v2\n").expect("modify tracked");
+        fs::write(c.join("a.exe"), "MZ\n").expect("write");
+        fs::write(c.join("x.tmpdata"), "t\n").expect("write");
+        fs::create_dir_all(c.join("dist")).expect("mkdir");
+        fs::write(c.join("dist").join("x.js"), "js\n").expect("write");
+        fs::write(c.join("notes.md"), "notes\n").expect("write");
+    });
+    let files = wip_files(&t, &wip);
+    assert!(files.contains(&"notes.md".to_owned()), "{files:?}");
+    assert!(
+        files.contains(&"tool.exe".to_owned()),
+        "tracked change kept: {files:?}"
+    );
+    for out in ["a.exe", "dist/x.js", "x.tmpdata"] {
+        assert!(!files.contains(&out.to_owned()), "{out} in {files:?}");
+    }
+    let joined = notes.join("\n");
+    assert!(joined.contains("a.exe"), "{notes:?}");
+    assert!(joined.contains("dist/"), "{notes:?}");
+    assert!(joined.contains("x.tmpdata"), "{notes:?}");
+    assert!(
+        !joined.contains("dist/x.js"),
+        "a folder is named once: {notes:?}"
+    );
+}
+
+/// BUG-100: a file over 100 MB stays out of the wip commit.
+#[test]
+fn a_copys_wip_leaves_out_an_untracked_file_over_100_megabytes() {
+    let (t, wip, notes) = wip_case("wip-big", |r, c| {
+        commit(r, c, "base.txt", "1\n", 1_000);
+        let big = fs::File::create(c.join("huge.bin")).expect("create");
+        big.set_len(100 * 1024 * 1024 + 1).expect("set_len");
+        fs::write(c.join("notes.md"), "notes\n").expect("write");
+    });
+    let files = wip_files(&t, &wip);
+    assert!(files.contains(&"notes.md".to_owned()), "{files:?}");
+    assert!(!files.contains(&"huge.bin".to_owned()), "{files:?}");
+    assert!(notes.join("\n").contains("huge.bin"), "{notes:?}");
+}
+
 #[test]
 fn join_refuses_a_source_the_index_does_not_hold() {
     let home = scratch("join-refuse");

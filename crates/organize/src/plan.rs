@@ -973,6 +973,50 @@ fn copy_adds(
             ));
             continue;
         };
+        // BUG-94: a branch that is already one of Sounding's own (`copia/…`) keeps its name, so a round never adds
+        // another `copia/<slug>/` level. It is skipped when the target has its commit, and takes a free `-<n>` when
+        // its name is held by another history.
+        if branch.name.starts_with("copia/") {
+            if dest.is_some_and(|d| parse_oid(&oid).is_some_and(|o| d.represented(o))) {
+                continue;
+            }
+            let taken = |n: &str| {
+                ref_exists(n)
+                    || adds.iter().any(|a: &BranchAdd| {
+                        a.name == n
+                            || a.name.starts_with(&format!("{n}/"))
+                            || n.starts_with(&format!("{}/", a.name))
+                    })
+                    || dest.is_some_and(|d| {
+                        d.refs
+                            .iter()
+                            .filter_map(|r| r.strip_prefix("refs/heads/"))
+                            .any(|r| {
+                                r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/"))
+                            })
+                    })
+            };
+            let name = if taken(&branch.name) {
+                let Some(free) = (1..=1000)
+                    .map(|k| format!("{}-{k}", branch.name))
+                    .find(|n| !taken(n))
+                else {
+                    continue;
+                };
+                free
+            } else {
+                branch.name.clone()
+            };
+            adds.push(BranchAdd {
+                name,
+                kind: AddKind::Branch,
+                fallback: None,
+                source: copy.root.clone(),
+                source_ref: Some(format!("refs/heads/{}", branch.name)),
+                oid: Some(oid),
+            });
+            continue;
+        }
         let name = format!("copia/{}/{}", copy.slug, branch.name);
         // One of the person's own organizations: a branch the target already has moves forward when it can.
         if own
