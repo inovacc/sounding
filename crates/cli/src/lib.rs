@@ -1990,8 +1990,11 @@ fn execute(cli: Cli) -> Result<()> {
                         &workspace::origin_url(dir)?,
                     )?))
                 },
+                &mut |line| println!("{line}"),
             )?;
-            println!("{}", answer.out);
+            if !answer.out.is_empty() {
+                println!("{}", answer.out);
+            }
             if let Some(e) = answer.failure {
                 return Err(e);
             }
