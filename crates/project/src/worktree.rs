@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions};
+use git2::{BranchType, Oid, Repository, StatusOptions, WorktreeAddOptions};
 use serde::Serialize;
 
 use crate::ProjectError;
@@ -1031,6 +1031,95 @@ fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     (merged, ahead)
 }
 
+/// Whether the base holds the branch `name` by content though not by ancestry (a squash or a rebase merge made
+/// elsewhere): the branch changes at least one path since its merge base with `base`, merging it into `base` in memory
+/// gives no conflict, and the merged tree is the tree `base` already has (BUG-109, BUG-139 c). A branch that changes
+/// no path (only empty commits) is never held by content. Called only where ancestry did not call the branch merged
+/// ([`done`], [`done_branch_only`]); [`against_base`] stays ancestry-only. `earlier` is the tip `base` had before a
+/// forced update (BUG-118): the merge then starts from the merge base of the branch and that tip, and `base` is the
+/// rewritten one.
+fn held_by_content(repo: &Repository, name: &str, base: &str, earlier: Option<Oid>) -> bool {
+    let check = || -> Result<bool, git2::Error> {
+        let base_commit = repo.revparse_single(base)?.peel_to_commit()?;
+        let tip = repo
+            .find_branch(name, BranchType::Local)?
+            .get()
+            .peel_to_commit()?;
+        let (base_tree, tip_tree) = (base_commit.tree()?, tip.tree()?);
+        let since = repo.find_commit(repo.merge_base(base_commit.id(), tip.id())?)?;
+        let touched = repo.diff_tree_to_tree(Some(&since.tree()?), Some(&tip_tree), None)?;
+        if touched.deltas().len() == 0 {
+            return Ok(false);
+        }
+        let ancestor = match earlier {
+            Some(e) => repo.find_commit(repo.merge_base(e, tip.id())?)?,
+            None => since,
+        };
+        let changes = repo.diff_tree_to_tree(Some(&ancestor.tree()?), Some(&tip_tree), None)?;
+        // A path the branch added and the base holds, changed there afterwards, is an add/add conflict against the
+        // merge base. The merge base the test uses carries the branch's version of such a path, so that later change
+        // merges as one side's edit; a path the base lacks stays out and shows up as a difference. A path is seeded
+        // only when the base's history since the ancestor held the branch's exact blob at it (a squash commit does);
+        // a path the base added on its own with other content is not seeded, so it conflicts and the branch is kept.
+        let history_holds = |path: &Path, blob: Oid| -> Result<bool, git2::Error> {
+            let mut walk = repo.revwalk()?;
+            walk.push(base_commit.id())?;
+            walk.hide(ancestor.id())?;
+            for id in walk {
+                let tree = repo.find_commit(id?)?.tree()?;
+                if tree.get_path(path).is_ok_and(|e| e.id() == blob) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let mut seed = git2::Index::new()?;
+        seed.read_tree(&ancestor.tree()?)?;
+        for delta in changes
+            .deltas()
+            .filter(|d| d.status() == git2::Delta::Added)
+        {
+            let Some(path) = delta.new_file().path() else {
+                continue;
+            };
+            if let (Ok(held), Ok(mine)) = (base_tree.get_path(path), tip_tree.get_path(path))
+                && held.kind() == mine.kind()
+                && history_holds(path, mine.id())?
+            {
+                seed.add(&git2::IndexEntry {
+                    ctime: git2::IndexTime::new(0, 0),
+                    mtime: git2::IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: u32::try_from(mine.filemode()).unwrap_or(0o100_644),
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: mine.id(),
+                    flags: 0,
+                    flags_extended: 0,
+                    path: path.to_string_lossy().replace('\\', "/").into_bytes(),
+                })?;
+            }
+        }
+        let seeded = repo.find_tree(seed.write_tree_to(repo)?)?;
+        let mut merged = repo.merge_trees(&seeded, &base_tree, &tip_tree, None)?;
+        if merged.has_conflicts() {
+            return Ok(false);
+        }
+        Ok(merged.write_tree_to(repo)? == base_tree.id())
+    };
+    check().unwrap_or(false)
+}
+
+/// The line `done` gives for a branch the base holds by content whose remote branch no longer holds its tip.
+fn content_kept_line(repo: &Repository, branch: &str, base: &str) -> String {
+    format!(
+        "la rama {branch} ya está en {} por contenido (squash) y origin ya no tiene su punta: se queda",
+        base_ref(repo, base)
+    )
+}
+
 /// The linked worktrees of `repo`, each with its branch and how it stands.
 ///
 /// # Errors
@@ -1380,13 +1469,27 @@ pub struct Done {
 /// # Errors
 /// Fails when no such worktree exists or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+    done_against(repo, name, None)
+}
+
+/// [`done`] when `origin/<base>` was rewritten by a forced update: `earlier` is the tip it had before, and a branch the
+/// rewritten base holds by content is judged from the merge base of the branch and that tip (BUG-118). Nothing is
+/// pulled, merged or moved.
+///
+/// # Errors
+/// Fails when no such worktree exists or git fails.
+pub fn done_against(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     let all = list(repo)?;
     let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
     let Some(f) = all
         .iter()
         .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
     else {
-        return done_branch_only(repo, name);
+        return done_branch_only(repo, name, earlier);
     };
     let mut out = Done {
         worktree: f.name.clone(),
@@ -1441,9 +1544,14 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         Err(e) => return Err(e),
     }
     if let Some(b) = &f.branch {
-        if f.merged {
+        let by_content =
+            !f.merged && held_by_content(repo, b, &base_ref(repo, &base_branch(repo)), earlier);
+        if f.merged || (by_content && f.pushed) {
             repo.find_branch(b, BranchType::Local)?.delete()?;
             out.deleted_branch = Some(b.clone());
+        } else if by_content {
+            out.kept
+                .push(content_kept_line(repo, b, &base_branch(repo)));
         } else {
             out.kept.push(format!(
                 "la rama {b} tiene {} commits que {} no tiene: se queda",
@@ -1459,7 +1567,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
 /// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
 /// ends in `/<name>`) is deleted when the base holds it, and kept with its line when it does not; two or more are
 /// listed and none is ended.
-fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+fn done_branch_only(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     let tail = format!("/{name}");
     let mut found: Vec<String> = repo
         .branches(Some(BranchType::Local))?
@@ -1514,9 +1626,12 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         held: false,
         branch: Some(branch.clone()),
     };
-    if merged {
+    let by_content = !merged && held_by_content(repo, &branch, &base_ref(repo, &base), earlier);
+    if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;
         out.deleted_branch = Some(branch);
+    } else if by_content {
+        out.kept.push(content_kept_line(repo, &branch, &base));
     } else {
         out.kept.push(format!(
             "la rama {branch} tiene {ahead} commits que {} no tiene: se queda",
@@ -2372,6 +2487,164 @@ mod tests {
         let d = done(&repo, "fetch-f").expect("done");
         assert_eq!(d.deleted_branch.as_deref(), Some("docs/fetch-f"), "{d:#?}");
         assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Runs git in `dir` with an identity, and fails the test when git fails.
+    fn gitc(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A bare remote with `main`, a home clone of it, and a feature `docs/<name>` of two commits on two files, pushed
+    /// with its upstream set. Returns `(base, home, remote, other)`: `other` is a second clone of the remote.
+    fn squash_fixture(tag: &str, name: &str) -> (PathBuf, Repository, PathBuf, PathBuf) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let remote = base.join("remote.git");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.bare(true).initial_head("main");
+        Repository::init_opts(&remote, &o).expect("bare");
+        gitc(
+            &dir,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        );
+        gitc(&dir, &["push", "origin", "main"]);
+        let f = start_kind(&repo, name, "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f1.txt", "one\n");
+        commit(&wt, &f.path, "f2.txt", "two\n");
+        gitc(&f.path, &["push", "-u", "origin", &format!("docs/{name}")]);
+        let other = base.join("other");
+        gitc(&base, &["clone", &remote.to_string_lossy(), "other"]);
+        (base, repo, remote, other)
+    }
+
+    /// In `other`: squash `docs/<name>` into `main`, optionally a later commit on `f1.txt`, and push `main`.
+    fn squash_elsewhere(other: &Path, name: &str, later: bool) {
+        gitc(other, &["fetch", "origin"]);
+        gitc(
+            other,
+            &["merge", "--squash", &format!("origin/docs/{name}")],
+        );
+        gitc(other, &["commit", "-m", name]);
+        if later {
+            let mut text = fs::read_to_string(other.join("f1.txt")).expect("read");
+            text.push_str("later\n");
+            fs::write(other.join("f1.txt"), text).expect("write");
+            gitc(other, &["commit", "-am", "later"]);
+        }
+        gitc(other, &["push", "origin", "main"]);
+    }
+
+    #[test]
+    fn done_deletes_a_branch_the_base_holds_by_content_when_origin_holds_its_tip() {
+        // wave 1 item 1.1 (BUG-109): squash-merged elsewhere, the branch's tip is no ancestor of origin/main
+        let (base, repo, _remote, other) = squash_fixture("squash-a", "sq-a");
+        squash_elsewhere(&other, "sq-a", false);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-a").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/sq-a"), "{d:#?}");
+        assert!(repo.find_branch("docs/sq-a", BranchType::Local).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_deletes_a_squashed_branch_whose_file_the_base_changed_later() {
+        let (base, repo, _remote, other) = squash_fixture("squash-later", "sq-a");
+        squash_elsewhere(&other, "sq-a", true);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-a").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/sq-a"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_branch_whose_added_file_the_base_added_on_its_own() {
+        // wave 1 item 1.1 (BUG-109, Codex CRITICAL): the base added `x.txt` independently with other content; its
+        // history never held the branch's blob, so the branch is not held by content
+        let (base, repo, _remote, other) = squash_fixture("squash-own", "sq-a");
+        let f = start_kind(&repo, "own", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "x.txt", "mine\n");
+        gitc(&f.path, &["push", "-u", "origin", "docs/own"]);
+        gitc(&other, &["pull", "origin", "main"]);
+        fs::write(other.join("x.txt"), "theirs\n").expect("write");
+        gitc(&other, &["add", "x.txt"]);
+        gitc(&other, &["commit", "-m", "theirs"]);
+        gitc(&other, &["push", "origin", "main"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "own").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            !d.kept.iter().any(|k| k.contains("por contenido (squash)")),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/own", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_squashed_branch_whose_remote_branch_is_gone_and_says_why() {
+        let (base, repo, _remote, other) = squash_fixture("squash-gone", "sq-b");
+        squash_elsewhere(&other, "sq-b", false);
+        gitc(&other, &["push", "origin", "--delete", "docs/sq-b"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-b").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k
+                == "la rama docs/sq-b ya está en origin/main por contenido (squash) y origin ya no tiene su punta: se queda"),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/sq-b", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_branch_of_one_empty_commit_as_before() {
+        // decision 7: a branch that changes no path is judged by ancestry only
+        let (base, repo, _remote, _other) = squash_fixture("squash-empty", "sq-a");
+        let f = start_kind(&repo, "empty", "docs", None, &base.join("wts")).expect("start");
+        gitc(&f.path, &["commit", "--allow-empty", "-m", "done-signal"]);
+        gitc(&f.path, &["push", "-u", "origin", "docs/empty"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "empty").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept
+                .iter()
+                .any(|k| k
+                    == "la rama docs/empty tiene 1 commits que origin/main no tiene: se queda"),
+            "{d:#?}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 

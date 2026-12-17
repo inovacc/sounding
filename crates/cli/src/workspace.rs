@@ -242,17 +242,7 @@ pub fn feature(
     let label = workstream_repo(home, &repo)?;
     print_claims(idx, &label);
     if done {
-        fetch_origin_warn(&repo);
-        let ended = worktree::done(&repo, name)?;
-        let mut said = done_lines(&ended);
-        if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
-            said.push_str(&line);
-        }
-        // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
-        if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
-            close_workstreams_named(idx, &label, name, "done");
-        }
-        println!("{said}");
+        println!("{}", done_said(home, idx, &repo, &label, &path, name)?);
         return Ok(());
     }
     // a repository under the destination gets its worktrees in the work area (wave 2 item 2.2, BUG-134)
@@ -483,6 +473,50 @@ fn check_verdict(
         root,
         remote_holds,
     )?)
+}
+
+/// The commit `refs/remotes/origin/<base>` holds now, when it exists.
+fn remote_base_tip(repo: &git2::Repository, base: &str) -> Option<git2::Oid> {
+    repo.find_reference(&format!("refs/remotes/origin/{base}"))
+        .ok()
+        .and_then(|r| r.peel_to_commit().ok())
+        .map(|c| c.id())
+}
+
+/// The whole of `sounding feature <name> --done`: brings `origin` up to date, ends the worktree and says what it did.
+fn done_said(
+    home: Option<&Path>,
+    idx: &mut index::Index,
+    repo: &git2::Repository,
+    label: &str,
+    path: &Path,
+    name: &str,
+) -> Result<String> {
+    let base = worktree::base_branch(repo);
+    let before = remote_base_tip(repo, &base);
+    fetch_origin_warn(repo);
+    // a forced update of origin/<base> leaves the old tip out of its history: the branch is judged from that tip
+    let rewritten = before.filter(|b| {
+        remote_base_tip(repo, &base)
+            .is_some_and(|now| now != *b && !repo.graph_descendant_of(now, *b).unwrap_or(false))
+    });
+    let ended = worktree::done_against(repo, name, rewritten)?;
+    let mut said = String::new();
+    if let Some(b) = rewritten {
+        said.push_str(&format!(
+            "origin/{base} fue reescrito: su punta anterior {} ya no está en su historia\n",
+            &b.to_string()[..7]
+        ));
+    }
+    said.push_str(&done_lines(&ended));
+    if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, path)) {
+        said.push_str(&line);
+    }
+    // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
+    if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
+        close_workstreams_named(idx, label, name, "done");
+    }
+    Ok(said)
 }
 
 /// What `--done` says: the folder and the branch, then each reason something stayed.
@@ -1032,6 +1066,23 @@ fn base_lag_line(repo: &git2::Repository, base: &str) -> Option<String> {
     }
 }
 
+/// What a listing says about the base checkout of the repository at `path`, one line each and only when it applies:
+/// [`base_lag_line`] when its base branch differs from `origin/<base>`, and «checkout base: N archivos sin commit»
+/// when the checkout has uncommitted files (untracked ones included, [`worktree::uncommitted`]). Empty for a clean
+/// checkout equal to its remote, or when the repository cannot be opened (BUG-141).
+fn base_checkout_lines(path: &Path) -> Vec<String> {
+    let Ok(repo) = worktree::main_repository(path) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = base_lag_line(&repo, &worktree::base_branch(&repo))
+        .into_iter()
+        .collect();
+    if let Some(n) = worktree::uncommitted(&repo).filter(|n| *n > 0) {
+        lines.push(format!("checkout base: {n} archivos sin commit"));
+    }
+    lines
+}
+
 /// The warning line when this checkout's `origin/<base>` is not the tip `origin` holds (`git ls-remote`), so the
 /// listing was judged against an old base. `None` when they match, when there is no `origin` or the remote cannot be
 /// asked (no network message).
@@ -1220,9 +1271,13 @@ pub fn deliver(
         })?;
         lines.push(format!("fusión: {} fusionado ({method})", pr.url));
         lines.push(update_base(&main, &main_dir, &base)?);
+    }
+    // the worktree ends first: judged while `origin/<branch>` still holds the tip, a branch the base holds only by
+    // content (a squash) is deleted; once the remote branch is gone it would stay (BUG-109)
+    let ended = worktree::done(&main, name)?;
+    if merge {
         lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
-    let ended = worktree::done(&main, name)?;
     let mut said = done_lines(&ended);
     if let Some(line) = held_line(&ended, name, &repo_arg(idx, home, &path)) {
         said.push_str(&line);
@@ -1722,6 +1777,9 @@ pub fn worktrees(
         repo.workdir().unwrap_or_else(|| repo.path()).display(),
         worktree::base_branch(&repo)
     );
+    for l in base_checkout_lines(&path) {
+        out.push_str(&format!("  {l}\n"));
+    }
     for f in &list {
         let state = if f.missing {
             "carpeta borrada".to_owned()
@@ -1840,6 +1898,9 @@ fn worktrees_of_many(
         removed += acts.done.len();
         refused += acts.refused.len();
         out.push_str(&format!("{}\n", repo_label(home, p)));
+        for l in base_checkout_lines(p) {
+            out.push_str(&format!("  {l}\n"));
+        }
         for a in &acts.done {
             let (name, branch) = removed_parts(&a.what);
             let branch = if a.class == "resto-vacio" {
@@ -2300,6 +2361,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
         let with_branches: Vec<&Janitor> = found.iter().filter(|j| j.blast_radius() > 0).collect();
         for j in with_branches.iter().take(30) {
             out.push_str(&render(j, now, false));
+            for l in base_checkout_lines(&j.repo) {
+                out.push_str(&format!("  {l}\n"));
+            }
         }
         if with_branches.len() > 30 {
             out.push_str(&format!(
@@ -2310,6 +2374,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     } else {
         for j in &found {
             out.push_str(&render(j, now, true));
+            for l in base_checkout_lines(&j.repo) {
+                out.push_str(&format!("  {l}\n"));
+            }
             if let Some(w) = stale_origin_line(&j.repo, &j.base) {
                 out.push_str(&w);
                 out.push('\n');
@@ -2800,6 +2867,8 @@ mod tests {
         remote: PathBuf,
         created: std::cell::RefCell<Vec<(String, String, String, String)>>,
         merges: std::cell::Cell<u32>,
+        /// The squash is already on the remote's `main`: merging moves nothing.
+        squashed_already: bool,
     }
 
     impl FakeForge {
@@ -2817,7 +2886,14 @@ mod tests {
                 remote: remote.to_path_buf(),
                 created: std::cell::RefCell::default(),
                 merges: std::cell::Cell::new(0),
+                squashed_already: false,
             }
+        }
+
+        /// The merge was a squash another clone already pushed to `main`.
+        fn squashed_already(mut self) -> Self {
+            self.squashed_already = true;
+            self
         }
 
         /// An open pull request of the same branch name from somebody's fork.
@@ -2853,10 +2929,12 @@ mod tests {
                 bail!("checks pendientes");
             }
             // the branch holds the base, so merging it is moving the base to its tip
-            git_in(
-                &self.remote,
-                &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
-            )?;
+            if !self.squashed_already {
+                git_in(
+                    &self.remote,
+                    &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+                )?;
+            }
             Ok("merge")
         }
         fn default_branch(&self) -> Result<String> {
@@ -3438,6 +3516,127 @@ mod tests {
         deliver_in(&dir, false, &forge, &mut idx).expect("delivered");
         let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
         assert!(!left.trim().is_empty(), "sin --merge se borró: {left}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 1 item 1.1 (BUG-109): another clone squash-merged the branch and pushed `main`; `--deliver --merge` judges
+    /// the branch while `origin/<branch>` still holds its tip, then deletes the remote branch.
+    #[test]
+    fn deliver_with_merge_judges_a_squashed_branch_before_it_deletes_the_remote_branch() {
+        let (base, dir, wt, remote) = delivery("deliver-squash");
+        git_in(&wt, &["push", "-u", "origin", "feat/login"]).expect("push");
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let run = |args: &[&str]| {
+            let all: Vec<&str> = id.iter().copied().chain(args.iter().copied()).collect();
+            git_in(&other, &all).expect("other");
+        };
+        run(&["merge", "--squash", "origin/feat/login"]);
+        run(&["commit", "-m", "login"]);
+        run(&["push", "origin", "main"]);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false).squashed_already();
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("borrada en origin"), "{said}");
+        assert!(
+            !has(&git2::Repository::open(&dir).expect("open"), "feat/login"),
+            "la rama quedó: se juzgó con origin/feat/login ya borrada: {said}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 1 item 1.2 (BUG-118): `origin/main` was forced to a rewrite that drops a file after this clone fetched the
+    /// branch merged into it; `--done` says the base was rewritten, ends the branch (origin holds it) and leaves the
+    /// local `main` where it was.
+    #[test]
+    fn done_says_the_remote_base_was_rewritten_and_leaves_the_local_base_alone() {
+        let (base, dir, wt, remote) = delivery("done-rewrite");
+        git_in(&wt, &["push", "-u", "origin", "feat/login"]).expect("push");
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let run = |args: &[&str]| {
+            let all: Vec<&str> = id.iter().copied().chain(args.iter().copied()).collect();
+            git_in(&other, &all).expect("other");
+        };
+        run(&["merge", "--ff-only", "origin/feat/login"]);
+        run(&["push", "origin", "main"]);
+        git_in(&dir, &["fetch", "origin"]).expect("fetch the merge");
+        let main_before = git_in(&dir, &["rev-parse", "main"]).expect("rev-parse");
+        // the rewrite: main goes back to its first commit, loses a.txt and gets login.txt in a new commit
+        run(&["reset", "--hard", "HEAD~1"]);
+        run(&["rm", "-q", "a.txt"]);
+        run(&["checkout", "origin/feat/login", "--", "login.txt"]);
+        run(&["commit", "-m", "rewritten"]);
+        run(&["push", "--force", "origin", "main"]);
+        let repo = git2::Repository::open(&dir).expect("open");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = done_said(None, &mut idx, &repo, "t", &dir, "login").expect("done");
+        assert!(
+            said.contains("origin/main fue reescrito: su punta anterior"),
+            "{said}"
+        );
+        assert!(said.contains("rama feat/login borrada"), "{said}");
+        assert!(!has(&repo, "feat/login"), "{said}");
+        assert_eq!(
+            git_in(&dir, &["rev-parse", "main"]).expect("rev-parse"),
+            main_before,
+            "the local main moved"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A clone whose `main` stands 1 commit ahead of and 2 behind `origin/main`, with one untracked file, and a
+    /// worktree open (so no listing skips it). Returns `(base, main checkout)`.
+    fn diverged_base(name: &str) -> (PathBuf, PathBuf) {
+        let (base, dir, _wt, remote) = delivery(name);
+        let other = base.join("other");
+        git_in(&base, &["clone", &remote.to_string_lossy(), "other"]).expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "r1.txt");
+        commit(&orepo, &other, "r2.txt");
+        git_in(&other, &["push", "origin", "main"]).expect("push");
+        git_in(&dir, &["fetch", "origin"]).expect("fetch");
+        let repo = git2::Repository::open(&dir).expect("open");
+        commit(&repo, &dir, "local.txt");
+        fs::write(dir.join("nota.txt"), "n").expect("untracked");
+        (base, dir)
+    }
+
+    /// Wave 1 item 1.3 (BUG-141): `worktrees` and `janitor` name a base checkout apart from its remote and its
+    /// uncommitted files (`git status --porcelain` counts the untracked one); a clean clone equal to its remote
+    /// prints neither line.
+    #[test]
+    fn worktrees_and_janitor_name_the_base_checkout_apart_from_its_remote() {
+        let (base, dir) = diverged_base("lag-listing");
+        let arg = dir.to_string_lossy().into_owned();
+        let lag = "base: main local 1 commits por delante y 2 detrás de origin/main";
+        let dirty = "checkout base: 1 archivos sin commit";
+        let one = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        assert!(one.contains(lag), "{one}");
+        assert!(one.contains(dirty), "{one}");
+        let many = worktrees(None, Some(&arg), false, true, false).expect("worktrees --finish");
+        assert!(many.contains(lag), "{many}");
+        assert!(many.contains(dirty), "{many}");
+        let opts = JanitorOpts {
+            stale_days: 90,
+            ..JanitorOpts::default()
+        };
+        let jan = janitor(None, std::slice::from_ref(&arg), &opts).expect("janitor");
+        assert!(jan.out.contains(lag), "{}", jan.out);
+        assert!(jan.out.contains(dirty), "{}", jan.out);
+        let _ = fs::remove_dir_all(base);
+
+        let (base, dir, _wt, _remote) = delivery("lag-clean");
+        let arg = dir.to_string_lossy().into_owned();
+        let one = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        let many = worktrees(None, Some(&arg), false, true, false).expect("worktrees --finish");
+        let jan = janitor(None, std::slice::from_ref(&arg), &opts).expect("janitor");
+        for text in [&one, &many, &jan.out] {
+            assert!(!text.contains("base: main local"), "{text}");
+            assert!(!text.contains("checkout base:"), "{text}");
+        }
         let _ = fs::remove_dir_all(base);
     }
 
