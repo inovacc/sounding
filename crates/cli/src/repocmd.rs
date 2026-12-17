@@ -218,7 +218,7 @@ fn clone_target(
             target.display()
         );
     }
-    github::gitcli::clone(&plan, &target)?;
+    let upstream_warning = clone_plan(&plan, &target)?;
     let mut seen = ScanOutcome::default();
     store_read(
         idx,
@@ -227,8 +227,13 @@ fn clone_target(
         &mut seen,
     )?;
     let mut s = format!("{full} clonado en {}", target.display());
-    if plan.upstream.is_some() {
-        s.push_str(", con su upstream");
+    match (&plan.upstream, &upstream_warning) {
+        (_, Some(w)) => {
+            use std::fmt::Write as _;
+            let _ = write!(s, "; aviso: {w}");
+        }
+        (Some(_), None) => s.push_str(", con su upstream"),
+        (None, None) => {}
     }
     s.push_str(if seen.indexed > 0 {
         "; indexado"
@@ -236,6 +241,48 @@ fn clone_target(
         "; no se pudo indexar"
     });
     Ok(s)
+}
+
+/// Clones `plan` into `target`. For a fork, the parent is then added as `upstream` and fetched; when that fetch
+/// fails, the clone is kept and the reason comes back as a warning, so the repository is still indexed (BUG-170).
+///
+/// # Errors
+/// The clone itself failed.
+fn clone_plan(plan: &github::repo::ClonePlan, target: &Path) -> Result<Option<String>> {
+    let mut origin_only = plan.clone();
+    let upstream = origin_only.upstream.take();
+    github::gitcli::clone(&origin_only, target)?;
+    let Some(github::repo::RemoteAction::Add { name, url }) = upstream else {
+        return Ok(None);
+    };
+    // git's progress stays on the terminal; only its last error line is kept for the warning
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(target)
+        .args(["remote", "add", "-f", &name, &url])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    Ok(match out {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let reason = err
+                .lines()
+                .rev()
+                .find(|l| {
+                    l.trim_start().starts_with("error") || l.trim_start().starts_with("fatal")
+                })
+                .unwrap_or("git terminó con error")
+                .trim()
+                .to_owned();
+            Some(format!(
+                "{name} ({url}) no se pudo traer: {reason}; `git -C {} fetch {name}` lo intenta de nuevo",
+                target.display()
+            ))
+        }
+        Err(e) => Some(format!("{name} no se añadió: {e}")),
+    })
 }
 
 /// Resolve a GitHub organization login from a login or its organization URL.
@@ -274,6 +321,19 @@ pub fn organization_owner(input: &str) -> Result<String> {
 /// Existing indexed copies are left in place; occupied targets and per-repository failures are reported without
 /// overwriting anything. A truncated GitHub listing is refused before the first clone.
 pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<String> {
+    add_organization_counted(idx, input, dest).map(|(text, _)| text)
+}
+
+/// [`add_organization`], with the number of repositories that failed, so that the command line can end with a
+/// non-zero exit code after printing the whole report (BUG-170).
+///
+/// # Errors
+/// As [`add_organization`].
+pub fn add_organization_counted(
+    idx: &mut Index,
+    input: &str,
+    dest: &Path,
+) -> Result<(String, usize)> {
     let owner = organization_owner(input)?;
     let client = client()?;
     let listing = client
@@ -302,12 +362,15 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
         .filter(|repo| !repo.is_private)
         .collect();
     if public.is_empty() {
-        return Ok(format!(
-            "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
+        return Ok((
+            format!(
+                "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
+            ),
+            0,
         ));
     }
 
-    let mut added = Vec::new();
+    let mut added: Vec<String> = Vec::new();
     let mut already = Vec::new();
     let mut failures = Vec::new();
     for remote in public {
@@ -333,11 +396,14 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
         already.len(),
         failures.len(),
     );
-    for detail in already.into_iter().chain(failures) {
+    let failed = failures.len();
+    // a clone kept with a warning (its upstream could not be fetched) is named too
+    let warned = added.into_iter().filter(|a| a.contains("; aviso: "));
+    for detail in already.into_iter().chain(warned).chain(failures) {
         use std::fmt::Write as _;
         let _ = write!(output, "\n- {detail}");
     }
-    Ok(output)
+    Ok((output, failed))
 }
 
 /// What a move asks of GitHub; the real one is [`GithubTransfer`], the tests' is a fake.
@@ -713,6 +779,30 @@ mod tests {
         repo.remote("origin", origin).expect("origin");
         let snap = git::snapshot(root, git::ScanLimits::default()).expect("snapshot");
         idx.save_snapshot(&snap).expect("save");
+    }
+
+    #[test]
+    fn a_fork_whose_upstream_cannot_be_fetched_is_kept_cloned_with_a_warning() {
+        // BUG-170: atlassian/xalan-j, kibana and cdnjs were cloned, the upstream fetch failed, and the clone was
+        // neither indexed nor counted as cloned
+        let base = scratch("upstream-fails");
+        let source = base.join("source");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &source, "https://github.com/acme/source.git");
+        let plan = github::repo::ClonePlan {
+            clone_url: source.to_string_lossy().into_owned(),
+            directory: "fork".into(),
+            upstream: Some(github::repo::RemoteAction::Add {
+                name: "upstream".into(),
+                url: base.join("missing.git").to_string_lossy().into_owned(),
+            }),
+            default_branch: None,
+        };
+        let target = base.join("fork");
+        let warning = clone_plan(&plan, &target).expect("the clone stays");
+        assert!(target.join(".git").exists());
+        assert!(warning.is_some_and(|w| w.contains("upstream")));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
