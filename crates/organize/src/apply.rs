@@ -59,6 +59,8 @@ pub struct ProjectResult {
     pub refs_verified: usize,
     /// Refs that exist with another target: left as they are.
     pub conflicts: Vec<String>,
+    /// What a step left out on purpose (BUG-100: build output of a copy's uncommitted work), one line per step.
+    pub notes: Vec<String>,
     pub error: Option<String>,
     /// For a project that was not written: why.
     pub reason: Option<String>,
@@ -104,6 +106,7 @@ struct Stats {
     present: usize,
     verified: usize,
     conflicts: Vec<String>,
+    notes: Vec<String>,
     detail: String,
 }
 
@@ -313,6 +316,7 @@ fn apply_tracked(
             refs_present: 0,
             refs_verified: 0,
             conflicts: Vec::new(),
+            notes: Vec::new(),
             error: None,
             reason: None,
         };
@@ -412,6 +416,7 @@ impl Run<'_, '_> {
                 self.r.refs_present += stats.present;
                 self.r.refs_verified += stats.verified;
                 self.r.conflicts.extend(stats.conflicts);
+                self.r.notes.extend(stats.notes);
                 Ok(())
             }
             Err(Stop::Failed(e)) => {
@@ -1384,6 +1389,7 @@ fn import_refs_reftable(
             done.copied,
             done.already
         ),
+        ..Stats::default()
     })
 }
 
@@ -1429,7 +1435,8 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         }
         Err(e) => return Err(e),
     }
-    let (tree_id, files) = wip_tree(&src, workdir, &dst, &head.tree()?, &|p| dst.blob_path(p))?;
+    let (tree_id, files, left_out) =
+        wip_tree_report(&src, workdir, &dst, &head.tree()?, &|p| dst.blob_path(p))?;
     let mut stats = Stats::default();
     if tree_id == head.tree_id() {
         stats.detail = format!("{}: no hay commit", crate::plan::WIP_WITHOUT_CHANGES);
@@ -1453,6 +1460,11 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
     };
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = format!("{files} archivos sobre {}", head.id());
+    if !left_out.is_empty() {
+        let summary = left_out_summary(&left_out);
+        stats.detail = format!("{}; {summary}", stats.detail);
+        stats.notes.push(format!("{source}: {summary}"));
+    }
     Ok(stats)
 }
 
@@ -1464,7 +1476,11 @@ fn import_wip_without_head(
     workdir: &Path,
 ) -> Result<Stats, Stop> {
     let mut files = 0usize;
-    let tree_id = tree_of(dst, workdir, &mut files)?.ok_or("la carpeta no tiene archivos")?;
+    // BUG-100: with no HEAD there is no committed `.gitignore`; build output and huge files are still left out
+    let mut left_out = Some(Vec::new());
+    let tree_id = tree_of_in(dst, workdir, workdir, &mut files, &mut left_out)?
+        .ok_or("la carpeta no tiene archivos")?;
+    let left_out = left_out.unwrap_or_default();
     let sig = sounding_signature()?;
     let commit = dst.commit(
         None,
@@ -1484,11 +1500,28 @@ fn import_wip_without_head(
     verify_refs(dst, &wanted, &mut stats)?;
     stats.detail =
         format!("{files} archivos; el HEAD de la fuente no se puede leer, commit sin padre");
+    if !left_out.is_empty() {
+        let summary = left_out_summary(&left_out);
+        stats.detail = format!("{}; {summary}", stats.detail);
+        stats.notes.push(format!("{source}: {summary}"));
+    }
     Ok(stats)
 }
 
 /// A tree of the files under `dir` written into `dst`: no `.git`, none of the skipped folders, no empty folders.
 fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid>, Stop> {
+    tree_of_in(dst, dir, dir, files, &mut None)
+}
+
+/// [`tree_of`] below `root`. With `left_out` set, a file that is build output or over [`WIP_BIG`] stays out of the
+/// tree and its path relative to `root` is recorded there (BUG-100).
+fn tree_of_in(
+    dst: &Repository,
+    root: &Path,
+    dir: &Path,
+    files: &mut usize,
+    left_out: &mut Option<Vec<String>>,
+) -> Result<Option<Oid>, Stop> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
     entries.sort_by_key(fs::DirEntry::file_name);
     let mut builder = dst.treebuilder(None)?;
@@ -1505,11 +1538,23 @@ fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid
             if git::is_skipped(&name) {
                 continue;
             }
-            if let Some(sub) = tree_of(dst, &entry.path(), files)? {
+            if let Some(sub) = tree_of_in(dst, root, &entry.path(), files, left_out)? {
                 builder.insert(&name, sub, 0o040_000)?;
                 n += 1;
             }
         } else if ft.is_file() {
+            if let Some(out) = left_out.as_mut() {
+                let rel = entry
+                    .path()
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let len = entry.metadata().map_or(0, |m| m.len());
+                if !rel.is_empty() && is_build_output(&rel, len) {
+                    out.push(rel);
+                    continue;
+                }
+            }
             let blob = dst.blob_path(&entry.path())?;
             builder.insert(&name, blob, 0o100_644)?;
             *files += 1;
@@ -1573,6 +1618,200 @@ pub(crate) fn wip_tree(
     head_tree: &git2::Tree<'_>,
     blob: &dyn Fn(&Path) -> Result<Oid, git2::Error>,
 ) -> Result<(Oid, usize), git2::Error> {
+    wip_tree_report(src, workdir, dst, head_tree, blob).map(|(id, files, _)| (id, files))
+}
+
+/// Largest untracked file a wip commit carries (BUG-100).
+const WIP_BIG: u64 = 100 * 1024 * 1024;
+
+/// Whether an untracked file of `len` bytes at `rel` is build output or too big to carry in a wip commit: a folder
+/// or an extension [`crate::keep::regenerable`] knows, a `.exe`, `.dll` or `.jar`, or a file over [`WIP_BIG`].
+fn is_build_output(rel: &str, len: u64) -> bool {
+    len > WIP_BIG
+        || crate::keep::regenerable(rel)
+        || Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                ["exe", "dll", "jar"]
+                    .iter()
+                    .any(|x| e.eq_ignore_ascii_case(x))
+            })
+}
+
+/// What the step says about the paths a wip tree left out: how many, and at most eight names (a folder once, as
+/// `dist/`), then how many more.
+fn left_out_summary(paths: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for p in paths {
+        let n = p
+            .split_once('/')
+            .map_or_else(|| p.clone(), |(top, _)| format!("{top}/"));
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
+    let mut s = format!("fuera: {} ({}", paths.len(), shown.join(", "));
+    if names.len() > 8 {
+        s.push_str(&format!(", y {} más", names.len() - 8));
+    }
+    s.push(')');
+    s
+}
+
+/// One line of a `.gitignore`.
+struct IgnoreRule {
+    negate: bool,
+    dir_only: bool,
+    anchored: bool,
+    segs: Vec<String>,
+}
+
+fn parse_ignore(text: &str) -> Vec<IgnoreRule> {
+    text.lines()
+        .filter_map(|line| {
+            let mut l = line.trim_end().to_owned();
+            if l.is_empty() || l.starts_with('#') {
+                return None;
+            }
+            let negate = l.starts_with('!');
+            if negate {
+                l.remove(0);
+            }
+            if l.starts_with("\\#") || l.starts_with("\\!") {
+                l.remove(0);
+            }
+            let dir_only = l.ends_with('/');
+            let body = l.trim_end_matches('/');
+            if body.is_empty() {
+                return None;
+            }
+            let anchored = body.contains('/');
+            let body = body.trim_start_matches('/');
+            Some(IgnoreRule {
+                negate,
+                dir_only,
+                anchored,
+                segs: body.split('/').map(str::to_owned).collect(),
+            })
+        })
+        .collect()
+}
+
+impl IgnoreRule {
+    /// Whether the rule matches `parts`, a path below the folder the `.gitignore` is in.
+    fn matches(&self, parts: &[&str], is_dir: bool) -> bool {
+        if self.dir_only && !is_dir {
+            return false;
+        }
+        if self.anchored {
+            seg_match(&self.segs, parts)
+        } else {
+            parts
+                .last()
+                .zip(self.segs.first())
+                .is_some_and(|(name, pat)| glob(pat, name))
+        }
+    }
+}
+
+/// `pat`, a path split in segments with `**` for any number of them, against `parts`.
+fn seg_match(pat: &[String], parts: &[&str]) -> bool {
+    match pat.split_first() {
+        None => parts.is_empty(),
+        Some((p, rest)) if p == "**" => (0..=parts.len()).any(|k| seg_match(rest, &parts[k..])),
+        Some((p, rest)) => parts
+            .split_first()
+            .is_some_and(|(head, tail)| glob(p, head) && seg_match(rest, tail)),
+    }
+}
+
+/// `*` and `?` within one name; a backslash makes the next character literal. Character classes are not read.
+fn glob(pat: &str, name: &str) -> bool {
+    fn go(p: &[char], t: &[char]) -> bool {
+        match p.split_first() {
+            None => t.is_empty(),
+            Some((&'*', rest)) => (0..=t.len()).any(|k| go(rest, &t[k..])),
+            Some((&'?', rest)) => t.split_first().is_some_and(|(_, tail)| go(rest, tail)),
+            Some((&'\\', rest)) if !rest.is_empty() => {
+                t.first() == Some(&rest[0]) && go(&rest[1..], &t[1..])
+            }
+            Some((c, rest)) => t.first() == Some(c) && go(rest, t.get(1..).unwrap_or_default()),
+        }
+    }
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = name.chars().collect();
+    go(&p, &t)
+}
+
+/// The `.gitignore` files committed in a head tree, read when first needed.
+struct HeadIgnore<'a, 'b> {
+    repo: &'a Repository,
+    tree: &'a git2::Tree<'b>,
+    files: BTreeMap<String, Vec<IgnoreRule>>,
+}
+
+impl HeadIgnore<'_, '_> {
+    fn load(&mut self, dir: &str) {
+        if self.files.contains_key(dir) {
+            return;
+        }
+        let path = if dir.is_empty() {
+            ".gitignore".to_owned()
+        } else {
+            format!("{dir}/.gitignore")
+        };
+        let rules = self
+            .tree
+            .get_path(Path::new(&path))
+            .ok()
+            .and_then(|e| self.repo.find_blob(e.id()).ok())
+            .map(|b| parse_ignore(&String::from_utf8_lossy(b.content())))
+            .unwrap_or_default();
+        self.files.insert(dir.to_owned(), rules);
+    }
+
+    /// Whether the `.gitignore` files of the head, the root one and those of the folders on the way, ignore `rel`
+    /// or a folder above it. The last matching rule of a path wins, as git reads them.
+    fn is_ignored(&mut self, rel: &str) -> bool {
+        let parts: Vec<&str> = rel.split('/').collect();
+        for n in 1..=parts.len() {
+            let is_dir = n < parts.len();
+            let mut ignored = false;
+            for d in 0..n {
+                let dir = parts[..d].join("/");
+                self.load(&dir);
+                for rule in self.files.get(&dir).into_iter().flatten() {
+                    if rule.matches(&parts[d..n], is_dir) {
+                        ignored = !rule.negate;
+                    }
+                }
+            }
+            if ignored {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// [`wip_tree`] and the paths it left out (BUG-100): an untracked file, one the head's tree does not hold, stays
+/// out when the head's own `.gitignore` ignores it, when it is build output or when it is over [`WIP_BIG`]. A
+/// tracked file that changed is always carried.
+pub(crate) fn wip_tree_report(
+    src: &Repository,
+    workdir: &Path,
+    dst: &Repository,
+    head_tree: &git2::Tree<'_>,
+    blob: &dyn Fn(&Path) -> Result<Oid, git2::Error>,
+) -> Result<(Oid, usize, Vec<String>), git2::Error> {
+    let mut ignore = HeadIgnore {
+        repo: src,
+        tree: head_tree,
+        files: BTreeMap::new(),
+    };
+    let mut left_out: Vec<String> = Vec::new();
     let mut tree_index = git2::Index::new()?;
     tree_index.read_tree(head_tree)?;
     let mut opts = StatusOptions::new();
@@ -1626,6 +1865,12 @@ pub(crate) fn wip_tree(
         if !meta.is_file() {
             continue;
         }
+        if tree_index.get_path(Path::new(rel), 0).is_none()
+            && (is_build_output(rel, meta.len()) || ignore.is_ignored(rel))
+        {
+            left_out.push(rel.to_owned());
+            continue;
+        }
         let id = blob(&full)?;
         let mode = tree_index
             .get_path(Path::new(rel), 0)
@@ -1647,5 +1892,5 @@ pub(crate) fn wip_tree(
         files += 1;
     }
     let tree_id = tree_index.write_tree_to(dst)?;
-    Ok((tree_id, files))
+    Ok((tree_id, files, left_out))
 }

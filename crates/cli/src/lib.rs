@@ -2282,6 +2282,9 @@ fn execute(cli: Cli) -> Result<()> {
                         for c in &p.conflicts {
                             println!("  {c}");
                         }
+                        for note in &p.notes {
+                            println!("  {note}");
+                        }
                     }
                 }
                 if outcome
@@ -2510,6 +2513,9 @@ fn execute(cli: Cli) -> Result<()> {
                 );
                 for c in &p.conflicts {
                     println!("  conflicto: {c}");
+                }
+                for note in &p.notes {
+                    println!("  {note}");
                 }
                 if let Some(e) = &p.error {
                     failed += 1;
