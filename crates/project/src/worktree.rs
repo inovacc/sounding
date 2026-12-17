@@ -878,12 +878,20 @@ fn ignored_work(dir: &Path) -> Option<Vec<String>> {
     })
 }
 
-/// Moves this worktree's ignored analytics into the main repository, then removes only known, ignored build outputs.
-/// The destination is unique per git worktree; a collision or a link is kept for a person to resolve.
-fn preserve_analytics_and_clean_build_outputs(
-    repo: &Repository,
-    f: &Feature,
-) -> Result<(), ProjectError> {
+/// What [`apply_cleanup`] will do with a worktree's folder: where its ignored analytics go, and which known build
+/// outputs it removes. Decided by [`plan_cleanup`] on the folder at its own path, before anything is touched.
+struct Cleanup {
+    /// `<main>/.scripts/analytics/<f.name>`, when the worktree has an ignored `.scripts` to archive.
+    archive: Option<PathBuf>,
+    /// The known build outputs present and ignored, each with whether it is a folder.
+    outputs: Vec<(&'static str, bool)>,
+}
+
+/// Decides, reading only, what [`apply_cleanup`] will do: the worktree's ignored analytics are moved into the main
+/// repository and only known, ignored build outputs are removed. The destination is unique per git worktree
+/// (`<main>/.scripts/analytics/<f.name>`); a collision or a link is kept for a person to resolve. It reads the folder
+/// at `f.path`, where git still knows it as this worktree, so it runs before [`remove_checkout`] renames it aside.
+fn plan_cleanup(repo: &Repository, f: &Feature) -> Result<Cleanup, ProjectError> {
     let checkout = Repository::open(&f.path).map_err(|_| {
         ProjectError::WorktreeKept(format!(
             "no se pudo leer {}: el worktree se queda",
@@ -891,6 +899,7 @@ fn preserve_analytics_and_clean_build_outputs(
         ))
     })?;
 
+    let mut archive = None;
     let scripts = f.path.join(".scripts");
     // a `.scripts` the repository versions is part of the branch, which the remote holds: nothing to archive. An
     // ignored file beside the versioned ones is still caught by `ignored_work` (BUG-151)
@@ -915,27 +924,15 @@ fn preserve_analytics_and_clean_build_outputs(
             )
         })?;
         let scripts_root = root.join(".scripts");
-        if std::fs::symlink_metadata(&scripts_root).is_ok() && !is_real_dir(&scripts_root) {
-            return Err(ProjectError::WorktreeKept(format!(
-                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
-                scripts_root.display()
-            )));
-        }
-        std::fs::create_dir_all(&scripts_root).map_err(|source| ProjectError::Io {
-            path: scripts_root.clone(),
-            source,
-        })?;
         let analytics_root = scripts_root.join("analytics");
-        if std::fs::symlink_metadata(&analytics_root).is_ok() && !is_real_dir(&analytics_root) {
-            return Err(ProjectError::WorktreeKept(format!(
-                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
-                analytics_root.display()
-            )));
+        for folder in [&scripts_root, &analytics_root] {
+            if std::fs::symlink_metadata(folder).is_ok() && !is_real_dir(folder) {
+                return Err(ProjectError::WorktreeKept(format!(
+                    "{} no es una carpeta segura para archivar analítica; el worktree se queda",
+                    folder.display()
+                )));
+            }
         }
-        std::fs::create_dir_all(&analytics_root).map_err(|source| ProjectError::Io {
-            path: analytics_root.clone(),
-            source,
-        })?;
         let destination = analytics_root.join(&f.name);
         if std::fs::symlink_metadata(&destination).is_ok() {
             return Err(ProjectError::WorktreeKept(format!(
@@ -943,17 +940,15 @@ fn preserve_analytics_and_clean_build_outputs(
                 destination.display()
             )));
         }
-        std::fs::rename(&scripts, &destination).map_err(|source| ProjectError::Io {
-            path: scripts,
-            source,
-        })?;
+        archive = Some(destination);
     }
 
+    let mut outputs = Vec::new();
     for relative in SOUNDING_BUILD_OUTPUTS {
         let output = f.path.join(relative);
-        if std::fs::symlink_metadata(&output).is_err() {
+        let Ok(metadata) = std::fs::symlink_metadata(&output) else {
             continue;
-        }
+        };
         if !checkout
             .status_should_ignore(Path::new(relative))
             .unwrap_or(false)
@@ -963,10 +958,6 @@ fn preserve_analytics_and_clean_build_outputs(
                 output.display()
             )));
         }
-        let metadata = std::fs::symlink_metadata(&output).map_err(|source| ProjectError::Io {
-            path: output.clone(),
-            source,
-        })?;
         if metadata.is_dir() {
             if !is_real_dir(&output) {
                 return Err(ProjectError::WorktreeKept(format!(
@@ -974,24 +965,49 @@ fn preserve_analytics_and_clean_build_outputs(
                     output.display()
                 )));
             }
-            std::fs::remove_dir_all(&output).map_err(|source| ProjectError::Io {
-                path: output,
-                source,
-            })?;
+            outputs.push((relative, true));
         } else if metadata.is_file()
             && !metadata.file_type().is_symlink()
             && !is_reparse_point(&metadata)
         {
-            std::fs::remove_file(&output).map_err(|source| ProjectError::Io {
-                path: output,
-                source,
-            })?;
+            outputs.push((relative, false));
         } else {
             return Err(ProjectError::WorktreeKept(format!(
                 "{} no es un archivo o carpeta segura de compilación; el worktree se queda",
                 output.display()
             )));
         }
+    }
+    Ok(Cleanup { archive, outputs })
+}
+
+/// Does what [`plan_cleanup`] decided, in `dir`: the worktree's folder after [`remove_checkout`] renamed it aside
+/// (proving no process holds it), or the folder itself when no aside name could be made.
+fn apply_cleanup(c: &Cleanup, dir: &Path) -> Result<(), ProjectError> {
+    if let Some(destination) = &c.archive {
+        if let Some(analytics_root) = destination.parent() {
+            std::fs::create_dir_all(analytics_root).map_err(|source| ProjectError::Io {
+                path: analytics_root.to_path_buf(),
+                source,
+            })?;
+        }
+        let scripts = dir.join(".scripts");
+        std::fs::rename(&scripts, destination).map_err(|source| ProjectError::Io {
+            path: scripts,
+            source,
+        })?;
+    }
+    for (relative, is_dir) in &c.outputs {
+        let output = dir.join(relative);
+        let removed = if *is_dir {
+            std::fs::remove_dir_all(&output)
+        } else {
+            std::fs::remove_file(&output)
+        };
+        removed.map_err(|source| ProjectError::Io {
+            path: output,
+            source,
+        })?;
     }
     Ok(())
 }
@@ -1187,6 +1203,10 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 }
 
 /// Removes the folder of `f` (when it still exists) and its worktree record. The caller has checked [`keep_reason`].
+/// The order is: rename the folder aside first ([`rename_aside`]; a holder refuses it and nothing was touched,
+/// [`ProjectError::Held`]), then archive the analytics and clean build outputs from the renamed folder, then delete
+/// it; on any failure after the rename the folder is renamed back ([`rename_back`]).
+///
 /// The folder goes only when [`foreign_checkout`] finds nothing against it, checked here again just before the
 /// removal; `remove_dir_all` removes a link inside the folder as a link and does not enter it. The record is pruned
 /// without libgit2's working-tree flag, so git removes no folder of its own accord.
@@ -1215,54 +1235,93 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         if let Some(why) = keep_reason(&as_it_is_now) {
             return Err(ProjectError::WorktreeKept(why));
         }
-        preserve_analytics_and_clean_build_outputs(repo, f)?;
-        delete_folder(&f.path)?;
+        // decided on the folder where git still knows it as this worktree, before anything is touched
+        let cleanup = plan_cleanup(repo, f)?;
+        leave_folder(repo, &f.path);
+        // nothing is archived, cleaned or deleted in place: only from the renamed folder, and any failure puts it back
+        let aside = rename_aside(&f.path)?;
+        if let Err(e) = apply_cleanup(&cleanup, &aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
+        }
+        if let Err(e) = remove_all(&aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
+        }
     }
     let wt = repo.find_worktree(&f.name)?;
     wt.prune(None)?;
     Ok(())
 }
 
-/// Deletes the folder `path` after proving it can go (BUG-73): the folder is first renamed to a sibling name in the
-/// same parent (never another drive), which a process that holds the folder (a working directory, an open file)
-/// refuses; that refusal stops here with nothing deleted ([`ProjectError::Held`]). Only then are the contents
-/// deleted, from the renamed folder. When the deletion fails part way the folder is renamed back to its name, so the
-/// worktree record still points at it.
-fn delete_folder(path: &Path) -> Result<(), ProjectError> {
+/// Proves the folder `path` can go (BUG-73) by renaming it to a sibling name in the same parent (never another
+/// drive): a process that holds the folder (a working directory, an open file) refuses the rename, and that refusal
+/// stops [`remove_checkout`] before anything was touched ([`ProjectError::Held`]). Returns the renamed folder. When
+/// no free aside name can be made (no parent, or every name tried is taken) nothing is touched and the folder stays
+/// ([`ProjectError::WorktreeKept`]): the folder is never cleaned or deleted in place.
+fn rename_aside(path: &Path) -> Result<PathBuf, ProjectError> {
+    const TRIES: u32 = 100;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return remove_all(path);
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} no tiene carpeta padre donde apartarla: no se tocó nada",
+            path.display()
+        )));
     };
-    let aside = parent.join(format!(
+    let base = format!(
         ".{}.sounding-removing-{}",
         name.to_string_lossy(),
         std::process::id()
-    ));
-    if aside.exists() {
-        return remove_all(path);
+    );
+    let Some(aside) = (0..TRIES)
+        .map(|n| {
+            if n == 0 {
+                parent.join(&base)
+            } else {
+                parent.join(format!("{base}-{n}"))
+            }
+        })
+        .find(|p| !p.exists())
+    else {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{}: los {TRIES} nombres para apartarla ya existen junto a ella: no se tocó nada",
+            path.display()
+        )));
+    };
+    std::fs::rename(path, &aside).map_err(|e| ProjectError::Held {
+        path: path.to_path_buf(),
+        holders: crate::holders::describe(&crate::holders::holders(path)),
+        why: e.to_string(),
+    })?;
+    Ok(aside)
+}
+
+/// Moves Sounding's own working directory out of `folder` (when it is that folder or inside it) to the main
+/// repository's workdir, so Sounding itself never holds the folder it is about to remove. Best effort.
+fn leave_folder(repo: &Repository, folder: &Path) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    if !cwd.starts_with(folder) {
+        return;
     }
-    if let Err(e) = std::fs::rename(path, &aside) {
-        return Err(ProjectError::Held {
-            path: path.to_path_buf(),
-            why: e.to_string(),
-        });
+    if let Some(home) = repo.workdir() {
+        let _ = std::env::set_current_dir(home);
     }
-    if let Err(e) = remove_all(&aside) {
-        // undo the rename: the folder keeps its own name with whatever was not deleted
-        if let Err(back) = std::fs::rename(&aside, path) {
-            return Err(ProjectError::Io {
-                path: aside,
-                source: std::io::Error::new(
-                    back.kind(),
-                    format!(
-                        "no se pudo devolver la carpeta a {}: {back}",
-                        path.display()
-                    ),
-                ),
-            });
-        }
-        return Err(e);
-    }
-    Ok(())
+}
+
+/// Undoes [`rename_aside`]: the folder keeps its own name with whatever was not deleted, so the worktree record
+/// still points at it.
+fn rename_back(aside: &Path, path: &Path) -> Result<(), ProjectError> {
+    std::fs::rename(aside, path).map_err(|back| ProjectError::Io {
+        path: aside.to_path_buf(),
+        source: std::io::Error::new(
+            back.kind(),
+            format!(
+                "no se pudo devolver la carpeta a {}: {back}",
+                path.display()
+            ),
+        ),
+    })
 }
 
 fn remove_all(path: &Path) -> Result<(), ProjectError> {
@@ -1282,9 +1341,11 @@ fn clear_leftover(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
             f.path.display()
         )));
     }
+    leave_folder(repo, &f.path);
     if let Err(e) = std::fs::remove_dir_all(&f.path) {
         return Err(ProjectError::LeftoverHeld {
             path: f.path.clone(),
+            holders: crate::holders::describe(&crate::holders::holders(&f.path)),
             why: e.to_string(),
         });
     }
@@ -1306,6 +1367,10 @@ pub struct Done {
     pub kept: Vec<String>,
     /// No worktree answered to the name: only its branch was judged (an earlier `--done` removed the folder).
     pub branch_only: bool,
+    /// A process holds the folder: nothing was deleted, and the folder, its record and its branch stay (BUG-150 a).
+    pub held: bool,
+    /// The worktree's branch, when it has one.
+    pub branch: Option<String>,
 }
 
 /// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
@@ -1330,6 +1395,8 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: false,
+        held: false,
+        branch: f.branch.clone(),
     };
     if f.leftover {
         match remove_checkout(repo, f) {
@@ -1337,7 +1404,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
                 out.removed_folder = true;
                 out.cleared_leftover = true;
             }
-            Err(e @ (ProjectError::LeftoverHeld { .. } | ProjectError::WorktreeKept(_))) => {
+            Err(e @ ProjectError::LeftoverHeld { .. }) => {
+                out.held = true;
+                out.kept.push(e.to_string());
+            }
+            Err(e @ ProjectError::WorktreeKept(_)) => {
                 out.kept.push(e.to_string());
             }
             Err(e) => return Err(e),
@@ -1363,6 +1434,7 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         }
         // a process holds the folder: nothing was deleted
         Err(e @ ProjectError::Held { .. }) => {
+            out.held = true;
             out.kept.push(e.to_string());
             return Ok(out);
         }
@@ -1439,6 +1511,8 @@ fn done_branch_only(repo: &Repository, name: &str) -> Result<Done, ProjectError>
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: true,
+        held: false,
+        branch: Some(branch.clone()),
     };
     if merged {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;
@@ -2832,6 +2906,102 @@ mod tests {
         drop(handle);
         let d = done(&repo, "busy").expect("done");
         assert!(d.removed_folder, "once released it goes: {d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_folder_keeps_its_scripts_and_build_output_and_archives_nothing() {
+        let base = scratch("held-scripts");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "held-a", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", ".scripts/\n/ui/dist/\n");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/note.txt"), "note\n").expect("note");
+        fs::create_dir_all(f.path.join("ui/dist")).expect("dist dir");
+        fs::write(f.path.join("ui/dist/index.html"), "<html>\n").expect("dist file");
+        // the folder itself is held, like a process whose working directory it is
+        let handle = hold(&f.path, true);
+
+        let d = done(&repo, "held-a").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(!d.cleared_leftover && !d.branch_only, "{d:#?}");
+        assert!(d.kept[0].contains("no se borró nada"), "{d:#?}");
+        assert!(
+            f.path.join(".scripts/note.txt").is_file(),
+            "scripts untouched"
+        );
+        assert!(
+            f.path.join("ui/dist/index.html").is_file(),
+            "build output untouched"
+        );
+        assert!(
+            !dir.join(".scripts/analytics").join(&f.name).exists(),
+            "nothing archived"
+        );
+
+        drop(handle);
+        let d = done(&repo, "held-a").expect("done");
+        assert!(d.removed_folder, "once released it goes: {d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("note.txt")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_taken_aside_name_moves_to_the_next_one_and_leaves_it_alone() {
+        let base = scratch("aside-taken");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "aside-a", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", ".scripts/\n");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/note.txt"), "note\n").expect("note");
+        // the first aside name is already there, with something of someone else's in it
+        let taken = root.join(format!(
+            ".{}.sounding-removing-{}",
+            f.name,
+            std::process::id()
+        ));
+        fs::create_dir_all(&taken).expect("taken");
+        fs::write(taken.join("other.txt"), "other\n").expect("other");
+
+        // held: the next name is refused too, and nothing is archived or cleaned in place
+        let handle = hold(&f.path, true);
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(
+            f.path.join(".scripts/note.txt").is_file(),
+            "scripts untouched"
+        );
+        assert!(
+            !dir.join(".scripts/analytics").join(&f.name).exists(),
+            "nothing archived"
+        );
+        drop(handle);
+
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("note.txt")
+                .is_file()
+        );
+        assert!(
+            taken.join("other.txt").is_file(),
+            "the taken name is left alone"
+        );
         let _ = fs::remove_dir_all(base);
     }
 

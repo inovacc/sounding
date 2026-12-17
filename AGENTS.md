@@ -6,7 +6,7 @@ with Lumi, the in-app assistant. What it does for a person is in [`README.md`](R
 
 ## Layout
 
-A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the one `allow` is the console attach in `crates/app/src/console.rs`:
+A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
 
 - `crates/domain`: pure types (commits, diffs, insights);
 - `crates/git`: the read-only git reader (libgit2);
