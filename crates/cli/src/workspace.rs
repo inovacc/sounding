@@ -94,10 +94,18 @@ pub fn resolve_repo_known(
     if elsewhere.is_empty() {
         return Err(err);
     }
+    // the move is named only for an organization the home already holds: another one does not belong there (live
+    // check of #132: atlassian/twg-cli was told to move into B:\platform)
+    if home.join(org).is_dir() {
+        bail!(
+            "{err:#}; el índice lo tiene en {}: `sounding move <carpeta> --dest {}` lo trae a tu carpeta de proyectos",
+            elsewhere.join(", "),
+            home.display()
+        )
+    }
     bail!(
-        "{err:#}; el índice lo tiene en {}: `sounding move <carpeta> --dest {}` lo trae a tu carpeta de proyectos",
-        elsewhere.join(", "),
-        home.display()
+        "{err:#}; el índice lo tiene en {}, fuera de tu carpeta de proyectos, donde {org} no tiene sitio",
+        elsewhere.join(", ")
     )
 }
 
@@ -869,9 +877,16 @@ fn fetch_origin(dir: &Path) -> Option<String> {
     if !has_origin {
         return None;
     }
-    git_in(dir, &["fetch", "origin"])
-        .err()
-        .map(|e| format!("aviso: no se pudo traer origin: {e:#}"))
+    // --prune: a branch merged and deleted on GitHub stops counting as open (BUG-159)
+    if let Err(e) = git_in(dir, &["fetch", "--prune", "origin"]) {
+        return Some(format!("aviso: no se pudo traer origin: {e:#}"));
+    }
+    // origin/HEAD follows the remote's default branch, which a fetch never moves (BUG-163); when the remote does not
+    // say it (an empty repository), the fetch still counts and only a warning is printed
+    if let Err(e) = git_in(dir, &["remote", "set-head", "origin", "--auto"]) {
+        eprintln!("aviso: no se pudo leer la rama por defecto de origin: {e:#}");
+    }
+    None
 }
 
 /// How far the local branch `base` stands from `origin/<base>`, when they differ; `None` when equal, when either is
@@ -2233,12 +2248,46 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_prunes_deleted_branches_and_follows_the_remotes_default_branch() {
+        // BUG-159: a branch merged and deleted on GitHub kept origin/<branch> until a fetch with prune
+        // BUG-163: origin/HEAD kept naming monorepo after the default branch on GitHub became main
+        let (base, dir, _wt, remote) = delivery("fetch-follow");
+        git_in(&dir, &["push", "origin", "main:gone-later", "main:trunk"]).expect("push");
+        git_in(&dir, &["fetch", "origin"]).expect("first fetch");
+        assert!(
+            git_in(
+                &dir,
+                &["rev-parse", "--verify", "refs/remotes/origin/gone-later"]
+            )
+            .is_ok()
+        );
+        git_in(&remote, &["branch", "-D", "gone-later"]).expect("deleted on the remote");
+        git_in(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]).expect("default moved");
+        assert_eq!(fetch_origin(&dir), None, "the fetch itself works");
+        assert!(
+            git_in(
+                &dir,
+                &["rev-parse", "--verify", "refs/remotes/origin/gone-later"]
+            )
+            .is_err(),
+            "the deleted branch is pruned"
+        );
+        assert_eq!(
+            git_in(&dir, &["symbolic-ref", "refs/remotes/origin/HEAD"])
+                .expect("origin/HEAD")
+                .trim(),
+            "refs/remotes/origin/trunk"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn an_org_repo_outside_the_home_is_named_where_the_index_has_it() {
         // BUG-162: `--repo inovacc/notch` said only «no existe B:\platform\inovacc\notch» while the index knew
         // D:\repos\inovacc\notch
         let base = scratch("repo-hint");
         let home = base.join("home");
-        fs::create_dir_all(&home).expect("home");
+        fs::create_dir_all(home.join("inovacc")).expect("home with its organization");
         let elsewhere = base.join("repos").join("inovacc").join("notch");
         let r = init(&elsewhere, "main");
         commit(&r, &elsewhere, "a.txt");
@@ -2255,6 +2304,22 @@ mod tests {
         // one the index does not know keeps the plain answer
         let err = resolve_repo_known(&idx, Some(&home), Some("inovacc/other")).expect_err("absent");
         assert!(!format!("{err:#}").contains("sounding move"));
+        // an organization the home does not hold is named where it is, and no move into the home is suggested
+        let foreign = base.join("repos").join("acme").join("tool");
+        let r = init(&foreign, "main");
+        commit(&r, &foreign, "a.txt");
+        r.remote("origin", "https://github.com/acme/tool")
+            .expect("origin");
+        let snap = git::snapshot(&foreign, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&snap).expect("save");
+        let text = format!(
+            "{:#}",
+            resolve_repo_known(&idx, Some(&home), Some("acme/tool")).expect_err("outside")
+        );
+        assert!(
+            text.contains(&foreign.display().to_string()) && !text.contains("sounding move"),
+            "{text}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
