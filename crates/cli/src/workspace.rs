@@ -71,9 +71,12 @@ pub fn resolve_repo_known(
     ) else {
         return Err(err);
     };
-    let elsewhere: Vec<String> = idx
-        .repositories()
-        .unwrap_or_default()
+    // Codex review of #132: an index that cannot be read is said, not taken as «not there»
+    let rows = match idx.repositories() {
+        Ok(rows) => rows,
+        Err(e) => bail!("{err:#}; el índice no se pudo leer para buscarlo: {e}"),
+    };
+    let elsewhere: Vec<String> = rows
         .into_iter()
         .filter(|r| r.linked_worktree != Some(true) && Path::new(&r.root).is_dir())
         .filter(|r| {
