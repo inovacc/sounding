@@ -1409,7 +1409,11 @@ pub fn land(
                     .and_then(|r| r.url().map(str::to_owned));
                 match origin {
                     None => return Ok(Err(format!("se salta {label}: no tiene origin"))),
-                    Some(u) if !u.contains("github.com") => {
+                    // the host as the origin parser reads it (https and scp-like ssh), never a substring of the URL
+                    Some(u)
+                        if domain::origin::normalize_origin(&u)
+                            .is_none_or(|k| k.host != "github.com") =>
+                    {
                         return Ok(Err(format!(
                             "se salta {label}: su origin no está en GitHub ({u})"
                         )));
@@ -3389,11 +3393,13 @@ mod tests {
         let b = org.join("b-file");
         let rb = init(&b, "main");
         commit(&rb, &b, "b.txt");
-        rb.remote("origin", &a.to_string_lossy()).expect("origin b");
+        // Codex review of #127: a host that only contains «github.com» is not GitHub
+        rb.remote("origin", "https://github.com.evil.example/acme/b-file.git")
+            .expect("origin b");
         let c = org.join("c-gh");
         let rc = init(&c, "main");
         commit(&rc, &c, "c.txt");
-        rc.remote("origin", "https://github.com/acme/c-gh.git")
+        rc.remote("origin", "git@github.com:acme/c-gh.git")
             .expect("origin c");
         home
     }
