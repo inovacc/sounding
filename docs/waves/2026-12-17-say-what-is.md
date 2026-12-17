@@ -149,13 +149,14 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | `S-before` (d260522): `S status B:\platform\inovacc-core\warden` → `1	1	crates/safe` (exit 0); git itself in warden: `git status --porcelain` prints nothing, `git submodule status --recursive` reads `crates/safe/upstream` at 9b4632a8. Falsification: pending | - | - | open |
+| 2.1 | `S-before` (d260522): `S status B:\platform\inovacc-core\warden` → `1	1	crates/safe` (exit 0); git itself in warden: `git status --porcelain` prints nothing, `git submodule status --recursive` reads `crates/safe/upstream` at 9b4632a8. Falsification (experimental builds, reverted): libgit2's delta is «Modified crates/safe old=78251b48… new=78251b48…» (equal ids, `carried=false` before the change); opening `crates/safe/upstream` with owner validation on → «Err(Owner, … is not owned by current user)»; (a) owner guard held through `worktree_diff` → `status` prints nothing; (b) `carried` applied, guard not held → `status` prints nothing; (c) with the guard held, `upstream` opens. Cause: inside the diff libgit2 opens the nested submodule with validation on, fails on its owner and reports the parent gitlink as Modified at its recorded commit; `worktree_diff` counted it where `dirty_count` drops it | `crates/git/src/lib.rs:1535` `worktree_diff_leaves_out_a_submodule_at_its_recorded_commit_with_a_change_of_its_own` · yes («the change is the submodule's own, listed: ["mod"]») | - | built |
 | 2.2 | `S feature x --repo B:\platform --kind docs --check` → «error: repository path 'B:/platform' is not owned by current user; class=Config (7); code=Owner (-36)» (exit 1) | - | - | open |
 
 **Amendments to wave 2**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-17 | 2.1's change is only `worktree_diff` applying `carried` (7834992); no «no se pudo leer el submódulo» line, no `update_base` line; the expected After line becomes: `S status B:\platform\inovacc-core\warden` prints no line `crates/safe` (as `git status --porcelain`, which prints nothing) | The falsification (Before cell) shows the owner refusal happens only inside libgit2's diff, where validation is back on; Sounding's own open, under its guard, reads `crates/safe/upstream`. A line for an unreadable submodule would have no case that triggers it on this machine, so it is not written; the ownership itself stays the operator's (decision 9) |
 
 ### Wave 3: a long command says nothing while it runs
 
