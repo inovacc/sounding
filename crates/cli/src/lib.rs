@@ -1936,12 +1936,19 @@ fn execute(cli: Cli) -> Result<()> {
             json,
         } => {
             if remote {
-                let answer = if apply {
-                    remote::apply(&repo, &org, json)
-                } else {
-                    remote::run(&repo, &org, json)
-                };
-                println!("{}", answer.map_err(anyhow::Error::msg)?);
+                if apply {
+                    println!(
+                        "{}",
+                        remote::apply(&repo, &org, json).map_err(anyhow::Error::msg)?
+                    );
+                    return Ok(());
+                }
+                let (text, failed) = remote::run(&repo, &org, json).map_err(anyhow::Error::msg)?;
+                println!("{text}");
+                // the inventory names each repository it could not read; the exit code says there was one (BUG-166)
+                if failed > 0 {
+                    anyhow::bail!("{failed} repositorios no se pudieron leer");
+                }
                 return Ok(());
             }
             let home = newproject::home(&db, None).ok();
