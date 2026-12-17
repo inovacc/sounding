@@ -276,7 +276,7 @@ outside this machine unless a wave says so.
 * **Done-signal:** after `janitor --sweep --worktrees` the count is the number of worktrees the call removed, the tables are those of the repository as the call left it, and a checked-out branch is listed as in use; checked by the three proofs.
 * **Real data:** scratch homes of `inovacc/sounding`, one per run. No item reads live data.
 * **Needs the operator:** nothing
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at dd28923, run by the session (self-verified, same-model) · **Judge:** Codex (read-only, high effort), two passes: one MAJOR fixed (a repository unreadable after the sweep vanished from the answer without an error); two MINOR fixed (`--all` now counts the branches in use; a read error is dropped only when the same error was already named)
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
