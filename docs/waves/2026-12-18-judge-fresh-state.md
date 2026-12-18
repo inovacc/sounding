@@ -155,16 +155,17 @@ written outside `<scratch>` unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | - |
-| 1.2 | - | - | - | - |
-| 1.3 | - | - | - | - |
-| 1.4 | - | - | - | - |
-| 1.5 | - | - | - | - |
+| 1.1 | `error: el nombre «wip (el tipo es uno de: feat, fix, chore, docs, refactor, test, perf)» no vale: solo minúsculas, dígitos y «-», …`, exit 1 (2026-12-18, build of 5392785) | - | - | reproduced |
+| 1.2 | `aviso: este repositorio ya tiene 1 abiertos: inovacc_sounding_feature-names-and-owners. La regla es …`, with both indexes: no owner | - | - | reproduced |
+| 1.3 | `sí  feat/kin-a  en …`, `sí  feat/kin-b  en …`, exit 0 both; `feature kin-c --done` → `error: hay varias ramas «kin-c»: fix/kin-c, docs/kin-c; elige una con --kind`, exit 1. Live: `sí  fix/remote-base  existe: se reabre en …` | - | - | reproduced |
+| 1.4 | `sí  docs/x  en …  desde main`; with `--from fix/remote-base`, `créala con: sounding feature x --repo inovacc/sounding --kind docs --estimate <duración>`: no `--from`. BUG-62: `no  docs/x: la base no-such-branch no existe en este repositorio`, exit 1. BUG-45: `submódulos traídos`, `shared/gate` holds `Cargo.toml` | - | - | reproduced (B-90); BUG-62 and BUG-45 already built |
+| 1.5 | `se queda     inovacc_sounding_hld-a  …  archivos que git ignora y ningún build rehace (docs/.project/)`, then `sí  fix/hld-b  en …`, exit 0 | - | the Before shows the expected lines | already built |
 
 **Amendments to wave 1**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-18 | the index with no workstream of 1.2 is `<scratch>\w1\noreg\i.sqlite`, in a folder of its own | the projects folder is kept beside the index, so two indexes in one folder share it: the first run answered for the scratch home |
 
 ### Wave 2: a listing answers with the refs of the last fetch and does not say so
 
