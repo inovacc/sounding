@@ -49,6 +49,14 @@ fn inside(root: &str, prefix: &str) -> bool {
             .is_some_and(|r| r.starts_with('/'))
 }
 
+/// `root` is `path` or lies under it, by the prefix test [`states`] and [`rows_under`] use (separators and case
+/// ignored). An empty `path` holds every root.
+#[must_use]
+pub fn is_under(root: &str, path: &str) -> bool {
+    let prefix = norm(path);
+    prefix.is_empty() || inside(root, &prefix)
+}
+
 /// How many index rows (repositories and folders recorded as unreadable) lie under `path`, by the same prefix test
 /// [`states`] filters with. For a folder that is not on disk, where no category is worth computing (BUG-22).
 ///

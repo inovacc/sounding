@@ -69,6 +69,17 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
     if let Err(error) = stored {
         return json!({ "error": error, "found": outcome.found, "indexed": outcome.indexed });
     }
+    let removed = match locked(index, |idx| {
+        cli::prune_gone_under(idx, Path::new(path)).map_err(|e| format!("{e:#}"))
+    }) {
+        Ok(removed) => removed,
+        Err(error) => {
+            return json!({ "error": error, "found": outcome.found, "indexed": outcome.indexed });
+        }
+    };
+    for root in &removed {
+        busy.progress(total, total, Some(&cli::pruned_line(root)));
+    }
     let errors: Vec<Value> = outcome
         .failed
         .iter()
@@ -80,6 +91,7 @@ pub(crate) fn add_folder(index: &Mutex<Index>, path: &str, depth: Option<u64>) -
         "found": outcome.found,
         "indexed": outcome.indexed,
         "unreadable_recorded": outcome.unreadable,
+        "removed_from_index": removed,
         "errors": errors,
         "errors_total": outcome.failed.len(),
         "errors_truncated": outcome.failed.len() > MAX_ERRORS,
@@ -540,6 +552,41 @@ mod tests {
         assert_eq!(out["indexed"], 3, "{out}");
         assert_eq!(out["unreadable_recorded"], 1, "{out}");
         assert_eq!(out["errors_total"], 0, "{out}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-15: a repository emptied after it was indexed leaves the index when the folder is added again, and the
+    /// answer names it.
+    #[test]
+    fn add_folder_drops_the_row_of_a_repository_that_was_emptied_and_names_it() {
+        let dir = scratch("prune");
+        for sub in ["a", "b"] {
+            let d = dir.join(sub);
+            fs::create_dir_all(&d).expect("mkdir");
+            let repo = Repository::init(&d).expect("init");
+            commit(&repo, &d, "f.txt", 1_000);
+        }
+        let index = Mutex::new(Index::open_in_memory().expect("index"));
+        let first = add_folder(&index, &dir.to_string_lossy(), None);
+        assert_eq!(first["indexed"], 2, "{first}");
+        for entry in fs::read_dir(dir.join("a")).expect("read_dir") {
+            let p = entry.expect("entry").path();
+            if p.is_dir() {
+                fs::remove_dir_all(&p).expect("rm dir");
+            } else {
+                fs::remove_file(&p).expect("rm file");
+            }
+        }
+        let out = add_folder(&index, &dir.to_string_lossy(), None);
+        let removed = out["removed_from_index"].as_array().expect("array");
+        assert_eq!(removed.len(), 1, "{out}");
+        assert!(
+            removed[0].as_str().is_some_and(|r| r.ends_with('a')),
+            "{out}"
+        );
+        let rows = index.lock().expect("lock").repositories().expect("rows");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].root.ends_with('b'), "{rows:?}");
         let _ = fs::remove_dir_all(dir);
     }
 

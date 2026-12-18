@@ -38,7 +38,7 @@ pub use plan::{
 pub use release::{Release, RepoRelease, RepoState, canonical, release, source_allowed};
 pub use report::{Branch, Copy, Nested, PossibleFork, Project, Report, Unclassified, Verdict};
 pub use slug::slug;
-pub use states::{Entry, LIST_CAP, States, rows_under, states};
+pub use states::{Entry, LIST_CAP, States, is_under, rows_under, states};
 
 use std::path::PathBuf;
 
