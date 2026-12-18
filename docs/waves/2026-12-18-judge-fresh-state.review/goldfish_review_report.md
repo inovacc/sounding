@@ -44,3 +44,14 @@ the findings that change a wave was read before they were classed. PROPOSE FIX m
 
 - Whether a branch merged by squash should read `terminado` in the listing (C-3).
 - Whether a listing may fetch (C-1, decision 8).
+
+## Codex, the plan (`codex_plan.md`)
+
+The first run read a truncated file and graded nothing: INCONCLUSIVE, run again with the order to read in ranges. The
+second read the four waves and checked the counts (249 = 31 + 0 + 96 + 122).
+
+| # | Class | What changed, or why not |
+|---|---|---|
+| 1.2 ACCEPTANCE | CONTEST | BUG-136 (b) was delivered in PR #136 and waits for the operator's verdict; "Rows in this run" says so. Nothing is left to build for it |
+| 3.2 PROOF | PROPOSE FIX | a scratch proof of the three cases is added beside the live one |
+| MISSING #1 | CONTEST | the issue has its line in the table of "Not in this run", class `no acceptance`, as the finding itself says |
