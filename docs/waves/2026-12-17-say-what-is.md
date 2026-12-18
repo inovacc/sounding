@@ -191,7 +191,7 @@ command while this file was written: a fact about today, not a proof.
 * **Done-signal:** a scan of a scratch root drops and names the rows of folders emptied under it, also when none is left, and an intake whose source folder could not be removed drops the source's row once the folder holds no repository, so `apply --under` that intake no longer stops on the source.
 * **Real data:** made afresh under `<scratch>\w4` with `SOUNDING_DB=<scratch>\w4\index.sqlite`: `git clone B:\platform\inovacc\sounding <scratch>\w4\root\a` and `<scratch>\w4\root\b`, `S scan <scratch>\w4\root`, then the contents of `<scratch>\w4\root\a` removed and the folder left in place (`Get-ChildItem -Force <scratch>\w4\root\a | Remove-Item -Recurse -Force`), as BUG-160's folder was. For 4.2: `git clone B:\platform\inovacc\sounding <scratch>\w4\src\c`; a holder `Start-Process pwsh -WorkingDirectory <scratch>\w4\src\c -ArgumentList '-NoProfile','-Command','Start-Sleep 900'`, stopped by its id after the proof; `S scan <scratch>\w4\src`; `S intake <scratch>\w4\src\c --dest <scratch>\w4\dest --delete`, whose copy lands under `<scratch>\w4\sounding\dest\intake`.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` exit 0 at 48abfb1, run by the session (self-verified, same-model: 31 suites, 587 passed, 0 failed) · **Judge:** Codex at 48abfb1: CLEAN
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
