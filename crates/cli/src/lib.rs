@@ -6,6 +6,7 @@
 pub mod almanac;
 mod app_install;
 pub mod ask;
+mod context;
 pub mod newproject;
 pub mod plugin;
 pub mod remote;
@@ -30,7 +31,7 @@ use organize::{Project, Report, Verdict};
     name = "sounding",
     about = "Sounding: a local, read-only repository index"
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// Index file; defaults to `SOUNDING_DB`, else %LOCALAPPDATA%\Sounding\index.sqlite.
     #[arg(long, global = true, env = "SOUNDING_DB")]
     db: Option<PathBuf>,
@@ -63,6 +64,27 @@ enum Cmd {
         /// (a limit of 3 left most of B:\ unread on 2026-11-14).
         #[arg(long, default_value_t = 0)]
         depth: usize,
+    },
+    /// Describe the whole command tree for an AI assistant: Markdown, `--compact`, or `--json`.
+    Aicontext {
+        /// Emit the command tree as JSON instead of Markdown.
+        #[arg(long)]
+        json: bool,
+        /// Emit a shorter Markdown form (one line per command).
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Draw the command tree, or one command's subtree with `--command`.
+    Cmdtree {
+        /// Emit the tree as JSON instead of the drawn ASCII tree.
+        #[arg(long)]
+        json: bool,
+        /// Draw a brief tree (one line per command with its description).
+        #[arg(long)]
+        brief: bool,
+        /// Show only this command's subtree (e.g. `repo` or `repo list`).
+        #[arg(long, value_name = "COMMAND")]
+        command: Option<String>,
     },
     /// The projects under your home folder (`B:\platform`), by organization: name, stack, what its README says.
     Projects {
@@ -1738,6 +1760,25 @@ fn execute(cli: Cli) -> Result<()> {
         return app_install::install(from);
     }
 
+    if let Cmd::Aicontext { json, compact } = &cli.cmd {
+        print!("{}", context::aicontext(*json, *compact));
+        return Ok(());
+    }
+    if let Cmd::Cmdtree {
+        json,
+        brief,
+        command,
+    } = &cli.cmd
+    {
+        return match context::cmdtree(*json, *brief, command.as_deref()) {
+            Ok(text) => {
+                print!("{text}");
+                Ok(())
+            }
+            Err(msg) => Err(anyhow::anyhow!(msg)),
+        };
+    }
+
     let db = cli.db.unwrap_or_else(index::default_path);
     // The evidence store has its own file and never opens the index, so ingestion never holds the index's lock.
     if let Cmd::Evidence { cmd } = cli.cmd {
@@ -1751,6 +1792,12 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Evidence { .. } => {
             anyhow::bail!("sounding evidence is handled before opening the index")
+        }
+        Cmd::Aicontext { .. } => {
+            anyhow::bail!("sounding aicontext is handled before opening the index")
+        }
+        Cmd::Cmdtree { .. } => {
+            anyhow::bail!("sounding cmdtree is handled before opening the index")
         }
         Cmd::Projects {
             org,
