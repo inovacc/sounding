@@ -841,6 +841,35 @@ pub enum RepoEvent<'a> {
     Unreadable(&'a Path, &'a domain::Unreadable),
     /// Read or saved wrongly for a reason that is not a state of the `.git`.
     Failed(&'a Path, String),
+    /// An index row whose folder no longer holds a repository was removed (see [`prune_gone_under`]).
+    Pruned(&'a str),
+}
+
+/// Removes the repository rows under `root` whose folder does not exist or no longer holds a Git tree, and returns
+/// their roots. Rows of folders recorded as unreadable are left: they exist because a `.git` was there and their
+/// state is the record `states` reports.
+///
+/// # Errors
+/// Fails when the index cannot be read or written.
+pub fn prune_gone_under(idx: &Index, root: &Path) -> Result<Vec<String>> {
+    let prefix = root.to_string_lossy();
+    let mut removed = Vec::new();
+    for row in idx.repositories()? {
+        let folder = Path::new(&row.root);
+        if organize::is_under(&row.root, &prefix)
+            && !(folder.exists() && organize::holds_git_tree(folder))
+        {
+            idx.remove_repository(row.id)?;
+            removed.push(row.root);
+        }
+    }
+    Ok(removed)
+}
+
+/// The line that names a row removed by [`prune_gone_under`].
+#[must_use]
+pub fn pruned_line(root: &str) -> String {
+    format!("fuera del índice: {root} (ya no hay un repositorio en la carpeta)")
 }
 
 /// Starts the thread that says, every `interval` until `stop` is sent to (or its sender dropped), that the search of
@@ -925,6 +954,8 @@ pub struct ScanOutcome {
     pub unreadable: usize,
     /// `(root, error)` for each repository that failed for another reason.
     pub failed: Vec<(String, String)>,
+    /// Roots whose rows were removed because the folder no longer holds a repository.
+    pub pruned: Vec<String>,
 }
 
 /// Finds the repositories at or under `path` (`depth` 0 is no limit) and records each in `idx`: what `sounding scan`
@@ -958,6 +989,11 @@ pub fn scan_into(
         }
     });
     stored?;
+    // After the walk and before the caller sees `found == 0`: a root left with no repository still loses its rows.
+    for gone in prune_gone_under(idx, path)? {
+        on_repo(RepoEvent::Pruned(&gone));
+        out.pruned.push(gone);
+    }
     Ok(out)
 }
 
@@ -2190,6 +2226,7 @@ fn execute(cli: Cli) -> Result<()> {
                     u.detail
                 ),
                 RepoEvent::Failed(root, error) => println!("fail  {}  {error}", root.display()),
+                RepoEvent::Pruned(root) => println!("{}", pruned_line(root)),
             });
             if let Some((stop, handle)) = timer.take() {
                 let _ = stop.send(());
@@ -3323,6 +3360,100 @@ mod tests {
         ] {
             assert_eq!(s.counts[k], n, "{k}: {s:?}");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Two repositories under one root, scanned.
+    fn two_scanned(name: &str) -> (PathBuf, Index) {
+        let dir = tree(name);
+        for sub in ["a", "b"] {
+            let root = dir.join(sub);
+            fs::create_dir_all(&root).expect("mkdir");
+            let repo = Repository::init(&root).expect("init");
+            commit(&repo, &root, "f.txt", "1\n", 1_000);
+        }
+        let mut idx = Index::open_in_memory().expect("index");
+        let out =
+            scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
+        assert_eq!(out.indexed, 2, "{out:?}");
+        (dir, idx)
+    }
+
+    /// Empties a folder and leaves it in place, as BUG-160's was.
+    fn empty_in_place(folder: &Path) {
+        for entry in fs::read_dir(folder).expect("read_dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                fs::remove_dir_all(&path).expect("rm dir");
+            } else {
+                fs::remove_file(&path).expect("rm file");
+            }
+        }
+    }
+
+    fn roots_of(idx: &Index) -> Vec<String> {
+        let mut v: Vec<String> = idx
+            .repositories()
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.root)
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// BUG-15, BUG-160 (b): a scan after one of two repositories was emptied drops its row, names it and keeps the
+    /// other.
+    #[test]
+    fn a_scan_after_a_repository_was_emptied_drops_its_row_and_keeps_the_other() {
+        let (dir, mut idx) = two_scanned("prune-one");
+        empty_in_place(&dir.join("a"));
+        let mut pruned: Vec<String> = Vec::new();
+        let out = scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |e| {
+            if let RepoEvent::Pruned(r) = e {
+                pruned.push(r.to_owned());
+            }
+        })
+        .expect("scan");
+        assert_eq!(out.found, 1, "{out:?}");
+        assert_eq!(pruned.len(), 1, "{pruned:?}");
+        assert!(pruned[0].ends_with('a'), "{pruned:?}");
+        let rows = roots_of(&idx);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].ends_with('b'), "{rows:?}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A root left with no repository drops its rows, and the walk still finds none (`Cmd::Scan` then fails with
+    /// «no git repository»).
+    #[test]
+    fn a_scan_of_a_root_left_with_none_drops_the_rows_and_finds_none() {
+        let (dir, mut idx) = two_scanned("prune-all");
+        empty_in_place(&dir.join("a"));
+        empty_in_place(&dir.join("b"));
+        let mut pruned = 0usize;
+        let out = scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |e| {
+            if matches!(e, RepoEvent::Pruned(_)) {
+                pruned += 1;
+            }
+        })
+        .expect("scan");
+        assert_eq!(out.found, 0, "{out:?}");
+        assert_eq!(pruned, 2);
+        assert!(roots_of(&idx).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A folder whose `.git` is present keeps its row; a folder gone altogether loses it.
+    #[test]
+    fn pruning_keeps_a_row_whose_git_is_present_and_drops_one_whose_folder_is_gone() {
+        let (dir, idx) = two_scanned("prune-keep");
+        assert!(prune_gone_under(&idx, &dir).expect("prune").is_empty());
+        assert_eq!(roots_of(&idx).len(), 2);
+        fs::remove_dir_all(dir.join("a")).expect("rm");
+        let gone = prune_gone_under(&idx, &dir).expect("prune");
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert_eq!(roots_of(&idx).len(), 1);
         let _ = fs::remove_dir_all(dir);
     }
 
