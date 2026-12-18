@@ -866,6 +866,31 @@ pub fn prune_gone_under(idx: &Index, root: &Path) -> Result<Vec<String>> {
     Ok(removed)
 }
 
+/// What an intake does to the index rows of one source: a source that was deleted (`Moved`) loses its rows (`rows`
+/// is the index as it was before the intake); with `delete`, a source that could not be removed (`Copied`) goes
+/// through [`prune_gone_under`], so its rows go when the folder no longer holds a repository and stay when it
+/// still does. Returns the roots removed.
+fn settle_source_rows(
+    idx: &Index,
+    rows: &[index::RepositoryRow],
+    source: &str,
+    outcome: organize::Carried,
+    delete: bool,
+) -> Result<Vec<String>> {
+    match outcome {
+        organize::Carried::Moved => {
+            let mut removed = Vec::new();
+            for r in rows.iter().filter(|r| organize::is_under(&r.root, source)) {
+                idx.remove_repository(r.id)?;
+                removed.push(r.root.clone());
+            }
+            Ok(removed)
+        }
+        organize::Carried::Copied if delete => prune_gone_under(idx, Path::new(source)),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// The line that names a row removed by [`prune_gone_under`].
 #[must_use]
 pub fn pruned_line(root: &str) -> String {
@@ -2498,12 +2523,9 @@ fn execute(cli: Cli) -> Result<()> {
                         &mut seen,
                     )?;
                 }
-                if t.outcome == organize::Carried::Moved {
-                    for r in rows.iter().filter(|r| {
-                        let (a, b) = (r.root.to_lowercase(), t.root.to_lowercase());
-                        a == b || a.starts_with(&format!("{b}\\"))
-                    }) {
-                        idx.remove_repository(r.id)?;
+                for gone in settle_source_rows(&idx, &rows, &t.root, t.outcome, delete)? {
+                    if t.outcome == organize::Carried::Copied {
+                        println!("{}", pruned_line(&gone));
                     }
                 }
             }
@@ -3454,6 +3476,33 @@ mod tests {
         let gone = prune_gone_under(&idx, &dir).expect("prune");
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert_eq!(roots_of(&idx).len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-160 (a): an intake whose source could not be removed (`Copied` with `--delete`) but was emptied leaves no
+    /// row under the source; one whose `.git` is still there keeps it. `settle_source_rows` is the step `Cmd::Intake`
+    /// runs per source with the outcome, so the test hands it `Copied` without needing a locked folder.
+    #[test]
+    fn an_intake_that_could_not_remove_an_emptied_source_drops_its_row_and_keeps_one_with_git() {
+        let (dir, idx) = two_scanned("intake-copied");
+        let rows = idx.repositories().expect("rows");
+        empty_in_place(&dir.join("a"));
+        let (a, b) = (
+            dir.join("a").to_string_lossy().into_owned(),
+            dir.join("b").to_string_lossy().into_owned(),
+        );
+        let gone = settle_source_rows(&idx, &rows, &a, organize::Carried::Copied, true).expect("a");
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        let kept = settle_source_rows(&idx, &rows, &b, organize::Carried::Copied, true).expect("b");
+        assert!(kept.is_empty(), "{kept:?}");
+        let left = roots_of(&idx);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].ends_with('b'), "{left:?}");
+        // without --delete the source is meant to stay: nothing is touched
+        empty_in_place(&dir.join("b"));
+        let none =
+            settle_source_rows(&idx, &rows, &b, organize::Carried::Copied, false).expect("c");
+        assert!(none.is_empty() && roots_of(&idx).len() == 1);
         let _ = fs::remove_dir_all(dir);
     }
 
