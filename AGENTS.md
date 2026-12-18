@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:024 (RFC 3339) 2026-12-16T23:00:58Z -->
+<!-- rev:025 (RFC 3339) 2026-12-18T02:03:30Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -51,10 +51,10 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
    feature <name> --repo inovacc/sounding --kind docs --check`; from a worktree, before anything is installed, with
    `task run:cli -- <arguments>`. The window (`crates/app`) is observed through Motus in agent mode.
 2. **Ship and rollback.** Ship is `task install:cli` in the base checkout at the merged commit: it builds the
-   console program and copies it over `~/.local/bin/sounding.exe` (`Taskfile.yml:54-61`). It keeps no previous copy,
-   so the only way back is to install an earlier commit ([`docs/BACKLOG.md`](docs/BACKLOG.md) B-68), and the program
-   has no version line that names the installed build (B-69). The window ships only by a `vX.Y.Z` tag, on the
-   operator's go for that release.
+   console program and copies it over `~/.local/bin/sounding.exe` (`Taskfile.yml:54-66`). The program it replaces
+   stays beside it as `sounding.prev.exe`; no task puts it back ([`docs/BACKLOG.md`](docs/BACKLOG.md) B-68), and the
+   program has no version line that names the installed build (B-69). The window ships only by a `vX.Y.Z` tag, on
+   the operator's go for that release.
 3. **Gate.** `task check` (`Taskfile.yml:37`). Slow: clippy and the tests each compile the workspace; it has not
    been timed end to end. It runs once per change, by Codex; a narrow run is `task test -- -p <crate> <filter>`.
    The long-command threshold is 20 minutes. The `github` crate is a path dependency (`Cargo.toml:22`): a build
