@@ -202,8 +202,8 @@ command while this file was written: a fact about today, not a proof.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | open |
-| 4.2 | - | - | - | open |
+| 4.1 | `S-before` (deb980c), isolated index: `S scan <scratch>\w4\root` (a, b) → «2 repositories, 2 indexed»; `a`'s contents removed, folder left; `S scan <scratch>\w4\root` → «1 repositories, 1 indexed», exit 0, no line about `a`; `S repos` still lists `…\w4\root\a` and `…\w4\root\b` | - | - | open |
+| 4.2 | `S-before`, holder pwsh in `<scratch>\w4\src\c`: `S intake <scratch>\w4\src\c --dest <scratch>\w4\dest --delete` → «[copiado] … no se pudo borrar el origen: … (os error 32)», exit 0; the folder left with 0 entries, no `.git`; `S repos` still lists `…\w4\src\c`. `S apply --dest <scratch>\w4\dest --under <scratch>\w4\sounding\dest\intake` → exit 0, «Done root:1d05f70… pasos 4+0», no «is not a git repository»: the apply half of the row no longer reproduces (the plan already leaves out a folder with no Git tree); the stale row does | - | - | open |
 
 **Amendments to wave 4**
 
