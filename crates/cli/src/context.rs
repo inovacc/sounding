@@ -239,7 +239,7 @@ fn flag_name(f: &Flag) -> String {
 }
 
 /// The text of `sounding aicontext`: Markdown, shorter Markdown, or JSON.
-pub fn aicontext(json: bool, compact: bool) -> String {
+pub(crate) fn aicontext(json: bool, compact: bool) -> String {
     let root = Cli::command();
     let name = root.get_name().to_string();
     let globals = global_flags(&root);
@@ -480,7 +480,7 @@ fn single_text(node: &Node, path: &str) -> String {
 }
 
 /// The text of `sounding cmdtree`. An unknown `--command` is an error naming the known ones.
-pub fn cmdtree(json: bool, brief: bool, command: Option<&str>) -> Result<String, String> {
+pub(crate) fn cmdtree(json: bool, brief: bool, command: Option<&str>) -> Result<String, String> {
     let root = Cli::command();
     let name = root.get_name().to_string();
     let (path, node) = match command {
