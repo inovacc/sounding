@@ -621,6 +621,11 @@ enum SessionsCmd {
         /// claude or codex.
         #[arg(long, default_value = "claude")]
         harness: String,
+        /// The id of the claude conversation this session goes on with (the name of its file under
+        /// `~/.claude/projects/<folder>/`, without `.jsonl`): opened with `claude --resume <id>`. Without it the
+        /// folder's last conversation is continued, which is another session's when two share the folder.
+        #[arg(long)]
+        conversation: Option<String>,
         /// Your own arguments for the harness, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -2008,12 +2013,14 @@ fn execute(cli: Cli) -> Result<()> {
                     name,
                     dir,
                     harness,
+                    conversation,
                     args,
                 } => sessions::Action::Add {
                     name,
                     dir,
                     harness,
                     args,
+                    conversation,
                 },
                 SessionsCmd::Remove { name } => sessions::Action::Remove { name },
                 SessionsCmd::Open {
