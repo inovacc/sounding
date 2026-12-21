@@ -1090,7 +1090,9 @@ mod tests {
         assert_eq!(without_lost_conversation(&projects, &s).conversation, None);
         std::fs::write(folder.join("abc-123.jsonl"), "{}\n")?;
         assert_eq!(
-            without_lost_conversation(&projects, &s).conversation.as_deref(),
+            without_lost_conversation(&projects, &s)
+                .conversation
+                .as_deref(),
             Some("abc-123")
         );
         let _ = std::fs::remove_dir_all(&projects);
@@ -1111,7 +1113,10 @@ mod tests {
         for bad in ["", "a b", "a&b", "a;b", "../x", long.as_str()] {
             assert!(run(&idx, add("claude", bad)).is_err(), "{bad} was saved");
         }
-        assert!(run(&idx, add("codex", "abc-123")).is_err(), "codex with an id");
+        assert!(
+            run(&idx, add("codex", "abc-123")).is_err(),
+            "codex with an id"
+        );
         assert!(load(&idx)?.is_empty());
         run(&idx, add("claude", "abc-123"))?;
         assert_eq!(load(&idx)?[0].conversation.as_deref(), Some("abc-123"));
