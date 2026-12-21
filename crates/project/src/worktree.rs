@@ -2801,6 +2801,34 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// BUG-65: a kind that is not one of `KINDS` is named as a kind, with the kinds there are, and no branch is made;
+    /// every kind of `KINDS` passes.
+    #[test]
+    fn an_unknown_kind_is_refused_as_a_kind_and_every_known_kind_passes() {
+        let base = scratch("bad-kind");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let refused = consult(&repo, "x", "wip", None, &root).expect_err("unknown kind");
+        assert!(
+            matches!(refused, ProjectError::WorktreeRule(_)),
+            "es un fallo de regla, no de nombre: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "el tipo «wip» no vale: es uno de feat, fix, chore, docs, refactor, test, perf"
+        );
+        assert!(
+            repo.find_branch("wip/x", BranchType::Local).is_err(),
+            "se hizo una rama de un tipo que no existe"
+        );
+        for kind in KINDS {
+            let v = consult(&repo, "x", kind, None, &root).expect("a known kind");
+            assert_eq!(v.refusal, None, "{kind}");
+            assert_eq!(v.branch, format!("{kind}/x"));
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn a_file_written_after_the_callers_check_keeps_the_folder_at_the_removal() {
         let base = scratch("recheck");
