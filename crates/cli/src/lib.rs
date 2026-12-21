@@ -644,8 +644,9 @@ enum SessionsCmd {
         /// Print the commands and open nothing.
         #[arg(long)]
         dry_run: bool,
-        /// The shell the tab runs the harness in: powershell or cmd. It stays open when the harness ends.
-        #[arg(long, default_value = "powershell")]
+        /// The shell the tab runs the harness in: cmd (`cmd /k claude ...`, the default) or powershell. It stays
+        /// open when the harness ends.
+        #[arg(long, default_value = "cmd")]
         shell: String,
     },
     /// After a restart: the saved sessions, with [x] on those seen open in the hours before the machine started;
@@ -661,8 +662,8 @@ enum SessionsCmd {
         /// How many hours before the start a session may have been seen open and still be marked.
         #[arg(long, default_value_t = 24)]
         hours: u64,
-        /// The shell the tab runs the harness in: powershell or cmd.
-        #[arg(long, default_value = "powershell")]
+        /// The shell the tab runs the harness in: cmd (the default) or powershell.
+        #[arg(long, default_value = "cmd")]
         shell: String,
     },
     /// Records which saved sessions are open now and prints nothing; for a hook that runs at each session start.
