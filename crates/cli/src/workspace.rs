@@ -3609,7 +3609,7 @@ mod tests {
         let label = workstream_repo(None, &repo).expect("label");
         let d = dir.to_string_lossy().into_owned();
         let mut open_docs = feature_ask(false, false, Some("1h"));
-        open_docs.kind = "docs";
+        open_docs.kind = Some("docs");
         feature(None, Some(d.as_str()), "ws", &open_docs, &mut idx).expect("feature");
         feature(
             None,
