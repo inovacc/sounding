@@ -200,6 +200,7 @@ written outside `<scratch>` unless a wave says so.
 | Date | What changed | Why |
 |---|---|---|
 | 2026-12-22 | BUG-167's proof of 2.4 is not run as written: it stays covered by its existing test only | with `* -text` in `le/.gitattributes` and `core.autocrlf true`, git reported no modified file in the new worktree, so the state the proof needs did not appear |
+| 2026-12-22 | 2.3: the new `remote` field is in `worktrees --all --json` only (`--all --repo <r> --json` gives it for one repository); `worktrees --repo <r> --json` keeps its bare array and does not ask the remote | that form prints an array, so a field per repository would change its shape for whoever reads it (the deprecation rule of `~/.claude/CLAUDE.md`); Codex named it a defect on 2026-12-22, and the shape of that form stays the operator's decision |
 | 2026-12-22 | the Before of every item ran with the installed build of ece31c0 (main after wave 1), on one scratch home per item under `<scratch>\w2\{a,b,c,d}`; compiles and test runs are Quilate's | the wave's worktree starts at that commit, and the operator's rule of 2026-12-18 gives every compile to Quilate |
 
 ### Wave 3: a copy is judged by something other than what its references hold
