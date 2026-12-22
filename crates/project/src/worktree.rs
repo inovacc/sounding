@@ -77,14 +77,17 @@ impl BaseSource {
     }
 }
 
-/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when it has a local branch, else
-/// the local branch `main`, else the local branch `master`, else the branch the main checkout is on, else `main`.
+/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when this clone has it, as a local
+/// branch or as `refs/remotes/origin/<name>` alone (BUG-163: a clone made before the default branch changed has no
+/// local branch of the new name), else the local branch `main`, else the local branch `master`, else the branch the
+/// main checkout is on, else `main`. The base may therefore have no local branch: [`base_resolved`] names what to
+/// read.
 #[must_use]
 pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
     if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
         && let Some(t) = r.symbolic_target()
         && let Some(name) = t.strip_prefix("refs/remotes/origin/")
-        && repo.find_branch(name, BranchType::Local).is_ok()
+        && (repo.find_branch(name, BranchType::Local).is_ok() || repo.find_reference(t).is_ok())
     {
         return (name.to_owned(), BaseSource::OriginHead);
     }
@@ -120,6 +123,34 @@ pub fn base_ref(repo: &Repository, base: &str) -> String {
         remote
     } else {
         base.to_owned()
+    }
+}
+
+/// The ref to resolve for what [`base_ref`] names: `refs/remotes/origin/<base>` in full when the remote branch is
+/// known, so a tag named `origin/<base>` cannot stand in for it (B-90 b: the short name reads as the tag); else
+/// `base` as it is. [`base_ref`] stays the name to print.
+#[must_use]
+pub fn base_resolved(repo: &Repository, base: &str) -> String {
+    let full = format!("refs/remotes/origin/{base}");
+    if repo.find_reference(&full).is_ok() {
+        full
+    } else {
+        base.to_owned()
+    }
+}
+
+/// The ref to resolve for what [`start_ref`] names: as [`base_resolved`], and a base given as `origin/<x>` that is a
+/// remote branch is read as `refs/remotes/origin/<x>`, never as a tag of that name (B-90 b).
+#[must_use]
+pub fn start_resolved(repo: &Repository, base: &str, given: bool) -> String {
+    if given && repo.find_branch(base, BranchType::Local).is_err() {
+        if base.starts_with("origin/") && repo.find_branch(base, BranchType::Remote).is_ok() {
+            format!("refs/remotes/{base}")
+        } else {
+            base.to_owned()
+        }
+    } else {
+        base_resolved(repo, base)
     }
 }
 
@@ -487,7 +518,12 @@ pub fn consult_with_remote(
         ))
     } else if folder.exists() {
         Some(format!("la carpeta {} ya existe", folder.display()))
-    } else if !reopen && repo.revparse_single(&base).is_err() {
+    } else if !reopen
+        && repo
+            .revparse_single(&start_resolved(repo, &base, from.is_some()))
+            .is_err()
+    {
+        // read through the full ref: the default base may be on origin only, with no local branch (BUG-163)
         Some(format!("la base {base} no existe en este repositorio"))
     } else {
         None
@@ -559,7 +595,7 @@ pub fn start_kind(
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
         // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
         // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
-        let start_at = start_ref(repo, &base, from.is_some());
+        let start_at = start_resolved(repo, &base, from.is_some());
         let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
         repo.branch(&branch_name, &tip, false)?
     };
@@ -1069,7 +1105,7 @@ fn apply_cleanup(c: &Cleanup, dir: &Path) -> Result<(), ProjectError> {
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     // `base_ref` is `origin/<base>` where it exists, else the local base: only that one decides (BUG-91 b)
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(&base_ref(repo, base))
+        repo.revparse_single(&base_resolved(repo, base))
             .and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
@@ -1596,8 +1632,8 @@ pub fn done_against(
         Err(e) => return Err(e),
     }
     if let Some(b) = &f.branch {
-        let by_content =
-            !f.merged && held_by_content(repo, b, &base_ref(repo, &base_branch(repo)), earlier);
+        let base_at = base_resolved(repo, &base_branch(repo));
+        let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
         if f.merged || (by_content && f.pushed) {
             repo.find_branch(b, BranchType::Local)?.delete()?;
             out.deleted_branch = Some(b.clone());
@@ -1678,7 +1714,8 @@ fn done_branch_only(
         held: false,
         branch: Some(branch.clone()),
     };
-    let by_content = !merged && held_by_content(repo, &branch, &base_ref(repo, &base), earlier);
+    let by_content =
+        !merged && held_by_content(repo, &branch, &base_resolved(repo, &base), earlier);
     if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;
         out.deleted_branch = Some(branch);

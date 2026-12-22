@@ -469,7 +469,7 @@ fn origin_kinds(repo: &git2::Repository, name: &str) -> Vec<&'static str> {
         .collect();
     let mut args = vec!["ls-remote", "--heads", "origin"];
     args.extend(refs.iter().map(String::as_str));
-    match git_in(dir, &args) {
+    match git_remote(dir, &args, REMOTE_DEADLINE) {
         Ok(out) => {
             let held: Vec<&str> = out
                 .lines()
@@ -1194,22 +1194,105 @@ fn fetch_origin(dir: &Path) -> Option<String> {
     fetch_origin_within(dir, None)
 }
 
-/// [`fetch_origin`] with the longest the calls that reach the remote may take. `None` waits for git with no limit,
-/// which is what every caller asks today; the deadline has no effect yet: wave 2 item 2.1 (B-90 a) makes a call past
-/// it stop, end git and the processes git started, and answer with the «no se pudo traer origin» line.
-fn fetch_origin_within(dir: &Path, _deadline: Option<std::time::Duration>) -> Option<String> {
+/// The longest a git call that reaches a remote waits for it (B-90 a).
+const REMOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ends `child` and the processes it started. On Windows `taskkill /T /F` takes the whole tree: git starts `ssh`, a
+/// credential helper or `git-remote-https`, and those outlive a kill of git alone. Elsewhere only git itself is ended
+/// (Windows first).
+fn end_tree(child: &mut std::process::Child) {
+    use std::process::Stdio;
+    if cfg!(windows) {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill(); // already ended by taskkill: the error says so and nothing is lost
+    let _ = child.wait();
+}
+
+/// Reads `pipe` to its end on a thread of its own and hands the text over a channel: the caller waits for the text
+/// only as long as it chooses, so a process that still holds the pipe never holds the caller.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut bytes); // what was read before an error is still the text
+        }
+        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    rx
+}
+
+/// [`git_in`] for a call that reaches a remote (`fetch`, `ls-remote`, `push`, `pull`, `remote set-head`), wave 2 item
+/// 2.1 (B-90 a): git never prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`), and after `deadline` git and
+/// the processes it started are ended ([`end_tree`]) and the error says the seconds. The wait is on git's exit, never
+/// on its pipes.
+fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Result<String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("git {}", args.join(" ")))?;
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let until = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                end_tree(&mut child);
+                bail!(
+                    "git {}: sin respuesta en {} s, se detuvo",
+                    args.join(" "),
+                    deadline.as_secs()
+                );
+            }
+            Err(e) => {
+                end_tree(&mut child);
+                return Err(e).with_context(|| format!("git {}", args.join(" ")));
+            }
+        }
+    };
+    // git has ended and its text is in the pipes; a process it left behind may still hold them open
+    let grace = Duration::from_secs(2);
+    let stdout = out.recv_timeout(grace).unwrap_or_default();
+    let stderr = err.recv_timeout(grace).unwrap_or_default();
+    if status.success() {
+        return Ok(stdout);
+    }
+    bail!("git {}: {}", args.join(" "), stderr.trim())
+}
+
+/// [`fetch_origin`] with the longest each call that reaches the remote may take; `None` is [`REMOTE_DEADLINE`]. Past
+/// it the call stops, git and the processes it started are ended, and the «no se pudo traer origin» line says the
+/// seconds (wave 2 item 2.1, B-90 a).
+fn fetch_origin_within(dir: &Path, deadline: Option<std::time::Duration>) -> Option<String> {
+    let deadline = deadline.unwrap_or(REMOTE_DEADLINE);
     let has_origin =
         git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
     if !has_origin {
         return None;
     }
     // --prune: a branch merged and deleted on GitHub stops counting as open (BUG-159)
-    if let Err(e) = git_in(dir, &["fetch", "--prune", "origin"]) {
+    if let Err(e) = git_remote(dir, &["fetch", "--prune", "origin"], deadline) {
         return Some(format!("aviso: no se pudo traer origin: {e:#}"));
     }
     // origin/HEAD follows the remote's default branch, which a fetch never moves (BUG-163); when the remote does not
     // say it (an empty repository), the fetch still counts and only a warning is printed
-    if let Err(e) = git_in(dir, &["remote", "set-head", "origin", "--auto"]) {
+    if let Err(e) = git_remote(dir, &["remote", "set-head", "origin", "--auto"], deadline) {
         eprintln!("aviso: no se pudo leer la rama por defecto de origin: {e:#}");
     }
     None
@@ -1268,7 +1351,8 @@ fn stale_origin_line(dir: &Path, base: &str) -> Option<String> {
         return None;
     }
     let remote_ref = format!("refs/heads/{base}");
-    let theirs = git_in(dir, &["ls-remote", "origin", &remote_ref]).ok()?;
+    let asked = git_remote(dir, &["ls-remote", "origin", &remote_ref], REMOTE_DEADLINE);
+    let theirs = asked.ok()?;
     let theirs = theirs.split_whitespace().next()?.to_owned();
     let ours = git_in(
         dir,
@@ -1281,8 +1365,174 @@ fn stale_origin_line(dir: &Path, base: &str) -> Option<String> {
     )
     .map(|o| o.trim().to_owned())
     .unwrap_or_default();
-    (ours != theirs)
-        .then(|| format!("aviso: origin/{base} de esta copia no es la punta del remoto"))
+    (ours != theirs).then(|| moved_line(base))
+}
+
+/// The line for a copy whose `origin/<base>` is not the tip the remote holds.
+fn moved_line(base: &str) -> String {
+    format!("aviso: origin/{base} de esta copia no es la punta del remoto")
+}
+
+/// What `origin` answered to one `git ls-remote --symref origin HEAD refs/heads/*`.
+#[derive(Debug, Clone, Default)]
+struct RemoteAnswer {
+    /// The remote's default branch, when it names one.
+    default: Option<String>,
+    /// Each branch `origin` has, with the commit it stands on.
+    heads: Vec<(String, String)>,
+}
+
+impl RemoteAnswer {
+    /// The commit `origin` has `branch` on, `None` when it has no such branch.
+    fn tip(&self, branch: &str) -> Option<&str> {
+        self.heads
+            .iter()
+            .find(|(b, _)| b == branch)
+            .map(|(_, t)| t.as_str())
+    }
+}
+
+/// How `origin` stood when a listing asked it.
+#[derive(Debug, Clone)]
+enum Asked {
+    /// The repository has no `origin`: nothing was asked.
+    NoOrigin,
+    /// `origin` did not answer: no network, no access, or nothing within the deadline.
+    Silent,
+    /// What it answered.
+    Answered(RemoteAnswer),
+}
+
+/// Asks the `origin` of the repository at `dir` what it has now, in one call that writes nothing here (decision 8 of
+/// `docs/waves/2026-12-18-judge-fresh-state.md`: a listing asks, it never fetches).
+fn ask_origin(dir: &Path, deadline: std::time::Duration) -> Asked {
+    let has_origin =
+        git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
+    if !has_origin {
+        return Asked::NoOrigin;
+    }
+    let args = ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/*"];
+    let Ok(out) = git_remote(dir, &args, deadline) else {
+        return Asked::Silent;
+    };
+    let mut answer = RemoteAnswer::default();
+    for line in out.lines() {
+        let Some((left, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if let Some(target) = left.strip_prefix("ref: ") {
+            if name == "HEAD" {
+                answer.default = target.strip_prefix("refs/heads/").map(str::to_owned);
+            }
+        } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+            answer.heads.push((branch.to_owned(), left.to_owned()));
+        }
+    }
+    Asked::Answered(answer)
+}
+
+/// [`ask_origin`] for each repository of `paths`, [`crate::READERS`] at once: each question waits on its own remote
+/// and none depends on another.
+fn ask_origins(paths: &[PathBuf], deadline: std::time::Duration) -> Vec<(PathBuf, Asked)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Asked)>();
+    std::thread::scope(|s| {
+        for _ in 0..crate::READERS.min(paths.len()) {
+            let (tx, next) = (tx.clone(), &next);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(p) = paths.get(i) else { break };
+                    if tx.send((i, ask_origin(p, deadline))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        rx.into_iter()
+            .map(|(i, asked)| (paths[i].clone(), asked))
+            .collect()
+    })
+}
+
+/// Whether the repository at `path` has any linked worktree record: only those are asked about their remote.
+fn has_worktree_records(path: &Path) -> bool {
+    let records = std::fs::read_dir(path.join(".git").join("worktrees"));
+    records.is_ok_and(|mut d| d.next().is_some())
+}
+
+/// What a listing says of one repository against what its remote has now.
+#[derive(Debug, Clone, Default)]
+struct RemoteFacts {
+    /// The remote answered; when it did not, the other fields say nothing.
+    answered: bool,
+    /// This copy's `origin/<base>` is not the commit the remote has the base on.
+    base_moved: bool,
+    /// The remote's default branch, when it named one.
+    default: Option<String>,
+    /// The branches of the worktrees listed that this copy has under `refs/remotes/origin/` and the remote has not.
+    gone: Vec<String>,
+}
+
+/// The [`RemoteFacts`] of `repo`, with base `base` and worktrees `list`, from what its remote answered; `None` for a
+/// repository with no `origin`.
+fn remote_facts(
+    repo: &git2::Repository,
+    base: &str,
+    list: &[worktree::Feature],
+    asked: &Asked,
+) -> Option<RemoteFacts> {
+    let answer = match asked {
+        Asked::NoOrigin => return None,
+        Asked::Silent => return Some(RemoteFacts::default()),
+        Asked::Answered(a) => a,
+    };
+    let here = |branch: &str| {
+        repo.find_reference(&format!("refs/remotes/origin/{branch}"))
+            .ok()
+            .and_then(|r| r.target())
+            .map(|o| o.to_string())
+    };
+    let base_moved = answer
+        .tip(base)
+        .is_some_and(|theirs| here(base).as_deref() != Some(theirs));
+    let gone = list
+        .iter()
+        .filter_map(|f| f.branch.as_deref())
+        .filter(|b| here(b).is_some() && answer.tip(b).is_none())
+        .map(str::to_owned)
+        .collect();
+    Some(RemoteFacts {
+        answered: true,
+        base_moved,
+        default: answer.default.clone(),
+        gone,
+    })
+}
+
+/// What a listing writes on the row of a worktree whose branch was on `origin` and is not any more.
+const GONE_MARK: &str = "su rama ya no está en origin";
+
+/// The lines a listing adds under a repository whose base is `base`: its remote did not answer, its `origin/<base>`
+/// is not the remote's tip, or the remote's default branch is not this copy's base. Empty when the copy is in step.
+fn remote_lines(facts: &RemoteFacts, base: &str) -> Vec<String> {
+    if !facts.answered {
+        return vec![
+            "aviso: origin no contestó: el listado es de lo último que se trajo".to_owned(),
+        ];
+    }
+    let mut lines = Vec::new();
+    if facts.base_moved {
+        lines.push(moved_line(base));
+    }
+    if let Some(d) = facts.default.as_deref().filter(|d| *d != base) {
+        lines.push(format!(
+            "aviso: la rama por defecto de origin es {d} y la base de esta copia es {base}"
+        ));
+    }
+    lines
 }
 
 /// [`fetch_origin`] for a repository: the warning, if any, goes to stderr.
@@ -1440,13 +1690,14 @@ pub fn deliver(
     let base = worktree::base_branch(&main);
     check_ref("la rama", &branch)?;
     check_ref("la base", &base)?;
-    let remote = git_in(
+    let remote = git_remote(
         &main_dir,
         &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+        REMOTE_DEADLINE,
     )?;
     if remote.split_whitespace().next() != Some(tip.as_str()) {
         bail!(
-            "la rama {branch} no está en origin con la misma punta: falta `git push origin {branch}`"
+            "la rama {branch} no está en origin con la misma punta: falta `git push -u origin {branch}`"
         );
     }
     let mut lines = Vec::new();
@@ -1527,9 +1778,10 @@ fn deliver_without_worktree(
         .workdir()
         .map(Path::to_path_buf)
         .context("el repositorio no tiene carpeta de trabajo")?;
-    let remote = git_in(
+    let remote = git_remote(
         &main_dir,
         &["ls-remote", "origin", &format!("refs/heads/{branch}")],
+        REMOTE_DEADLINE,
     )?;
     if remote.trim().is_empty() {
         bail!("no hay un worktree «{name}» ni una rama {branch} en origin");
@@ -1569,7 +1821,12 @@ fn deliver_without_worktree(
 
 /// Deletes the merged branch on origin; a refusal is said in one line and does not fail the delivery (BUG-157).
 fn delete_remote_branch(main_dir: &Path, branch: &str, base: &str) -> String {
-    match git_in(main_dir, &["push", "origin", "--delete", branch]) {
+    let pushed = git_remote(
+        main_dir,
+        &["push", "origin", "--delete", branch],
+        REMOTE_DEADLINE,
+    );
+    match pushed {
         Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
         Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
     }
@@ -1584,10 +1841,17 @@ fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<S
         .and_then(|h| h.shorthand().map(str::to_owned))
         .as_deref()
         == Some(base);
+    if main.find_branch(base, git2::BranchType::Local).is_err() {
+        // BUG-163: the base may be on origin only; there is then no local branch to bring up to date
+        return Ok(format!(
+            "checkout base: se salta, no hay rama local {base} (la base está solo en origin)"
+        ));
+    }
     if clean && on_base {
-        let step = git_in(
+        let step = git_remote(
             main_dir,
             &["pull", "--ff-only", "origin", &format!("refs/heads/{base}")],
+            REMOTE_DEADLINE,
         )
         .and_then(|_| git_in(main_dir, &["submodule", "update", "--init"]));
         Ok(match step {
@@ -1983,15 +2247,31 @@ pub fn worktrees(
     if json {
         return Ok(serde_json::to_string_pretty(&list)?);
     }
+    let base = worktree::base_branch(&repo);
+    // decision 8: the listing asks the remote what it has now and writes no reference; only a repository with a
+    // worktree is asked
+    let facts = if list.is_empty() {
+        None
+    } else {
+        remote_facts(&repo, &base, &list, &ask_origin(&path, REMOTE_DEADLINE))
+    };
+    let no_gone = Vec::new();
+    let gone = facts.as_ref().map_or(&no_gone, |r| &r.gone);
     let mut out = format!(
-        "{}  (base {})\n",
-        repo.workdir().unwrap_or_else(|| repo.path()).display(),
-        worktree::base_branch(&repo)
+        "{}  (base {base})\n",
+        repo.workdir().unwrap_or_else(|| repo.path()).display()
     );
     for l in base_checkout_lines(&path) {
         out.push_str(&format!("  {l}\n"));
     }
+    for l in facts.iter().flat_map(|r| remote_lines(r, &base)) {
+        out.push_str(&format!("  {l}\n"));
+    }
+    let mut undecided = false;
     for f in &list {
+        let is_gone = f.branch.as_ref().is_some_and(|b| gone.contains(b));
+        // what is here cannot show a branch gone from origin merged: only a fetch decides it
+        undecided |= is_gone && !f.merged;
         let state = if f.missing {
             "carpeta borrada".to_owned()
         } else if f.leftover {
@@ -2003,17 +2283,27 @@ pub fn worktrees(
                 None => "no se pudo leer".to_owned(),
             }
         };
+        let mut note = if f.merged {
+            "ya en la base".to_owned()
+        } else {
+            format!("{} commits por delante", f.ahead)
+        };
+        if is_gone {
+            note.push_str(&format!(", {GONE_MARK}"));
+        }
         out.push_str(&format!(
             "  {:<44} {:<32} {:<12} {:<16} {}\n",
             f.name,
             f.branch.as_deref().unwrap_or("-"),
             f.state(),
             state,
-            if f.merged {
-                "ya en la base".to_owned()
-            } else {
-                format!("{} commits por delante", f.ahead)
-            }
+            note
+        ));
+    }
+    if undecided {
+        out.push_str(&format!(
+            "  sounding worktrees --finish --repo {} lo trae y lo decide\n",
+            repo_label(home, &path)
         ));
     }
     if list.is_empty() {
@@ -2081,6 +2371,20 @@ fn worktrees_of_many(
         vec![resolve_repo(home, repo)?]
     };
     let now = now();
+    // decision 8: a listing asks each remote what it has now and writes no reference; only repositories with a
+    // worktree record are asked, several at once. `--finish` has just fetched: it reads what the fetch brought.
+    let asked = if finish {
+        Vec::new()
+    } else {
+        let with_records: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| !p.join(".git").is_file() && has_worktree_records(p))
+            .cloned()
+            .collect();
+        ask_origins(&with_records, REMOTE_DEADLINE)
+    };
+    let no_gone = Vec::new();
+    let mut remotes: Vec<serde_json::Value> = Vec::new();
     let mut out = String::new();
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let (mut open, mut finished, mut missing, mut removed, mut refused) = (0, 0, 0, 0, 0);
@@ -2100,7 +2404,10 @@ fn worktrees_of_many(
                 Err(e) => out.push_str(&format!("{}: {e}\n", p.display())),
             }
         }
-        let Ok(list) = worktree::main_repository(p).and_then(|r| worktree::list(&r)) else {
+        let Ok(main) = worktree::main_repository(p) else {
+            continue;
+        };
+        let Ok(list) = worktree::list(&main) else {
             continue;
         };
         if list.is_empty() && acts.is_empty() {
@@ -2112,6 +2419,21 @@ fn worktrees_of_many(
         for l in base_checkout_lines(p) {
             out.push_str(&format!("  {l}\n"));
         }
+        let base = worktree::base_branch(&main);
+        let facts = asked
+            .iter()
+            .find(|(q, _)| q == p)
+            .and_then(|(_, a)| remote_facts(&main, &base, &list, a));
+        if let Some(r) = &facts {
+            for l in remote_lines(r, &base) {
+                out.push_str(&format!("  {l}\n"));
+            }
+            remotes.push(serde_json::json!({
+                "repo": p, "answered": r.answered, "base_moved": r.base_moved,
+                "default": r.default, "gone": r.gone,
+            }));
+        }
+        let gone = facts.as_ref().map_or(&no_gone, |r| &r.gone);
         for a in &acts.done {
             let (name, branch) = removed_parts(&a.what);
             let branch = if a.class == "resto-vacio" {
@@ -2134,6 +2456,13 @@ fn worktrees_of_many(
                 .iter()
                 .find(|r| r.what.starts_with(&format!("worktree {} (", f.name)))
                 .map(|r| short_reason(&r.reason, &f.path));
+            let is_gone = f.branch.as_ref().is_some_and(|b| gone.contains(b));
+            let note = match (&why, is_gone) {
+                (Some(w), true) => format!("{w}; {GONE_MARK}"),
+                (Some(w), false) => w.clone(),
+                (None, true) => GONE_MARK.to_owned(),
+                (None, false) => String::new(),
+            };
             out.push_str(&row(
                 if why.is_some() { "se queda" } else { f.state() },
                 &f.name,
@@ -2141,7 +2470,7 @@ fn worktrees_of_many(
                     .as_deref()
                     .filter(|b| *b != "HEAD")
                     .unwrap_or("(sin rama)"),
-                why.as_deref().unwrap_or(""),
+                &note,
             ));
             rows.push(serde_json::json!({
                 "repo": p, "name": f.name, "path": f.path, "branch": f.branch, "state": f.state(),
@@ -2153,6 +2482,7 @@ fn worktrees_of_many(
         return Ok(serde_json::to_string_pretty(&serde_json::json!({
             "worktrees": rows, "open": open, "finished": finished, "missing": missing,
             "leftover": leftover, "removed": removed, "refused": refused,
+            "remote": remotes,
         }))?);
     }
     let total = open + finished + missing;
@@ -2570,10 +2900,27 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             missing
         ));
         let with_branches: Vec<&Janitor> = found.iter().filter(|j| j.blast_radius() > 0).collect();
+        // BUG-127 (a): the repositories printed are asked what their remote has now, several at once; nothing is
+        // fetched or written (decision 8)
+        let printed: Vec<PathBuf> = with_branches
+            .iter()
+            .take(30)
+            .map(|j| j.repo.clone())
+            .collect();
+        let asked = ask_origins(&printed, REMOTE_DEADLINE);
         for j in with_branches.iter().take(30) {
             out.push_str(&render(j, now, false));
             for l in base_checkout_lines(&j.repo) {
                 out.push_str(&format!("  {l}\n"));
+            }
+            let moved = asked
+                .iter()
+                .find(|(p, _)| p == &j.repo)
+                .zip(worktree::main_repository(&j.repo).ok())
+                .and_then(|((_, a), repo)| remote_facts(&repo, &j.base, &[], a))
+                .is_some_and(|r| r.base_moved);
+            if moved {
+                out.push_str(&format!("  {}\n", moved_line(&j.base)));
             }
         }
         if with_branches.len() > 30 {
@@ -4173,8 +4520,8 @@ mod tests {
             .expect("origin");
         git_in(&dir, &["push", "-u", "origin", "main"]).expect("push main");
         for (feature, kind) in [("login", "feat"), ("gon-b", "fix")] {
-            let f = worktree::start_kind(&repo, feature, kind, None, &base.join("wts"))
-                .expect("start");
+            let f =
+                worktree::start_kind(&repo, feature, kind, None, &base.join("wts")).expect("start");
             let wt = git2::Repository::open(&f.path).expect("open wt");
             commit(&wt, &f.path, &format!("{feature}.txt"));
             let branch = format!("{kind}/{feature}");
