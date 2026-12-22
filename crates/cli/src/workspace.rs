@@ -4674,6 +4674,124 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// BUG-174: the process a tree kill by parent id misses is ended by the job. git runs a shell alias, as it runs
+    /// `core.sshCommand`, inside [`Job::holding`]; the shell leaves a subshell in the background and exits, and git
+    /// with it, so nothing leads from git's process id to the subshell any more. The subshell writes `started.txt`
+    /// at once and `left-running.txt` 5 s later: after [`end_tree`] with the job, the second file never appears.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_lost_its_parent_is_ended_by_the_job() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+        let base = scratch("job-orphan");
+        let posix = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let (started, marker) = (base.join("started.txt"), base.join("left-running.txt"));
+        // `!`: git hands the rest to its own `sh`, so the test needs no path to it
+        let alias = format!(
+            "alias.orphan=!(touch '{}'; sleep 5; touch '{}') & exit 0;",
+            posix(&started),
+            posix(&marker)
+        );
+        let mut child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&base)
+            .args(["-c", &alias, "orphan"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("git");
+        let job = Job::holding(&child).expect("a job with git in it");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !started.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            started.exists(),
+            "el subshell no llegó a arrancar: la prueba no dice nada"
+        );
+        // the parent ends on its own: from here a kill by parent id has nothing to follow
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut exited = false;
+        while !exited && Instant::now() < until {
+            exited = child.try_wait().expect("wait").is_some();
+            if !exited {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        assert!(exited, "git no había terminado a los 10 s");
+        end_tree(&mut child, Some(&job));
+        // past the subshell's own sleep: whatever was left running has written its file by now
+        std::thread::sleep(Duration::from_secs(15));
+        assert!(
+            !marker.exists(),
+            "un proceso que perdió a su padre siguió vivo después de end_tree"
+        );
+        drop(job);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-174: the line of a copy behind its remote names the base it was asked about.
+    #[test]
+    fn moved_line_names_the_base() {
+        assert_eq!(moved_line("main"), MOVED);
+        assert_eq!(
+            moved_line("develop"),
+            "aviso: origin/develop de esta copia no es la punta del remoto"
+        );
+    }
+
+    /// BUG-174: [`remote_lines`] writes one line per fact and no line twice. A remote that did not answer gives its
+    /// one line whatever the other fields hold; a default branch equal to the base and the branches gone from
+    /// `origin` (marked on their rows, not here) give none.
+    #[test]
+    fn remote_lines_say_each_fact_once() {
+        fn facts(
+            answered: bool,
+            base_moved: bool,
+            default: Option<&str>,
+            gone: &[&str],
+        ) -> RemoteFacts {
+            RemoteFacts {
+                answered,
+                base_moved,
+                default: default.map(str::to_owned),
+                gone: gone.iter().map(|g| (*g).to_owned()).collect(),
+            }
+        }
+        let silent = "aviso: origin no contestó: el listado es de lo último que se trajo";
+        let default_line =
+            "aviso: la rama por defecto de origin es trunk y la base de esta copia es main";
+        // not answered: the single line, and nothing of the fields that then say nothing
+        assert_eq!(remote_lines(&RemoteFacts::default(), "main"), [silent]);
+        assert_eq!(
+            remote_lines(&facts(false, true, Some("trunk"), &["feat/login"]), "main"),
+            [silent]
+        );
+        // answered and in step: no line
+        assert!(remote_lines(&facts(true, false, None, &[]), "main").is_empty());
+        assert!(remote_lines(&facts(true, false, Some("main"), &[]), "main").is_empty());
+        // each fact alone
+        assert_eq!(remote_lines(&facts(true, true, None, &[]), "main"), [MOVED]);
+        assert_eq!(
+            remote_lines(&facts(true, false, Some("trunk"), &[]), "main"),
+            [default_line]
+        );
+        let gone = remote_lines(&facts(true, false, None, &["feat/login"]), "main");
+        assert!(
+            gone.is_empty(),
+            "a gone branch is marked on its row: {gone:?}"
+        );
+        // every fact at once: each line once, in this order
+        let all = remote_lines(&facts(true, true, Some("trunk"), &["feat/login"]), "main");
+        assert_eq!(all, [MOVED, default_line]);
+        for line in [silent, GONE] {
+            assert!(!all.iter().any(|l| l.contains(line)), "{all:?}");
+        }
+    }
+
     /// What a listing writes on the row of a worktree whose branch was on `origin` and is not any more.
     const GONE: &str = "su rama ya no está en origin";
     /// The line of a listing whose `origin/main` is not the tip the remote holds.

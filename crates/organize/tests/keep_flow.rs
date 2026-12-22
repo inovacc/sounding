@@ -614,6 +614,47 @@ fn a_stash_whose_reflog_is_gone_still_keeps_the_copy() {
 }
 
 #[test]
+fn a_stash_whose_reflog_cannot_be_read_makes_the_copy_wait() {
+    // BUG-176: stashes that cannot be read are not "no stashes". The copy is indexed first, as it was when its
+    // reflog was whole; then the file `.git\logs\refs\stash` becomes a folder, which libgit2 answers with an error
+    // («requested file is a directory»), not with an empty log. Its last commit is 300 days old, so the stash
+    // reason is the only one judged.
+    let src = scratch("stash-badlog-src");
+    let dest = scratch("stash-badlog-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", false);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let log = copy.join(".git").join("logs").join("refs").join("stash");
+    assert!(log.is_file(), "the fixture needs the stash reflog file");
+    fs::remove_file(&log).expect("remove the stash reflog");
+    fs::create_dir(&log).expect("a folder where the stash reflog was");
+
+    let unread = "no se pudieron leer sus stashes";
+    let want = copy.to_string_lossy().to_lowercase().replace('/', "\\");
+    for delete in [false, true] {
+        let k = keep(&idx, &src, &dest, NOW, delete).expect("keep");
+        assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+        assert!(
+            k.repos
+                .iter()
+                .filter(|r| r.root.to_lowercase().replace('/', "\\") == want)
+                .any(|r| r.why.iter().any(|w| w.contains(unread))),
+            "{:?}",
+            k.repos
+        );
+    }
+    assert!(
+        copy.join(".git").exists() && log.is_dir(),
+        "a copy whose stashes cannot be read is not deleted"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
 fn a_stash_with_its_reflog_keeps_the_copy() {
     // the guard: the same copy with its reflog as git left it
     let src = scratch("stash-log-src");
