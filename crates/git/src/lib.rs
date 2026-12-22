@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
+pub use diff::{DiffLimits, commit_diff, dirty_hash, range_diff, worktree_diff};
 use domain::origin::without_credentials;
 use domain::{
     CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo, Unreadable, UnreadableState,

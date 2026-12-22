@@ -1400,6 +1400,25 @@ fn sounding_signature() -> Result<Signature<'static>, Stop> {
     )?)
 }
 
+/// The message of a wip commit: `subject`, and the fingerprint the plan gave as its trailer, so that a later plan
+/// knows this work is brought (R-18). Without a fingerprint, the subject alone; so too when the work of `source` is no
+/// longer the one the scan read, since that fingerprint would name work the commit does not hold: it is brought once
+/// more instead. Call it after the commit's tree is made. A fingerprint that cannot be read again (the copy's history
+/// is incomplete) leaves the plan's.
+fn wip_message(subject: String, source: &str, add: &BranchAdd) -> String {
+    let Some(planned) = &add.dirty_hash else {
+        return subject;
+    };
+    let now = git::open_repository(Path::new(source)).and_then(|repo| git::dirty_hash(&repo));
+    if now.is_ok_and(|now| now.as_ref() != Some(planned)) {
+        return subject;
+    }
+    format!(
+        "{subject}\n\n{}{planned}\n",
+        crate::plan::DIRTY_HASH_TRAILER
+    )
+}
+
 /// The uncommitted work of a copy as a commit over its HEAD, written only into the target's object database. The
 /// copy's working tree is read, never touched.
 fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
@@ -1448,7 +1467,11 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         None,
         &sig,
         &sig,
-        &format!("wip: cambios sin confirmar en {source}"),
+        &wip_message(
+            format!("wip: cambios sin confirmar en {source}"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[&parent],
     )?;
@@ -1486,7 +1509,11 @@ fn import_wip_without_head(
         None,
         &sig,
         &sig,
-        &format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+        &wip_message(
+            format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[],
     )?;
