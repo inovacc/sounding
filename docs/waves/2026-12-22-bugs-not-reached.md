@@ -183,7 +183,7 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 * **Done-signal:** removing by name a worktree whose branch is pushed, not in the base and without a pull request says so, and `worktrees` says that `inovacc/monorepo` has an archived remote.
 * **Real data:** GitHub, read only: `inovacc/monorepo` (archived: `gh repo view inovacc/monorepo --json isArchived` → `true`, 2026-12-22) and `inovacc/sounding`; a scratch home whose clone of `inovacc/sounding` has the GitHub address as `origin`, so that what is removed is a scratch folder.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** the quilate session, `task check` exit 0 at 86a2a64 (668 announced, 667 pass, 1 ignored, 0 fail), after a first run that stopped at lint on 339b145; the commits after 86a2a64 change documents only · **Judge:** Codex, read-only, two readings: two `DEFECT`s on 30fbd71, both changed in 339b145; the second reading (code after 30fbd71, ledger, notes) `CLEAN`
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -194,8 +194,19 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | not started |
-| 3.2 | - | - | - | not started |
+| 3.1 | build of bc95b06 (main's code at a45cfac). GitHub, read only, 2026-12-22: `fix/reopen`, `fix/session-env` and `docs/build-slots` are on origin, not in `main`, and no open pull request has them as head. Scratch home whose clone has `https://github.com/inovacc/sounding.git` as origin, worktree of `fix/reopen` made with `P feature reopen … --kind fix` (clean, level with `origin/fix/reopen`): `P remove-worktree inovacc_sounding_reopen` → `quitado  worktree  fix/reopen@…`, exit 0, the folder gone, no word about a pull request | `crates/cli/src/workspace.rs:4018` `removing_a_pushed_branch_without_a_pull_request_says_so`, `:4046` `…_with_an_open_pull_request_says_nothing`, `:4059` `…_whose_branch_the_base_holds_asks_nothing`, `:4075` `removing_a_branch_origin_does_not_have_asks_nothing`, `:4126` `what_remove_worktree_reads_first_says_whether_the_base_holds_the_branch`; yes, by falsification (Quilate): the first alone on 30fbd71, the others in the batches of 339b145, each failing. In batch 1 the two «asks nothing» tests fell with `if removed.in_base` and `if !removed.on_origin` both broken, so which line fells which was not told apart. `…_of_another_host_asks_nothing` (`:4096`) and `…_when_github_cannot_be_asked_says_so_in_one_line` (`:4115`) were not falsified | build of 339b145 (SHA-256 e26abaec…), the scratch home of the Before: `P remove-worktree inovacc_sounding_reopen` → `quitado  worktree  fix/reopen@…` and `sin pull request: fix/reopen está en origin y no en la base: `sounding feature reopen --repo inovacc/sounding --kind fix` la reabre`, exit 0. A branch with an open pull request (`fix/remote-base`): only the `quitado` line | proven |
+| 3.2 | same build, live, read only: `S worktrees --repo inovacc/monorepo` → `B:/platform/inovacc/monorepo/  (base main)` and `(ningún worktree)`, no line about the remote; `gh repo view inovacc/monorepo --json isArchived` → `true` | `crates/cli/src/workspace.rs:5267` `remote_lines_say_an_archived_remote`, `:5288` `worktrees_asks_archived_only_where_it_asks_origin`, `:5113` `a_command_that_never_answers_stops_at_the_deadline`; yes, by falsification (Quilate, batch 1 of 339b145): each fails, and with them `remote_lines_say_each_fact_once` and `a_remote_that_never_answers_stops_at_the_deadline_and_leaves_no_process`. `origin_archived_asks_github_by_the_name_of_a_github_origin` (`:5383`) was not falsified; `GhWithin::meta` has no test | same build, live, read only: `S worktrees --repo inovacc/monorepo` → `aviso: el remoto está archivado: no admite push` above `(ningún worktree)`, 6 s; `S worktrees --repo inovacc/sounding` → 0 lines with «archivado» | proven |
+
+**Amendments to wave 3**
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-22 | the Before ran with the build of bc95b06, which is main's code at a45cfac | the branch starts there with no change of code |
+| 2026-12-22 | 3.1's proof uses `fix/reopen` | the first of the three branches GitHub shows pushed, outside `main` and without an open pull request |
+| 2026-12-22 | 3.1: the line is printed only when the repository has `refs/remotes/origin/<branch>`, read before the removal (`RemovedBranch.on_origin`); test `removing_a_branch_origin_does_not_have_asks_nothing` | Codex's reading of 30fbd71 (`DEFECT`): the line said «está en origin» without that being checked |
+| 2026-12-22 | 3.2: the archived question runs `gh api repos/<repo>` inside the remote deadline of 30 s (`run_within`, taken out of `git_remote`; `GhWithin`); test `a_command_that_never_answers_stops_at_the_deadline` | Codex's reading of 30fbd71 (`DEFECT`): `worktrees --repo` could wait without limit. `GhWithin::meta` itself has no test: it needs `gh` and the network |
+| 2026-12-22 | 3.2: a repository named with `--repo` is asked about its origin and about archived even with no worktree | the proof's repository (`inovacc/monorepo`) has no worktree; before, that listing asked the remote nothing. It now costs one `ls-remote` and one `gh api`, each inside the deadline |
+| 2026-12-22 | the falsifications of commit 339b145 run in two batches (seven lines broken at once and the whole `cli` suite, then one line) instead of one at a time; falsification a ran alone on 30fbd71 | the compile queue of 2026-12-22 took 15 to 50 minutes per turn; in a batch each broken line still has its own test, but a test that two lines would break is attributed to both |
 
 ### Wave 4: Organizar and command rows built with a test and never run on data
 

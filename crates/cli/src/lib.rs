@@ -2478,11 +2478,24 @@ fn execute(cli: Cli) -> Result<()> {
                 home.as_deref(),
                 Some(&matches[0].to_string_lossy()),
             );
+            // read before the act: afterwards the worktree is not listed and its local branch may be gone
+            let before = workspace::removed_branch(&idx, home.as_deref(), &matches[0], &name);
             let result = project::janitor::finish_named(&matches[0], &name, now);
             forget_removed_worktrees(&idx, &folders);
             let result = result?;
+            let removed = result.done.iter().any(|d| d.class == "worktree");
             for done in result.done {
                 println!("quitado  {}  {}", done.class, done.what);
+            }
+            // BUG-81: a branch that is only pushed and has no pull request is said, after the removal
+            if removed && let Some(before) = &before {
+                let said = workspace::lines_after_removal(before, || {
+                    let origin = workspace::origin_url(&matches[0])?;
+                    Ok(Box::new(workspace::GithubForge::new(&origin)?))
+                });
+                for line in said {
+                    println!("{line}");
+                }
             }
             for refused in result.refused {
                 println!("conservado  {}  {}", refused.what, refused.reason);
