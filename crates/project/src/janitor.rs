@@ -426,21 +426,42 @@ fn set_writable(p: &Path) {
     }
 }
 
-fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git2::Error> {
-    if repo
-        .find_branch(name, BranchType::Local)
-        .and_then(|mut b| b.delete())
-        .is_ok()
+/// Deletes the local branch `name` only while it still stands on `tip`, the commit the sweep judged: the branch is
+/// looked up by name twice (the second time after clearing the read-only folders), and at each look-up one found on
+/// another commit is left where it is (BUG-177 e).
+///
+/// # Errors
+/// The reason the branch stays, in the words the answer shows: it moved, or git's own message.
+fn delete_branch(repo: &Repository, common: &Path, name: &str, tip: Oid) -> Result<(), String> {
+    if let Ok(mut b) = repo.find_branch(name, BranchType::Local)
+        && delete_on_tip(&mut b, name, tip)?.is_ok()
     {
         return Ok(());
     }
     clear_ref_dirs(common);
     match repo.find_branch(name, BranchType::Local) {
-        Ok(mut b) => b.delete(),
+        Ok(mut b) => delete_on_tip(&mut b, name, tip)?.map_err(|e| e.message().to_owned()),
         // only a branch that is not there counts as gone; one that cannot be read may still exist
         Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(()),
-        Err(e) => Err(e),
+        Err(e) => Err(e.message().to_owned()),
     }
+}
+
+/// `Branch::delete` on `b`, the branch found as `name`, when its reference still points at `tip`. The outer error is
+/// the reason a branch that moved stays; the inner result is git's answer to the deletion.
+fn delete_on_tip(
+    b: &mut git2::Branch<'_>,
+    name: &str,
+    tip: Oid,
+) -> Result<Result<(), git2::Error>, String> {
+    let now = b.get().target();
+    if now == Some(tip) {
+        return Ok(b.delete());
+    }
+    let new = now.map_or_else(|| "otra referencia".to_owned(), |o| o.to_string());
+    Err(format!(
+        "la rama {name} se movió mientras se barría (ahora en {new}): se queda"
+    ))
 }
 
 /// Clears the read-only attribute under the folders of `common` a branch deletion writes in.
@@ -460,8 +481,9 @@ fn clear_ref_dirs(common: &Path) {
 /// not check leaves the branch where it is. The branch is then removed by [`delete_locked`], with the tag and the
 /// branch both locked and read again: a tag that changed or a branch that moved off `tip` leaves the branch, and so
 /// does a lock another process holds; what remains is only a process that ignores git's lock files. The branch's
-/// configuration (`branch.<name>.*`) goes with it. Without `archive` the branch is deleted by name, as before.
-/// Returns the tag (`archive/<name>`) when one keeps the tip.
+/// configuration (`branch.<name>.*`) goes with it. Without `archive` the branch is deleted by [`delete_branch`], only
+/// while it is still on `tip`. Either way, the reflog file of a branch that went is removed
+/// ([`forget_branch_reflog`]). Returns the tag (`archive/<name>`) when one keeps the tip.
 ///
 /// # Errors
 /// The reason the branch stays, in the words the answer shows.
@@ -472,10 +494,39 @@ fn archive_then_delete(
     tip: Oid,
     archive: bool,
 ) -> Result<Option<String>, String> {
+    let tag = delete_judged(repo, common, name, tip, archive)?;
+    forget_branch_reflog(common, name);
+    Ok(tag)
+}
+
+/// Removes what is left of the reflog of the deleted branch `name`: the file `<common>/logs/refs/heads/<name>`, which
+/// a reference removed in a transaction leaves behind (seen 2026-12-22 after an `--archive` deletion), and then its
+/// parent folders while they are empty, never `<common>/logs/refs/heads` itself. What cannot be removed is left: the
+/// branch is gone either way.
+fn forget_branch_reflog(common: &Path, name: &str) {
+    let heads = common.join("logs").join("refs").join("heads");
+    let file = name.split('/').fold(heads.clone(), |p, s| p.join(s));
+    let _ = fs::remove_file(&file);
+    let mut dir = file.parent();
+    while let Some(d) = dir.filter(|d| *d != heads && d.starts_with(&heads)) {
+        // a folder that still holds something is not removed, and the walk ends there
+        if fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}
+
+/// The deletion [`archive_then_delete`] describes, without its tail.
+fn delete_judged(
+    repo: &Repository,
+    common: &Path,
+    name: &str,
+    tip: Oid,
+    archive: bool,
+) -> Result<Option<String>, String> {
     if !archive {
-        return delete_branch(repo, common, name)
-            .map(|()| None)
-            .map_err(|e| e.message().to_owned());
+        return delete_branch(repo, common, name, tip).map(|()| None);
     }
     let tag = format!("archive/{name}");
     let full = format!("refs/tags/{tag}");
@@ -554,6 +605,11 @@ fn commit_of(repo: &Repository, refname: &str) -> Result<Oid, git2::Error> {
 /// one is the reason the branch stays: the tag is no longer on `tip`, or the branch moved. A branch that is not there
 /// any more counts as gone, the tag being on `tip`. Every lock is released when the transaction is committed or
 /// dropped. What remains is only a process that ignores git's lock files.
+///
+/// Under the locks the branch is also looked for again in the main checkout and the worktrees ([`checked_out`]), and
+/// one checked out since the caller looked stays (BUG-177 a). This narrows the window and does not close it:
+/// `git switch` takes no lock on the branch reference, so a checkout made between this look and the removal is not
+/// seen.
 fn delete_locked(
     repo: &Repository,
     name: &str,
@@ -580,6 +636,11 @@ fn delete_locked(
         // only a branch that is not there counts as gone
         Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(Ok(())),
         Err(e) => return Err(e),
+    }
+    if checked_out(repo).iter().any(|b| b == name) {
+        return Ok(Err(format!(
+            "está en un checkout o worktree: la rama se queda (la etiqueta {tag} guarda su commit {tip})"
+        )));
     }
     tx.remove(&branch_ref)?;
     tx.commit()?;
@@ -3003,5 +3064,100 @@ mod tests {
         let tags = repo.references_glob("refs/tags/*").expect("tags").count();
         assert_eq!(tags, 0, "no tag at all");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-177 (a): a branch checked out after the caller looked is seen again under the locks and stays.
+    #[test]
+    fn a_branch_checked_out_after_the_first_look_stays() {
+        let (dir, repo, c2) = feat_off_main("locked-checkout");
+        repo.reference("refs/tags/archive/feat", c2, false, "t")
+            .expect("tag");
+        let wt = beside(&dir, "wt");
+        add_worktree(&repo, "feat-wt", &wt, "feat");
+        let why = delete_locked(&repo, "feat", c2)
+            .expect("no git failure")
+            .expect_err("a checked-out branch stays");
+        assert!(why.contains("está en un checkout o worktree"), "{why}");
+        assert!(why.contains("archive/feat"), "{why}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
+    }
+
+    /// BUG-177 (e): without `archive`, a branch found on another commit than the one judged is not deleted.
+    #[test]
+    fn a_branch_that_moved_is_not_deleted_without_archive() {
+        let (dir, repo, old) = feat_off_main("plain-moved");
+        // the branch gets one more commit after its tip was read
+        repo.set_head("refs/heads/feat").expect("head");
+        let new = commit_at(&repo, &dir, "later", NOW - DAY);
+        repo.set_head("refs/heads/main").expect("head");
+        assert_ne!(old, new);
+        let common = repo.commondir().to_path_buf();
+        let err =
+            delete_branch(&repo, &common, "feat", old).expect_err("a moved branch is not deleted");
+        assert!(err.contains("feat") && err.contains("se movió"), "{err}");
+        assert!(err.contains(&new.to_string()), "{err}");
+        assert!(!err.contains("archive/"), "no tag is named: {err}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(new),
+            "the branch stays at its new commit"
+        );
+        // on the tip judged it goes
+        delete_branch(&repo, &common, "feat", new).expect("on its tip the branch goes");
+        assert!(!exists(&repo, "feat"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-177 (c): a deleted branch leaves no reflog file, with and without `archive`, and a nested name leaves no
+    /// emptied folder either. The file is there before the deletion, so the test cannot pass on nothing.
+    #[test]
+    fn a_deleted_branch_leaves_no_reflog() {
+        for archive in [true, false] {
+            for name in ["feat", "feat/rl"] {
+                let way = if archive { "archive" } else { "plain" };
+                let (dir, repo, c1) =
+                    with_main(&format!("reflog-{way}-{}", name.replace('/', "_")));
+                let first = repo.find_commit(c1).expect("c");
+                repo.branch(name, &first, false).expect("branch");
+                drop(first);
+                let refname = format!("refs/heads/{name}");
+                let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+                let mut log = repo.reflog(&refname).expect("reflog");
+                log.append(c1, &sig, Some("branch: Created from main"))
+                    .expect("append");
+                log.write().expect("write reflog");
+                drop(log);
+                let common = repo.commondir().to_path_buf();
+                let heads = common.join("logs").join("refs").join("heads");
+                let file = name.split('/').fold(heads.clone(), |p, s| p.join(s));
+                assert!(
+                    file.is_file(),
+                    "{way} {name}: the reflog file is there before"
+                );
+                let got = archive_then_delete(&repo, &common, name, c1, archive);
+                assert_eq!(
+                    got,
+                    Ok(archive.then(|| format!("archive/{name}"))),
+                    "{way} {name}"
+                );
+                assert!(!exists(&repo, name), "{way} {name}: the branch is gone");
+                assert!(
+                    !file.exists(),
+                    "{way} {name}: the reflog file is still there"
+                );
+                assert!(
+                    !heads.join("feat").exists(),
+                    "{way} {name}: logs/refs/heads/feat is still there"
+                );
+                assert!(heads.is_dir(), "{way} {name}: logs/refs/heads remains");
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
     }
 }
