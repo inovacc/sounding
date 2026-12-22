@@ -1155,4 +1155,110 @@ mod tests {
         }
         assert_eq!(mentions(&root, "acme/tool", 20), ["small.txt:2"]);
     }
+
+    const TOOL: &str = "https://github.com/acme/tool.git";
+
+    /// Two copies of `acme/tool`, indexed: `repos\acme\tool`, the canonical one because `repos` is the folder of the
+    /// repositories in use, and `old\acme\tool`.
+    fn two_copies(idx: &mut Index, base: &Path) -> (PathBuf, PathBuf) {
+        let canon = base.join("repos").join("acme").join("tool");
+        let other = base.join("old").join("acme").join("tool");
+        indexed(idx, &canon, TOOL);
+        indexed(idx, &other, TOOL);
+        idx.set_setting(
+            index::SETTING_WORKSPACE,
+            &base.join("repos").to_string_lossy(),
+        )
+        .expect("workspace");
+        (canon, other)
+    }
+
+    /// Whether `said` has a line with the command that points the `origin` of the copy ending in `tail` at `beta`.
+    fn names_the_repoint(said: &str, tail: &str) -> bool {
+        said.lines().any(|l| {
+            l.contains("git -C ")
+                && folded(l).contains(&folded(tail))
+                && l.contains("remote set-url origin https://github.com/beta/tool.git")
+        })
+    }
+
+    #[test]
+    fn of_two_copies_the_canonical_one_moves_and_the_other_is_named_with_its_command() {
+        // BUG-145: «error: dyammarcano/rpm está más de una vez: …» named no way on
+        let base = scratch("two-copies");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        let fake = Fake::new(false);
+        let said =
+            move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect("the canonical moves");
+        let new = base.join("repos").join("beta").join("tool");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(new.join("a.txt").exists() && !canon.exists(), "{said}");
+        assert_eq!(origin_of(&new), "https://github.com/beta/tool.git");
+        // the other copy is neither moved nor changed: its command is printed
+        assert!(
+            other.join("a.txt").exists() && !base.join("old").join("beta").exists(),
+            "{said}"
+        );
+        assert_eq!(origin_of(&other), TOOL);
+        assert!(names_the_repoint(&said, r"old\acme\tool"), "{said}");
+        let held: Vec<String> = roots(&idx).iter().map(|r| folded(r)).collect();
+        assert_eq!(held.len(), 2, "{held:?}");
+        assert!(
+            held.iter().any(|r| r.ends_with(r"repos\beta\tool"))
+                && held.iter().any(|r| r.ends_with(r"old\acme\tool")),
+            "{held:?}"
+        );
+    }
+
+    // PROPOSED SIGNATURE, not in the code yet (wave 3, item 3.3, decision 10): `--from <folder>` as
+    //   pub fn move_repo_from(idx: &mut Index, arg: &str, to: &str, from: Option<&Path>, dry_run: bool,
+    //       gh: &dyn Transfer) -> Result<String>
+    // with `move_repo` calling it with `None`. The two tests below are compiled out with `cfg(any())` so the file
+    // builds today; the gate is removed in the change that adds the function.
+    #[cfg(any())]
+    #[test]
+    fn from_names_another_copy_of_the_project_and_that_one_moves() {
+        let base = scratch("from-copy");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        let fake = Fake::new(false);
+        let said = move_repo_from(&mut idx, "acme/tool", "beta", Some(&other), false, &fake)
+            .expect("the named copy moves");
+        let new = base.join("old").join("beta").join("tool");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(new.join("a.txt").exists() && !other.exists(), "{said}");
+        assert_eq!(origin_of(&new), "https://github.com/beta/tool.git");
+        assert!(
+            canon.join("a.txt").exists() && !base.join("repos").join("beta").exists(),
+            "{said}"
+        );
+        assert_eq!(origin_of(&canon), TOOL);
+        assert!(names_the_repoint(&said, r"repos\acme\tool"), "{said}");
+    }
+
+    #[cfg(any())]
+    #[test]
+    fn a_from_that_is_not_a_copy_of_the_project_is_refused_before_anything() {
+        let base = scratch("from-stranger");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        // indexed, in the right folder shape, but a copy of another project
+        let stranger = base.join("x").join("acme").join("tool");
+        indexed(&mut idx, &stranger, "https://github.com/acme/other.git");
+        let fake = Fake::new(false);
+        move_repo_from(&mut idx, "acme/tool", "beta", Some(&stranger), false, &fake)
+            .expect_err("refused");
+        assert_eq!(fake.calls.get(), 0);
+        for kept in [&canon, &other, &stranger] {
+            assert!(kept.join("a.txt").exists(), "{} stays", kept.display());
+        }
+        for parent in ["repos", "old", "x"] {
+            assert!(!base.join(parent).join("beta").exists(), "{parent}");
+        }
+        assert_eq!(origin_of(&canon), TOOL);
+        assert_eq!(origin_of(&other), TOOL);
+        assert_eq!(origin_of(&stranger), "https://github.com/acme/other.git");
+        assert_eq!(roots(&idx).len(), 3);
+    }
 }

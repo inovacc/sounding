@@ -444,6 +444,108 @@ fn a_move_brings_each_repository_with_its_work_and_deletes_it_from_where_it_was(
     );
 }
 
+/// A copy `src\<name>` whose branch `feat/solo` holds one commit of its own, 200 days old, and the repository
+/// `dest\o\<name>` that got that commit the way a real one does: the branch was fetched, then its reference and its
+/// reflog were removed, and nothing pruned the object. With `other`, a branch of that name in the destination still
+/// points at the commit. Returns the copy's folder and the commit.
+fn copy_with_a_branch_the_destination_fetched_and_dropped(
+    src: &Path,
+    dest: &Path,
+    name: &str,
+    other: Option<&str>,
+) -> (PathBuf, git2::Oid) {
+    let copy = src.join(name);
+    let r = repo_at(&copy, 300);
+    let home = dest.join("o").join(name);
+    let holder = Repository::clone(&url(&copy), &home).expect("clone");
+    let head = r.head().expect("head").peel_to_commit().expect("c");
+    r.branch("feat/solo", &head, false).expect("branch");
+    r.set_head("refs/heads/feat/solo").expect("set");
+    commit(&r, &copy, "solo.txt", NOW - 200 * DAY);
+    let tip = r.head().expect("head").target().expect("oid");
+
+    holder
+        .remote_anonymous(&url(&copy))
+        .expect("remote")
+        .fetch(&["refs/heads/feat/solo:refs/heads/feat/solo"], None, None)
+        .expect("fetch");
+    if let Some(branch) = other {
+        let c = holder.find_commit(tip).expect("fetched commit");
+        holder.branch(branch, &c, false).expect("other branch");
+    }
+    holder
+        .find_reference("refs/heads/feat/solo")
+        .expect("fetched ref")
+        .delete()
+        .expect("delete ref");
+    // the reflog entries go too (`git reflog expire --expire=now`), and no prune runs: the object stays
+    let _ = holder.reflog_delete("refs/heads/feat/solo");
+    assert!(
+        holder.odb().expect("odb").exists(tip),
+        "the fixture needs the object still in the destination"
+    );
+    let pointing = holder
+        .references()
+        .expect("refs")
+        .flatten()
+        .filter(|held| held.target() == Some(tip))
+        .count();
+    assert_eq!(
+        pointing,
+        usize::from(other.is_some()),
+        "the fixture needs the commit held by the other branch only"
+    );
+    (copy, tip)
+}
+
+#[test]
+fn a_commit_the_destination_has_as_an_object_no_reference_reaches_keeps_the_copy_waiting() {
+    // BUG-173: the object goes at git's next clean-up, after the copy is gone
+    let src = scratch("unreach-src");
+    let dest = scratch("unreach-dest");
+    let (copy, _) = copy_with_a_branch_the_destination_fetched_and_dropped(&src, &dest, "r", None);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    let missing = format!("{} no tiene: feat/solo", dest.display());
+    assert!(
+        k.repos.iter().any(|r| r.why.contains(&missing)),
+        "the branch is named: {:?}",
+        k.repos
+    );
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    assert!(
+        copy.join("solo.txt").exists(),
+        "a copy whose commit nothing holds is not deleted"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_commit_another_branch_of_the_destination_reaches_lets_the_copy_go() {
+    // the guard of BUG-173: held under another name is held
+    let src = scratch("reach-src");
+    let dest = scratch("reach-dest");
+    let (copy, _) =
+        copy_with_a_branch_the_destination_fetched_and_dropped(&src, &dest, "r", Some("otra"));
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
 #[test]
 fn every_reason_keep_writes_has_a_kind() {
     for why in [
