@@ -1,5 +1,5 @@
 # Backlog
-<!-- rev:081 (RFC 3339) 2026-12-22T10:35:17Z -->
+<!-- rev:082 (RFC 3339) 2026-12-22T19:27:55Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
