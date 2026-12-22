@@ -5320,14 +5320,14 @@ mod tests {
         let mut replies = ask_remotes(&paths, true, origin, archived);
         replies.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(taken(&origins), [silent.clone(), with.clone()]);
-        assert_eq!(taken(&archives), [with.clone()]);
+        assert_eq!(taken(&archives), std::slice::from_ref(&with));
         let said: Vec<(&Path, bool)> = replies.iter().map(|r| (r.0.as_path(), r.2)).collect();
         assert_eq!(said, [(silent.as_path(), false), (with.as_path(), true)]);
 
         // named with --repo: asked both, worktree record or not
         let replies = ask_remotes(std::slice::from_ref(&without), false, origin, archived);
-        assert_eq!(taken(&origins), [without.clone()]);
-        assert_eq!(taken(&archives), [without.clone()]);
+        assert_eq!(taken(&origins), std::slice::from_ref(&without));
+        assert_eq!(taken(&archives), std::slice::from_ref(&without));
         assert_eq!(replies.len(), 1);
         assert!(replies[0].2);
 
