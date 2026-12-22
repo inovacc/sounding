@@ -141,7 +141,7 @@ written outside `<scratch>` unless a wave says so.
 * **Done-signal:** an unknown kind is named as a kind; the line about open worktrees names each one's owner; without `--kind`, a branch another session just pushed is found, and `--done` is not changed by it; the printed command and the «desde» line say where the branch really starts.
 * **Real data:** live and read-only for 1.1, 1.2, the live line of 1.3 and the `--check` lines of 1.4. A scratch home for the rest. For 1.2's second line, an index made with `S --db <scratch>\w1\noreg.sqlite projects --set-home B:\platform`, which holds no workstream.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** Quilate: `task check` exit 0 at 22b521d (fmt:check, clippy `-D warnings`, `cargo test --workspace`: 599 announced, 598 pass, 1 ignored, 0 fail), 2026-12-22; the commits after it change documents only · **Judge:** Codex, read-only, 2026-12-22: `CLEAN`
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
