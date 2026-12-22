@@ -202,8 +202,9 @@ pub struct FeatureAsk<'a> {
     pub from: Option<&'a str>,
     pub done: bool,
     pub harness: Option<&'a str>,
-    /// The branch's kind, its prefix.
-    pub kind: &'a str,
+    /// The branch's kind, its prefix; `None` when `--kind` was not given (the kind is then chosen from the branches
+    /// of that name, see [`resolve_kind`]).
+    pub kind: Option<&'a str>,
     /// Only answer whether the branch may be made.
     pub check: bool,
     /// How long its creator estimates the workstream will take (`90m`, `2h`, `1d`); asked when absent and
@@ -242,6 +243,8 @@ pub fn feature(
     let label = workstream_repo(home, &repo)?;
     print_claims(idx, &label);
     if done {
+        // `--done` chooses no kind: it ends the worktree that answers to the name, whatever other kinds of that
+        // name origin holds (BUG-152)
         println!("{}", done_said(home, idx, &repo, &label, &path, name)?);
         return Ok(());
     }
@@ -260,33 +263,22 @@ pub fn feature(
     let name = project::slug(name);
     if check {
         // the consultation: what would be made and whether it may be, nothing changed
-        let v = check_verdict(&repo, &name, kind, from, &root)?;
-        if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
-            println!("{n}");
-        }
-        // the printed command is one a shell keeps whole and that finds this repository again (wave 2 item 2.3), with
-        // the estimate given, when one was (amendment of wave 2: `--estimate 1d --check` still said «<duración>»)
-        let arg = repo_arg(idx, home, repo.workdir().unwrap_or(&path));
-        let est = estimate.unwrap_or("<duración>");
-        match &v.refusal {
-            None if v.reopen => println!(
-                "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {arg} --kind {kind} --estimate {est}",
-                v.branch,
-                v.folder.display(),
-            ),
-            None => println!(
-                "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {arg} --kind {kind} --estimate {est}",
-                v.branch,
-                v.folder.display(),
-                v.base,
-            ),
-            Some(why) => {
-                println!("no  {}: {why}", v.branch);
-                bail!("Sounding no deja crear {} ahora", v.branch);
-            }
-        }
-        if v.refusal.is_none() && estimate.is_none() {
-            println!("estimación: obligatoria (--estimate)");
+        let (said, refused) = check_said(
+            idx,
+            home,
+            &repo,
+            &path,
+            &CheckAsk {
+                name: &name,
+                kind,
+                from,
+                estimate,
+            },
+            &root,
+        )?;
+        print!("{said}");
+        if let Some(branch) = refused {
+            bail!("Sounding no deja crear {branch} ahora");
         }
         return Ok(());
     }
@@ -309,6 +301,9 @@ pub fn feature(
     };
     // the base is judged against the remote as it stands now, not as of the last fetch (BUG-117 c, BUG-84)
     fetch_origin_warn(&repo);
+    // the kind is chosen from the branches origin holds now: after the fetch, not before it (BUG-152)
+    let kind = resolve_kind(&repo, &name, kind)?;
+    let kind = kind.as_str();
     if let Some(l) = base_lag_line(
         &repo,
         from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
@@ -316,25 +311,21 @@ pub fn feature(
     ) {
         println!("{l}");
     }
-    if let Some(n) = worktree::open_notice(&worktree::open_names(&repo)?) {
+    if let Some(n) = open_line(idx, &label, &repo)? {
         println!("{n}");
     }
     let reopening = worktree::consult(&repo, &name, kind, from, &root)?.reopen;
     let f = worktree::start_kind(&repo, &name, kind, from, &root)?;
-    if reopening {
-        println!(
-            "feature  {}  reabierta en {}  (la rama existía; sigue desde su último commit)",
+    println!(
+        "{}",
+        made_said(
+            &repo,
             f.branch.as_deref().unwrap_or(""),
-            f.path.display()
-        );
-    } else {
-        println!(
-            "feature  {}  en {}  desde {}",
-            f.branch.as_deref().unwrap_or(""),
-            f.path.display(),
-            from.map_or_else(|| worktree::base_branch(&repo), str::to_owned)
-        );
-    }
+            &f.path,
+            reopening,
+            from
+        )
+    );
     let owner = crate::workstream::owner_from_env(owner);
     let opened = now();
     let branch = f.branch.clone().unwrap_or_else(|| format!("{kind}/{name}"));
@@ -368,6 +359,188 @@ pub fn feature(
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())
+}
+
+/// The kind a `feature` call works with: the one given, else the one whose branch `<kind>/<name>` exists here or on
+/// the last-fetched `origin` ([`worktree::kind_for`]).
+///
+/// # Errors
+/// Fails when no kind was given and several kinds have a branch of that name.
+fn resolve_kind(repo: &git2::Repository, name: &str, kind: Option<&str>) -> Result<String> {
+    match kind {
+        Some(k) => Ok(k.to_owned()),
+        None => Ok(worktree::kind_for(repo, &project::slug(name))?.to_owned()),
+    }
+}
+
+/// What `--check` is asked besides the repository: the already slugged `name`, the kind when given, `--from` and
+/// `--estimate`.
+#[derive(Clone, Copy)]
+struct CheckAsk<'a> {
+    name: &'a str,
+    kind: Option<&'a str>,
+    from: Option<&'a str>,
+    estimate: Option<&'a str>,
+}
+
+/// Everything `--check` prints, as text, and the branch it refuses when it does: [`check_verdict`] plus the line about
+/// the open worktrees and the command that makes the branch. Nothing is changed.
+///
+/// # Errors
+/// Fails when the kind cannot be chosen or git cannot be read.
+fn check_said(
+    idx: &index::Index,
+    home: Option<&Path>,
+    repo: &git2::Repository,
+    path: &Path,
+    ask: &CheckAsk<'_>,
+    root: &Path,
+) -> Result<(String, Option<String>)> {
+    let CheckAsk {
+        name,
+        kind,
+        from,
+        estimate,
+    } = *ask;
+    // origin is asked once, before the kind is chosen: its answer gives the kind and whether the branch is there
+    // (BUG-152, decision 7)
+    let on_origin = origin_kinds(repo, name);
+    let kind = match kind {
+        Some(k) => k,
+        None => {
+            let here = worktree::kinds_known(repo, name);
+            let found: Vec<&'static str> = worktree::KINDS
+                .into_iter()
+                .filter(|k| here.contains(k) || on_origin.contains(k))
+                .collect();
+            worktree::kind_among(name, &found)?
+        }
+    };
+    let v = check_verdict(repo, name, kind, from, root, &on_origin)?;
+    let mut out = String::new();
+    let label = workstream_repo(home, repo)?;
+    if let Some(n) = open_line(idx, &label, repo)? {
+        out.push_str(&n);
+        out.push('\n');
+    }
+    // the printed command is one a shell keeps whole and that finds this repository again (wave 2 item 2.3), with
+    // the estimate given, when one was (amendment of wave 2: `--estimate 1d --check` still said «<duración>»)
+    let arg = repo_arg(idx, home, repo.workdir().unwrap_or(path));
+    let est = estimate.unwrap_or("<duración>");
+    // the command keeps the base it was asked with (B-90 c)
+    let from_arg = from.map(|f| format!(" --from {f}")).unwrap_or_default();
+    match &v.refusal {
+        None if v.reopen => out.push_str(&format!(
+            "sí  {}  existe: se reabre en {}\n    ábrela con: sounding feature {name} --repo {arg} --kind {kind} --estimate {est}\n",
+            v.branch,
+            v.folder.display(),
+        )),
+        None => out.push_str(&format!(
+            "sí  {}  en {}  desde {}\n    créala con: sounding feature {name} --repo {arg} --kind {kind}{from_arg} --estimate {est}\n",
+            v.branch,
+            v.folder.display(),
+            worktree::start_ref(repo, &v.base, from.is_some()),
+        )),
+        Some(why) => {
+            out.push_str(&format!("no  {}: {why}\n", v.branch));
+            return Ok((out, Some(v.branch)));
+        }
+    }
+    if estimate.is_none() {
+        out.push_str("estimación: obligatoria (--estimate)\n");
+    }
+    Ok((out, None))
+}
+
+/// The kinds whose branch `refs/heads/<kind>/<name>` `origin` holds now, asked in one `git ls-remote` for the seven
+/// full names and compared exactly on the ref column: git matches a pattern against the end of a name, so
+/// `copia/a/fix/x` would answer for `fix/x` (BUG-152). A read: nothing is written here. Empty with no `origin`; when
+/// `origin` does not answer, empty too, with one line on stderr saying the answer comes from this clone.
+fn origin_kinds(repo: &git2::Repository, name: &str) -> Vec<&'static str> {
+    let Some(dir) = repo.workdir() else {
+        return Vec::new();
+    };
+    if repo.find_remote("origin").is_err() {
+        return Vec::new();
+    }
+    let refs: Vec<String> = worktree::KINDS
+        .iter()
+        .map(|k| format!("refs/heads/{k}/{name}"))
+        .collect();
+    let mut args = vec!["ls-remote", "--heads", "origin"];
+    args.extend(refs.iter().map(String::as_str));
+    match git_in(dir, &args) {
+        Ok(out) => {
+            let held: Vec<&str> = out
+                .lines()
+                .filter_map(|l| l.split_whitespace().nth(1))
+                .collect();
+            worktree::KINDS
+                .into_iter()
+                .zip(&refs)
+                .filter(|(_, r)| held.contains(&r.as_str()))
+                .map(|(k, _)| k)
+                .collect()
+        }
+        Err(e) => {
+            eprintln!(
+                "aviso: origin no respondió ({e:#}): se contesta con lo que este clon conoce de «{name}»"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// The line `feature` prints when `repo` already has open worktrees, `None` when it has none. After each worktree's
+/// name comes whose it is: the owner of the open workstream of its branch in the repository `label`, or «sin dueño
+/// registrado» (BUG-136 a, decision 6).
+///
+/// # Errors
+/// Fails when git cannot list the worktrees or the workstream register cannot be read.
+fn open_line(idx: &index::Index, label: &str, repo: &git2::Repository) -> Result<Option<String>> {
+    let open = worktree::open_branches(repo)?;
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let streams = idx.open_workstreams(Some(label))?;
+    let named: Vec<String> = open
+        .into_iter()
+        .map(|(name, branch)| {
+            let owner = branch
+                .as_deref()
+                .and_then(|b| streams.iter().find(|w| w.branch == b))
+                .map_or("sin dueño registrado", |w| w.owner.as_str());
+            format!("{name} ({owner})")
+        })
+        .collect();
+    Ok(worktree::open_notice(&named))
+}
+
+/// The line a creation prints once the branch is made: where it is and where it started from.
+fn made_said(
+    repo: &git2::Repository,
+    branch: &str,
+    path: &Path,
+    reopening: bool,
+    from: Option<&str>,
+) -> String {
+    if reopening {
+        format!(
+            "feature  {branch}  reabierta en {}  (la rama existía; sigue desde su último commit)",
+            path.display()
+        )
+    } else {
+        format!(
+            "feature  {branch}  en {}  desde {}",
+            path.display(),
+            // where the branch started, not only the base's name (B-90 d)
+            worktree::start_ref(
+                repo,
+                &from.map_or_else(|| worktree::base_branch(repo), str::to_owned),
+                from.is_some()
+            )
+        )
+    }
 }
 
 /// How the workstream register names a repository: its `<org>/<repo>` under the home, else its folder with `/`.
@@ -449,22 +622,17 @@ fn close_workstreams_named(idx: &mut index::Index, label: &str, name: &str, how:
     }
 }
 
-/// The verdict `--check` gives: [`worktree::consult`] over what this clone knows, plus whether `origin` holds the branch.
+/// The verdict `--check` gives: [`worktree::consult`] over what this clone knows, plus whether `origin` holds the
+/// branch: `on_origin` is the answer of [`origin_kinds`] for this name, so the branch is there only by its exact name.
 fn check_verdict(
     repo: &git2::Repository,
     name: &str,
     kind: &str,
     from: Option<&str>,
     root: &Path,
+    on_origin: &[&str],
 ) -> Result<worktree::Verdict> {
-    // a read: `ls-remote` writes nothing here; no `origin`, or a failure, counts as absent
-    let remote_holds = repo.workdir().is_some_and(|dir| {
-        git_in(
-            dir,
-            &["ls-remote", "--heads", "origin", &format!("{kind}/{name}")],
-        )
-        .is_ok_and(|o| !o.trim().is_empty())
-    });
+    let remote_holds = on_origin.contains(&kind);
     Ok(worktree::consult_with_remote(
         repo,
         name,
@@ -1176,6 +1344,40 @@ fn find_feature<'a>(
     }
 }
 
+/// The kind `--deliver` works with: the one given; else the kind of the branch of the worktree that answers to `name`
+/// among `all`, so another session's branch of that name on origin changes nothing (BUG-152, decision 7); with no
+/// such worktree, the kind of the branch this clone knows after its fetch ([`worktree::kind_for`]).
+///
+/// # Errors
+/// Fails when no kind was given and several worktrees, or with none several branches, answer to the name.
+fn deliver_kind(
+    main: &git2::Repository,
+    all: &[worktree::Feature],
+    name: &str,
+    kind: Option<&str>,
+) -> Result<String> {
+    if let Some(k) = kind {
+        return Ok(k.to_owned());
+    }
+    let (new, old, tail) = (format!("_{name}"), format!("-{name}"), format!("/{name}"));
+    let open: Vec<&str> = all
+        .iter()
+        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
+        .filter_map(|f| f.branch.as_deref().and_then(|b| b.strip_suffix(&tail)))
+        .collect();
+    match open.as_slice() {
+        [] => Ok(worktree::kind_for(main, &project::slug(name))?.to_owned()),
+        [one] => Ok((*one).to_owned()),
+        many => bail!(
+            "hay varios worktrees «{name}»: {}; elige uno con --kind",
+            many.iter()
+                .map(|k| format!("{k}/{name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 /// `sounding feature <name> --deliver [--merge]`: the end of a feature in one command. The worktree must be clean and
 /// its branch pushed (this never pushes). An open pull request of the branch is reused, else one is opened against the
 /// base; with `merge` it is merged, the base checkout is brought up to date and indexed again; then what `--done`
@@ -1188,7 +1390,7 @@ pub fn deliver(
     home: Option<&Path>,
     repo: Option<&str>,
     name: &str,
-    kind: &str,
+    kind: Option<&str>,
     merge: bool,
     forge: &dyn Forge,
     idx: &mut index::Index,
@@ -1197,6 +1399,8 @@ pub fn deliver(
     let main = worktree::main_repository(&path)?;
     fetch_origin_warn(&main);
     let all = worktree::list(&main)?;
+    let kind = deliver_kind(&main, &all, name, kind)?;
+    let kind = kind.as_str();
     let Some(f) = find_feature(&all, name, kind) else {
         // `--done` removed the folder and kept the pushed branch while its pull request waits for review: the
         // delivery goes on from the remote (B-75)
@@ -2978,7 +3182,7 @@ mod tests {
             None,
             Some(&dir.to_string_lossy()),
             "login",
-            "feat",
+            Some("feat"),
             merge,
             forge,
             idx,
@@ -3036,7 +3240,7 @@ mod tests {
             from: None,
             done: true,
             harness: None,
-            kind: "feat",
+            kind: Some("feat"),
             check: false,
             estimate: None,
             owner: None,
@@ -3074,7 +3278,8 @@ mod tests {
         git_in(&other, &["push", "origin", "HEAD:refs/heads/docs/fetch-c"]).expect("push");
         let repo = git2::Repository::open(&dir).expect("open");
         let root = base.join("wts");
-        let v = check_verdict(&repo, "fetch-c", "docs", None, &root).expect("verdict");
+        let on_origin = origin_kinds(&repo, "fetch-c");
+        let v = check_verdict(&repo, "fetch-c", "docs", None, &root, &on_origin).expect("verdict");
         assert_eq!(v.refusal, None);
         assert!(
             v.reopen,
@@ -3090,6 +3295,258 @@ mod tests {
             repo.find_reference("refs/remotes/origin/docs/fetch-c")
                 .is_err(),
             "--check trajo origin"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// What `--check` prints for `name` in the repository at `dir`, worktrees made under `<base>\wts`.
+    fn said(dir: &Path, base: &Path, name: &str, kind: Option<&str>, from: Option<&str>) -> String {
+        let repo = git2::Repository::open(dir).expect("open");
+        let idx = index::Index::open_in_memory().expect("index");
+        let ask = CheckAsk {
+            name,
+            kind,
+            from,
+            estimate: Some("1h"),
+        };
+        check_said(&idx, None, &repo, dir, &ask, &base.join("wts"))
+            .expect("check")
+            .0
+    }
+
+    /// `delivery`'s repository with its open worktree removed, and a second clone of its remote.
+    fn delivery_with_other(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (base, dir, wt, remote) = delivery(name);
+        git_in(
+            &dir,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        )
+        .expect("remove wt");
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, &format!("{name}.txt"));
+        (base, dir, wt, remote, other)
+    }
+
+    /// BUG-136 (a): the line about open worktrees names each one's owner, the owner of the open workstream of its
+    /// branch, or says there is none; with no worktree open there is no line.
+    #[test]
+    fn the_open_line_names_the_owner_of_each_worktree_or_says_there_is_none() {
+        let base = scratch("open-owners");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let label = workstream_repo(None, &repo).expect("label");
+        assert_eq!(open_line(&idx, &label, &repo).expect("line"), None);
+        let root = base.join("wts");
+        worktree::start(&repo, "one", None, &root).expect("start one");
+        worktree::start(&repo, "two", None, &root).expect("start two");
+        idx.open_workstream(&label, "feat/one", "ana", now(), 3_600)
+            .expect("workstream");
+        let line = open_line(&idx, &label, &repo)
+            .expect("line")
+            .expect("a line: two are open");
+        assert!(line.contains("ya tiene 2 abiertos"), "{line}");
+        assert!(line.contains("_one (ana)"), "{line}");
+        assert!(line.contains("_two (sin dueño registrado)"), "{line}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152: a branch another clone pushed after this clone's last fetch is found by `--check` with no `--kind`
+    /// (`fix/kin-a`, not a new `feat/kin-a`), and `--check` leaves no new reference here.
+    #[test]
+    fn check_without_a_kind_finds_a_branch_another_clone_pushed_after_the_last_fetch() {
+        let (base, dir, _wt, _remote, other) = delivery_with_other("kin-a");
+        git_in(&other, &["push", "origin", "HEAD:refs/heads/fix/kin-a"]).expect("push");
+        let text = said(&dir, &base, "kin-a", None, None);
+        assert!(
+            text.contains("fix/kin-a  existe: se reabre"),
+            "no se vio fix/kin-a, que está en origin: {text}"
+        );
+        let repo = git2::Repository::open(&dir).expect("open");
+        assert!(
+            repo.find_reference("refs/remotes/origin/fix/kin-a")
+                .is_err(),
+            "--check trajo origin"
+        );
+        assert!(
+            repo.find_branch("fix/kin-a", git2::BranchType::Local)
+                .is_err(),
+            "--check hizo la rama local"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152: `git ls-remote fix/kin-d` matches the end of a name, so `copia/a/fix/kin-d` answered for `fix/kin-d`:
+    /// with `--kind fix` that branch is not said to exist.
+    #[test]
+    fn check_with_a_kind_does_not_take_a_longer_branch_name_for_the_one_asked() {
+        let (base, dir, _wt, _remote, other) = delivery_with_other("kin-d1");
+        git_in(
+            &other,
+            &["push", "origin", "HEAD:refs/heads/copia/a/fix/kin-d"],
+        )
+        .expect("push");
+        let text = said(&dir, &base, "kin-d", Some("fix"), None);
+        assert!(
+            text.contains("sí  fix/kin-d  en") && !text.contains("existe"),
+            "copia/a/fix/kin-d se tomó por fix/kin-d: {text}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152, same row without `--kind`: the longer name is not a branch of any kind of `kin-d`.
+    #[test]
+    fn check_without_a_kind_does_not_take_a_longer_branch_name_for_a_branch_of_that_name() {
+        let (base, dir, _wt, _remote, other) = delivery_with_other("kin-d2");
+        git_in(
+            &other,
+            &["push", "origin", "HEAD:refs/heads/copia/a/fix/kin-d"],
+        )
+        .expect("push");
+        let text = said(&dir, &base, "kin-d", None, None);
+        assert!(
+            !text.contains("existe") && !text.contains("fix/kin-d"),
+            "copia/a/fix/kin-d se tomó por una rama de kin-d: {text}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152: `--done` takes the kind of the worktree that answers to the name. `fix/kin-c` is open here and
+    /// `docs/kin-c`, another session's, is on origin and fetched: `--done` with no kind ends `fix/kin-c`, it does not
+    /// refuse for the two kinds.
+    #[test]
+    fn done_without_a_kind_ends_the_worktree_and_ignores_another_kind_on_origin() {
+        let (base, dir, _wt, _remote, other) = delivery_with_other("kin-c");
+        let repo = git2::Repository::open(&dir).expect("open");
+        let f =
+            worktree::start_kind(&repo, "kin-c", "fix", None, &base.join("wts")).expect("start");
+        git_in(&other, &["push", "origin", "HEAD:refs/heads/docs/kin-c"]).expect("push");
+        git_in(&dir, &["fetch", "origin"]).expect("fetch");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let ask = FeatureAsk {
+            from: None,
+            done: true,
+            harness: None,
+            kind: None,
+            check: false,
+            estimate: None,
+            owner: None,
+            interactive: false,
+        };
+        feature(None, Some(&dir.to_string_lossy()), "kin-c", &ask, &mut idx)
+            .expect("--done refuses for the two kinds of kin-c");
+        assert!(!f.path.exists(), "la carpeta de fix/kin-c sigue");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152: `--deliver` with no kind takes the kind of the worktree that answers to the name (`fix/dk-a`), not
+    /// of another kind's branch of that name on origin (`docs/dk-a`, fetched); with no worktree, the kind of the
+    /// branch origin holds.
+    #[test]
+    fn deliver_without_a_kind_takes_the_kind_of_the_worktree_of_that_name() {
+        let (base, dir, _wt, _remote, other) = delivery_with_other("dk-a");
+        let repo = git2::Repository::open(&dir).expect("open");
+        worktree::start_kind(&repo, "dk-a", "fix", None, &base.join("wts")).expect("start");
+        git_in(
+            &other,
+            &[
+                "push",
+                "origin",
+                "HEAD:refs/heads/docs/dk-a",
+                "HEAD:refs/heads/chore/dk-b",
+            ],
+        )
+        .expect("push");
+        git_in(&dir, &["fetch", "origin"]).expect("fetch");
+        let all = worktree::list(&repo).expect("list");
+        assert_eq!(
+            deliver_kind(&repo, &all, "dk-a", None).expect("the worktree's kind"),
+            "fix"
+        );
+        assert_eq!(
+            deliver_kind(&repo, &all, "dk-a", Some("docs")).expect("given"),
+            "docs"
+        );
+        assert_eq!(
+            deliver_kind(&repo, &all, "dk-b", None).expect("the kind on origin"),
+            "chore"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-152: with `origin` unreachable `--check` answers from what this clone knows (a local `fix/kin-e`).
+    /// Passes today: it guards the fallback; the line on stderr has no seam to read it.
+    #[test]
+    fn check_answers_from_this_clone_when_origin_cannot_be_reached() {
+        let (base, dir, _wt, remote, _other) = delivery_with_other("kin-e");
+        git_in(&dir, &["branch", "fix/kin-e", "main"]).expect("branch");
+        fs::remove_dir_all(&remote).expect("origin gone");
+        let text = said(&dir, &base, "kin-e", None, None);
+        assert!(
+            text.contains("fix/kin-e  existe: se reabre"),
+            "sin origin no se contestó con lo de esta copia: {text}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// B-90 (c): the command `--check` prints keeps the `--from` it was given.
+    #[test]
+    fn check_prints_a_command_that_keeps_from() {
+        let (base, dir, _wt, _remote, _other) = delivery_with_other("from-a");
+        let text = said(&dir, &base, "from-a", Some("docs"), Some("main"));
+        assert!(
+            text.contains("créala con:") && text.contains("--from main"),
+            "el comando impreso perdió --from: {text}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// B-90 (d): with `origin/<base>` known, `--check` and a creation say the branch starts from `origin/<base>`.
+    #[test]
+    fn check_and_a_creation_say_where_the_branch_starts_when_it_is_the_remote_base() {
+        let (base, dir, _wt, _remote, _other) = delivery_with_other("from-b");
+        let text = said(&dir, &base, "from-b", Some("docs"), None);
+        assert!(
+            text.contains("desde origin/main"),
+            "--check dice la base y no de dónde parte: {text}"
+        );
+        let repo = git2::Repository::open(&dir).expect("open");
+        let f =
+            worktree::start_kind(&repo, "from-b", "docs", None, &base.join("wts")).expect("start");
+        let made = made_said(&repo, "docs/from-b", &f.path, false, None);
+        assert!(
+            made.contains("desde origin/main"),
+            "la creación dice la base y no de dónde parte: {made}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// B-90 (d): with no remote the branch starts from the local base, said `desde <base>`. Passes today: it guards
+    /// the case the change must keep.
+    #[test]
+    fn check_and_a_creation_say_the_local_base_when_there_is_no_remote() {
+        let base = scratch("from-c");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        let text = said(&dir, &base, "from-c", Some("docs"), None);
+        assert!(
+            text.contains("desde main") && !text.contains("origin/"),
+            "{text}"
+        );
+        let f =
+            worktree::start_kind(&repo, "from-c", "docs", None, &base.join("wts")).expect("start");
+        let made = made_said(&repo, "docs/from-c", &f.path, false, None);
+        assert!(
+            made.contains("desde main") && !made.contains("origin/"),
+            "{made}"
         );
         let _ = fs::remove_dir_all(base);
     }
@@ -3181,7 +3638,7 @@ mod tests {
                 from,
                 done: false,
                 harness: None,
-                kind: "feat",
+                kind: Some("feat"),
                 check: false,
                 estimate: Some("1h"),
                 owner: None,
@@ -3208,7 +3665,7 @@ mod tests {
             from: Some("origin/main"),
             done: false,
             harness: None,
-            kind: "feat",
+            kind: Some("feat"),
             check: false,
             estimate: Some("1h"),
             owner: None,
@@ -3228,7 +3685,7 @@ mod tests {
             from: None,
             done,
             harness: None,
-            kind: "feat",
+            kind: Some("feat"),
             check,
             estimate,
             owner: Some("ana"),
@@ -3286,7 +3743,7 @@ mod tests {
         let label = workstream_repo(None, &repo).expect("label");
         let d = dir.to_string_lossy().into_owned();
         let mut open_docs = feature_ask(false, false, Some("1h"));
-        open_docs.kind = "docs";
+        open_docs.kind = Some("docs");
         feature(None, Some(d.as_str()), "ws", &open_docs, &mut idx).expect("feature");
         feature(
             None,

@@ -1893,14 +1893,6 @@ fn execute(cli: Cli) -> Result<()> {
                 Some(r) => Some(workspace::locate(&idx, home.as_deref(), &r)?),
                 None => None,
             };
-            let kind = match kind {
-                Some(k) => k,
-                None => {
-                    let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
-                    let main = project::worktree::main_repository(&path)?;
-                    project::worktree::kind_for(&main, &project::slug(&name))?.to_owned()
-                }
-            };
             if deliver {
                 workspace::print_claims_for(
                     &idx,
@@ -1916,7 +1908,7 @@ fn execute(cli: Cli) -> Result<()> {
                         home.as_deref(),
                         repo.as_deref(),
                         &name,
-                        &kind,
+                        kind.as_deref(),
                         merge,
                         &forge,
                         &mut idx
@@ -1932,7 +1924,7 @@ fn execute(cli: Cli) -> Result<()> {
                     from: from.as_deref(),
                     done,
                     harness: harness.as_deref(),
-                    kind: &kind,
+                    kind: kind.as_deref(),
                     check,
                     estimate: estimate.as_deref(),
                     owner: owner.as_deref(),

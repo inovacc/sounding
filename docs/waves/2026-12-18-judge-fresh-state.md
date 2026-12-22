@@ -141,7 +141,7 @@ written outside `<scratch>` unless a wave says so.
 * **Done-signal:** an unknown kind is named as a kind; the line about open worktrees names each one's owner; without `--kind`, a branch another session just pushed is found, and `--done` is not changed by it; the printed command and the «desde» line say where the branch really starts.
 * **Real data:** live and read-only for 1.1, 1.2, the live line of 1.3 and the `--check` lines of 1.4. A scratch home for the rest. For 1.2's second line, an index made with `S --db <scratch>\w1\noreg.sqlite projects --set-home B:\platform`, which holds no workstream.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** Quilate: `task check` exit 0 at 22b521d (fmt:check, clippy `-D warnings`, `cargo test --workspace`: 599 announced, 598 pass, 1 ignored, 0 fail), 2026-12-22; the commits after it change documents only · **Judge:** Codex, read-only, 2026-12-22: `CLEAN`
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -155,16 +155,19 @@ written outside `<scratch>` unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | - |
-| 1.2 | - | - | - | - |
-| 1.3 | - | - | - | - |
-| 1.4 | - | - | - | - |
-| 1.5 | - | - | - | - |
+| 1.1 | `error: el nombre «wip (el tipo es uno de: feat, fix, chore, docs, refactor, test, perf)» no vale: solo minúsculas, dígitos y «-», …`, exit 1 (2026-12-18, build of 5392785) | `crates/project/src/worktree.rs:2840`, yes | `error: el tipo «wip» no vale: es uno de feat, fix, chore, docs, refactor, test, perf`, exit 1 (2026-12-22, build of 9ebc7d4, live) | proven |
+| 1.2 | `aviso: este repositorio ya tiene 1 abiertos: inovacc_sounding_feature-names-and-owners. La regla es …`, with both indexes: no owner | `crates/cli/src/workspace.rs:3339`, yes | `… ya tiene 2 abiertos: inovacc_sounding_feature-names-and-owners (sounding), inovacc_sounding_session-conversation-id (dyamm). La regla es …`; with the `noreg` index: `inovacc_sounding_feature-names-and-owners (sin dueño registrado), …` (live) | proven |
+| 1.3 | `sí  feat/kin-a  en …`, `sí  feat/kin-b  en …`, exit 0 both; `feature kin-c --done` → `error: hay varias ramas «kin-c»: fix/kin-c, docs/kin-c; elige una con --kind`, exit 1. Live: `sí  fix/remote-base  existe: se reabre en …` | `crates/cli/src/workspace.rs:3364`, `:3389`, `:3425`, yes; `:3453` (deliver) added with the change; `:3487` a guard, passing before | `sí  fix/kin-a  existe: se reabre en …`, no ref written; `error: hay varias ramas «kin-b»: fix/kin-b, docs/kin-b; elige una con --kind`, exit 1; with only `copia/a/fix/kin-d` on origin, `sí  fix/kin-d  en …  desde origin/main`; `inovacc_sounding_kin-c: carpeta quitada, rama fix/kin-c borrada`, exit 0. Live: `sí  fix/remote-base  existe: se reabre en …` | proven |
+| 1.4 | `sí  docs/x  en …  desde main`; with `--from fix/remote-base`, `créala con: sounding feature x --repo inovacc/sounding --kind docs --estimate <duración>`: no `--from`. BUG-62: `no  docs/x: la base no-such-branch no existe en este repositorio`, exit 1. BUG-45: `submódulos traídos`, `shared/gate` holds `Cargo.toml` | `crates/cli/src/workspace.rs:3501`, `:3513`, yes | `sí  docs/x  en B:\platform\worktrees\inovacc_sounding_x  desde origin/main`; with `--from fix/remote-base`: `desde origin/fix/remote-base` and `créala con: sounding feature x --repo inovacc/sounding --kind docs --from fix/remote-base --estimate <duración>`; a creation on scratch: `feature  fix/kin-c  en …  desde origin/main`, `submódulos traídos`; `no  docs/x: la base no-such-branch no existe en este repositorio`, exit 1 | proven (B-90 c, d); BUG-62 and BUG-45 already built |
+| 1.5 | `se queda     inovacc_sounding_hld-a  …  archivos que git ignora y ningún build rehace (docs/.project/)`, then `sí  fix/hld-b  en …`, exit 0 | - | the Before shows the expected lines | already built |
 
 **Amendments to wave 1**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-18 | the index with no workstream of 1.2 is `<scratch>\w1\noreg\i.sqlite`, in a folder of its own | the projects folder is kept beside the index, so two indexes in one folder share it: the first run answered for the scratch home |
+| 2026-12-22 | the scratch proofs of 1.3 and 1.4 ran on a new scratch home, `<scratch>\w1b` (a bare clone of the base checkout as origin, a home clone, a second clone, its own index), with `kin-d` added for the longer-name case; the compiles and test runs are Quilate's, not the session's | the scratch home of 2026-12-18 had lost git objects to the temporary folder's cleanup (`fatal: missing object …`), so its answers proved nothing; the operator's rule of 2026-12-18 gives every compile and test run to Quilate |
+| 2026-12-22 | 1.3 gains a test of `--deliver` (`deliver_without_a_kind_takes_the_kind_of_the_worktree_of_that_name`), written with the change and not seen failing | decision 7 moves the kind of `--deliver` into `deliver`; the wave's block named no test for it |
 
 ### Wave 2: a listing answers with the refs of the last fetch and does not say so
 
