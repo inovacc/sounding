@@ -125,10 +125,18 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | not started |
-| 1.2 | - | - | - | not started |
-| 1.3 | - | - | - | not started |
+| 1.1 | installed build of 05fde32, scratch home with the worktree `docs/probe`, `origin` an ssh address and `core.sshCommand` `sleep 297;`: `P worktrees --repo inovacc/sounding` → `aviso: origin no contestó: el listado es de lo último que se trajo`, after 39 s; no `sleep.exe` with `297` in its command line is left. The product's line is there before any change | - | - | reproduced (the test cannot fail: the row's falsification of 2026-12-22) |
+| 1.2 | installed build of 05fde32, a scratch copy indexed first, its file `.git/logs/refs/stash` then replaced by a folder: `P keep <copy> --dest <home> --delete` → `[se queda] no se pudieron leer sus stashes: requested file is a directory; class=Invalid (3); commit propio hace 0 días`, the folder there. Indexed after the replacement, the copy is unreadable for the index instead: `[espera] no se pudo leer: objects exist but HEAD does not resolve` | - | - | reproduced (the branch is reached on data; it has no test) |
+| 1.3 | installed build of 05fde32, scratch home, `feat/rl` made with `git switch -c` and one commit; `.git\logs\refs\heads\feat\rl` exists. `P janitor --repo inovacc/sounding --sweep --branch feat/rl --archive` → `1 ramas que la base no tenía quedan guardadas como etiqueta: archive/feat/rl`; afterwards the file `.git\logs\refs\heads\feat\rl` is still there | - | - | reproduced: (c) needs the change |
 | 1.4 | - | - | - | not started |
+
+**Amendments to wave 1**
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-22 | the Before ran with the installed build of 05fde32 (main's code; the branch starts there with no change of code) | no build of the worktree differs from it before the first change |
+| 2026-12-22 | 1.2: the copy is indexed before its reflog file is replaced by a folder, in the proof and in the test's staging; the expected line is `no se pudieron leer sus stashes: requested file is a directory`, under `[se queda]` when the copy also has a recent commit and under `[espera]` when that is its only reason | replaced before the scan, the copy is unreadable for the index and never reaches `stash_oids`; libgit2 answers the folder with an error, not an empty log |
+| 2026-12-22 | 1.4's five runs are made on the base checkout at 79f4443, not on the wave's worktree | the code is the same and the worktree is being written in |
 
 ### Wave 2: the index and `keep` judge folders by rows and files nobody reads again
 
