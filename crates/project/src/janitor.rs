@@ -748,7 +748,9 @@ impl Acts {
 /// The commit branches are judged against: the tip of `origin/<base>` where it exists, else the local base (what
 /// `worktree::base_ref` names). No fetch moves the local base, the remote's tip is the one the others merge into.
 fn judged_tip(repo: &Repository, base: &str) -> Option<Oid> {
-    let r = crate::worktree::base_ref(repo, base);
+    // the full ref: a tag named `origin/<base>` must not be read for the remote branch (B-90 b), and the base may
+    // have no local branch (BUG-163)
+    let r = crate::worktree::base_resolved(repo, base);
     repo.revparse_single(&r)
         .ok()
         .and_then(|o| o.peel_to_commit().ok())

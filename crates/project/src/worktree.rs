@@ -77,14 +77,17 @@ impl BaseSource {
     }
 }
 
-/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when it has a local branch, else
-/// the local branch `main`, else the local branch `master`, else the branch the main checkout is on, else `main`.
+/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when this clone has it, as a local
+/// branch or as `refs/remotes/origin/<name>` alone (BUG-163: a clone made before the default branch changed has no
+/// local branch of the new name), else the local branch `main`, else the local branch `master`, else the branch the
+/// main checkout is on, else `main`. The base may therefore have no local branch: [`base_resolved`] names what to
+/// read.
 #[must_use]
 pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
     if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
         && let Some(t) = r.symbolic_target()
         && let Some(name) = t.strip_prefix("refs/remotes/origin/")
-        && repo.find_branch(name, BranchType::Local).is_ok()
+        && (repo.find_branch(name, BranchType::Local).is_ok() || repo.find_reference(t).is_ok())
     {
         return (name.to_owned(), BaseSource::OriginHead);
     }
@@ -120,6 +123,34 @@ pub fn base_ref(repo: &Repository, base: &str) -> String {
         remote
     } else {
         base.to_owned()
+    }
+}
+
+/// The ref to resolve for what [`base_ref`] names: `refs/remotes/origin/<base>` in full when the remote branch is
+/// known, so a tag named `origin/<base>` cannot stand in for it (B-90 b: the short name reads as the tag); else
+/// `base` as it is. [`base_ref`] stays the name to print.
+#[must_use]
+pub fn base_resolved(repo: &Repository, base: &str) -> String {
+    let full = format!("refs/remotes/origin/{base}");
+    if repo.find_reference(&full).is_ok() {
+        full
+    } else {
+        base.to_owned()
+    }
+}
+
+/// The ref to resolve for what [`start_ref`] names: as [`base_resolved`], and a base given as `origin/<x>` that is a
+/// remote branch is read as `refs/remotes/origin/<x>`, never as a tag of that name (B-90 b).
+#[must_use]
+pub fn start_resolved(repo: &Repository, base: &str, given: bool) -> String {
+    if given && repo.find_branch(base, BranchType::Local).is_err() {
+        if base.starts_with("origin/") && repo.find_branch(base, BranchType::Remote).is_ok() {
+            format!("refs/remotes/{base}")
+        } else {
+            base.to_owned()
+        }
+    } else {
+        base_resolved(repo, base)
     }
 }
 
@@ -487,7 +518,12 @@ pub fn consult_with_remote(
         ))
     } else if folder.exists() {
         Some(format!("la carpeta {} ya existe", folder.display()))
-    } else if !reopen && repo.revparse_single(&base).is_err() {
+    } else if !reopen
+        && repo
+            .revparse_single(&start_resolved(repo, &base, from.is_some()))
+            .is_err()
+    {
+        // read through the full ref: the default base may be on origin only, with no local branch (BUG-163)
         Some(format!("la base {base} no existe en este repositorio"))
     } else {
         None
@@ -559,7 +595,7 @@ pub fn start_kind(
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
         // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
         // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
-        let start_at = start_ref(repo, &base, from.is_some());
+        let start_at = start_resolved(repo, &base, from.is_some());
         let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
         repo.branch(&branch_name, &tip, false)?
     };
@@ -1069,7 +1105,7 @@ fn apply_cleanup(c: &Cleanup, dir: &Path) -> Result<(), ProjectError> {
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
     // `base_ref` is `origin/<base>` where it exists, else the local base: only that one decides (BUG-91 b)
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(&base_ref(repo, base))
+        repo.revparse_single(&base_resolved(repo, base))
             .and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
@@ -1596,8 +1632,8 @@ pub fn done_against(
         Err(e) => return Err(e),
     }
     if let Some(b) = &f.branch {
-        let by_content =
-            !f.merged && held_by_content(repo, b, &base_ref(repo, &base_branch(repo)), earlier);
+        let base_at = base_resolved(repo, &base_branch(repo));
+        let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
         if f.merged || (by_content && f.pushed) {
             repo.find_branch(b, BranchType::Local)?.delete()?;
             out.deleted_branch = Some(b.clone());
@@ -1678,7 +1714,8 @@ fn done_branch_only(
         held: false,
         branch: Some(branch.clone()),
     };
-    let by_content = !merged && held_by_content(repo, &branch, &base_ref(repo, &base), earlier);
+    let by_content =
+        !merged && held_by_content(repo, &branch, &base_resolved(repo, &base), earlier);
     if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
         repo.find_branch(&branch, BranchType::Local)?.delete()?;
         out.deleted_branch = Some(branch);
@@ -3418,6 +3455,169 @@ mod tests {
         )
         .expect("origin head");
         assert_eq!(base_branch(&repo), "monorepo");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The tip of the local branch `branch`.
+    fn local_tip(repo: &Repository, branch: &str) -> Oid {
+        repo.find_branch(branch, BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id()
+    }
+
+    /// A repository whose `main` and `refs/remotes/origin/main` stand on a second commit, with a tag named
+    /// `origin/main` on the first one: the short name `origin/main` reads as the tag. Returns `(base, repository,
+    /// the tag's commit, the remote branch's commit)`.
+    fn tagged_like_the_remote_base(tag: &str) -> (PathBuf, Repository, Oid, Oid) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let old = repo.head().expect("head").peel_to_commit().expect("c").id();
+        commit(&repo, &dir, "b.txt", "published\n");
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("remote branch");
+        repo.reference("refs/tags/origin/main", old, true, "t")
+            .expect("tag");
+        let short = repo
+            .revparse_single("origin/main")
+            .expect("short name")
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        assert_eq!(
+            short, old,
+            "precondition: the short name origin/main reads as the tag"
+        );
+        (base, repo, old, published)
+    }
+
+    /// Wave 2 item 2.1 (B-90 b): a tag named `origin/main` does not stand in for the branch
+    /// `refs/remotes/origin/main` when a creation takes its start from the base.
+    #[test]
+    fn a_tag_named_origin_main_does_not_give_a_new_branch_its_start() {
+        let (base, repo, old, published) = tagged_like_the_remote_base("tag-start");
+        start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = local_tip(&repo, "fix/one");
+        assert_ne!(tip, old, "fix/one started at the tag origin/main");
+        assert_eq!(tip, published, "fix/one starts at refs/remotes/origin/main");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.1 (B-90 b): the readers of [`base_ref`] that judge a branch (`against_base`, and through it
+    /// `done`) measure against `refs/remotes/origin/main`, not against a tag named `origin/main`.
+    #[test]
+    fn a_tag_named_origin_main_does_not_judge_a_branch_in_place_of_the_remote_branch() {
+        let (base, repo, _old, published) = tagged_like_the_remote_base("tag-judge");
+        let at = repo.find_commit(published).expect("commit");
+        repo.branch("fix/two", &at, false).expect("branch");
+        assert_eq!(
+            against_base(&repo, "fix/two", "main"),
+            (true, 0),
+            "fix/two stands on refs/remotes/origin/main and was measured against the tag"
+        );
+        let d = done(&repo, "two").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("fix/two"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A clone whose `origin/HEAD` names `trunk`: `refs/remotes/origin/trunk` exists and there is no local `trunk`.
+    /// The local `main` stands one commit beyond it. Returns `(base, repository, the tip of origin/trunk, the tip of
+    /// main)`.
+    fn trunk_only_on_origin(tag: &str) -> (PathBuf, Repository, Oid, Oid) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let trunk = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/trunk", trunk, true, "t")
+            .expect("origin/trunk");
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+            true,
+            "t",
+        )
+        .expect("origin head");
+        commit(&repo, &dir, "local.txt", "only on the old local base\n");
+        let main = repo.head().expect("head").peel_to_commit().expect("c").id();
+        assert!(repo.find_branch("trunk", BranchType::Local).is_err());
+        (base, repo, trunk, main)
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): the branch `origin/HEAD` names is the base when only
+    /// `refs/remotes/origin/<name>` exists here, with no local branch of that name.
+    #[test]
+    fn the_base_is_what_origin_head_names_when_there_is_no_local_branch_of_that_name() {
+        let (base, repo, _trunk, _main) = trunk_only_on_origin("trunk-base");
+        let (name, source) = base_choice(&repo);
+        assert_eq!(name, "trunk", "the old local base was kept");
+        assert_eq!(source, BaseSource::OriginHead);
+        assert_eq!(base_branch(&repo), "trunk");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): with the base only on `origin`, a creation is not refused for its base and the new
+    /// branch starts at `refs/remotes/origin/<base>`.
+    #[test]
+    fn a_creation_starts_from_the_remote_default_branch_that_has_no_local_branch() {
+        let (base, repo, trunk, main) = trunk_only_on_origin("trunk-start");
+        let root = base.join("wts");
+        let v = consult(&repo, "trk-a", "fix", None, &root).expect("consult");
+        assert_eq!(v.refusal, None, "{v:#?}");
+        start_kind(&repo, "trk-a", "fix", None, &root).expect("start");
+        let tip = local_tip(&repo, "fix/trk-a");
+        assert_ne!(tip, main, "fix/trk-a started at the local main");
+        assert_eq!(tip, trunk, "fix/trk-a starts at origin/trunk");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): `done` judges a branch against the base that is only on `origin`: a branch with a
+    /// commit `origin/trunk` lacks stays and the line names `origin/trunk`, though the local `main` holds it; once
+    /// `origin/trunk` holds it, the branch is ended.
+    #[test]
+    fn done_judges_against_the_remote_default_branch_that_has_no_local_branch() {
+        let (base, repo, _trunk, main) = trunk_only_on_origin("trunk-done");
+        let root = base.join("wts");
+        // the branch stands on the commit of the local main: one commit beyond origin/trunk
+        let f = start_kind(&repo, "trk-c", "fix", Some(&main.to_string()), &root).expect("start");
+        let one = &list(&repo).expect("list")[0];
+        assert!(!one.merged, "judged against the local main: {one:#?}");
+        assert_eq!(one.ahead, 1, "{one:#?}");
+        let d = done(&repo, "trk-c").expect("done");
+        assert!(d.removed_folder && !f.path.exists(), "{d:#?}");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k.contains("fix/trk-c")
+                && k.contains("origin/trunk")
+                && k.contains("se queda")),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("fix/trk-c", BranchType::Local).is_ok());
+        // origin/trunk takes the commit (merged on the remote and fetched): the branch is ended
+        repo.reference("refs/remotes/origin/trunk", main, true, "merged")
+            .expect("merge");
+        let d = done(&repo, "trk-c").expect("second done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("fix/trk-c"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163), a guard that passes today: an `origin/HEAD` that names a branch this clone has
+    /// neither as a local branch nor as `refs/remotes/origin/<name>` gives no base; the local `main` stays.
+    #[test]
+    fn an_origin_head_that_names_a_branch_this_clone_does_not_have_leaves_the_local_base() {
+        let base = scratch("trunk-ghost");
+        let (_dir, repo) = main_repo(&base);
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/ghost",
+            true,
+            "t",
+        )
+        .expect("origin head");
+        let (name, source) = base_choice(&repo);
+        assert_eq!(name, "main");
+        assert_eq!(source, BaseSource::Main);
         let _ = fs::remove_dir_all(base);
     }
 }
