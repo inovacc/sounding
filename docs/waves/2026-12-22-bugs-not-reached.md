@@ -183,7 +183,7 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 * **Done-signal:** removing by name a worktree whose branch is pushed, not in the base and without a pull request says so, and `worktrees` says that `inovacc/monorepo` has an archived remote.
 * **Real data:** GitHub, read only: `inovacc/monorepo` (archived: `gh repo view inovacc/monorepo --json isArchived` → `true`, 2026-12-22) and `inovacc/sounding`; a scratch home whose clone of `inovacc/sounding` has the GitHub address as `origin`, so that what is removed is a scratch folder.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** the quilate session, `task check` exit 0 at 86a2a64 (668 announced, 667 pass, 1 ignored, 0 fail), after a first run that stopped at lint on 339b145; the commits after 86a2a64 change documents only · **Judge:** Codex, read-only, two readings: two `DEFECT`s on 30fbd71, both changed in 339b145; the second reading (code after 30fbd71, ledger, notes) `CLEAN`
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
