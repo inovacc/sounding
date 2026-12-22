@@ -175,7 +175,7 @@ written outside `<scratch>` unless a wave says so.
 * **Done-signal:** on a scratch copy whose remote moved with no fetch in the clone, `sounding worktrees` and `janitor --all` say which answers are older than the remote and name the command that fetches, and the clone's references stay as they were; a remote that never answers stops after 30 s; the base is the remote's default branch with or without a local branch of that name; the end of a worktree follows what its folder holds.
 * **Real data:** scratch homes of `inovacc/sounding`, made afresh for each item's Before and After; the live home, read-only, for the time of 2.3.
 * **Needs the operator:** nothing. Decision 8 is his to change.
-* **Gate:** Quilate: `task check` exit 0 at 1f52d55 (fmt:check, clippy, the workspace's tests: 614 announced, 613 pass, 1 ignored, 0 fail), 2026-12-22; the commits after it change documents only · **Judge:** pending
+* **Gate:** Quilate: `task check` exit 0 at 1f52d55 (fmt:check, clippy, the workspace's tests: 614 announced, 613 pass, 1 ignored, 0 fail), 2026-12-22; the commits after it change documents only · **Judge:** Codex, read-only, 2026-12-22: `CLEAN` for the diff, the items, the ledger and the job object (no handle leak or double close); one `UNEVIDENCED` on 2.1, the deadline test that does not isolate the job object, which is BUG-174. Its first reading the same day, at 0fb97c5, named the one-repository `--json` a defect: answered by the amendment
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
