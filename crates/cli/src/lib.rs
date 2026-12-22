@@ -690,6 +690,11 @@ enum RepoCmd {
         /// The organization that receives it.
         #[arg(long)]
         to: String,
+        /// The copy to move, when the project has several on this machine: its folder, one of the project's copies.
+        /// Without it the canonical copy moves, the one `sounding duplicates` names. The other copies are not moved
+        /// or changed: the answer gives, for each, the `git remote set-url` command its `origin` needs.
+        #[arg(long, value_name = "FOLDER")]
+        from: Option<PathBuf>,
         /// Say what would be done and change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -1954,12 +1959,18 @@ fn execute(cli: Cli) -> Result<()> {
                 let dest = repocmd::destination(&idx, dest)?;
                 println!("{}", repocmd::clone(&mut idx, &repo, &dest)?);
             }
-            RepoCmd::Move { repo, to, dry_run } => {
+            RepoCmd::Move {
+                repo,
+                to,
+                from,
+                dry_run,
+            } => {
+                let from = from.as_deref();
                 let said = if dry_run {
-                    repocmd::move_repo(&mut idx, &repo, &to, true, &repocmd::NoTransfer)?
+                    repocmd::move_repo_from(&mut idx, &repo, &to, from, true, &repocmd::NoTransfer)?
                 } else {
                     let gh = repocmd::GithubTransfer::new()?;
-                    repocmd::move_repo(&mut idx, &repo, &to, false, &gh)?
+                    repocmd::move_repo_from(&mut idx, &repo, &to, from, false, &gh)?
                 };
                 println!("{said}");
             }

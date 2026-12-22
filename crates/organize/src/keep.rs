@@ -4,8 +4,9 @@
 //! A repository **stays** when someone works in it: files not committed, stashes, or a commit of its own (not one
 //! Organizar wrote) in the last [`ACTIVE_DAYS`] days; or when it lies inside one that stays. Every other repository
 //! **goes**, and only when the destination holds all of it: every commit its branches, tags, remote branches, stashes
-//! and HEAD reach is an object of a repository under the destination, and nothing git ignores in its tree is more than
-//! what a build or an editor makes again. Until then it **waits**, with what the destination lacks.
+//! and HEAD reach is reached by a reference, a stash or the HEAD of a repository under the destination (an object
+//! nothing reaches there does not count: git's next clean-up removes it, BUG-173), and nothing git ignores in its tree
+//! is more than what a build or an editor makes again. Until then it **waits**, with what the destination lacks.
 //!
 //! The check reads the repositories as they are now, not the index, and is made again just before a folder is
 //! deleted. Without `delete` it only answers. With it, it removes the folders that go and their rows from the index;
@@ -20,6 +21,7 @@ use index::{Index, RepositoryRow};
 use serde::Serialize;
 
 use crate::OrganizeError;
+use crate::reach::Reached;
 use crate::release::{norm, same, under};
 
 /// A commit of its own younger than this many days is someone working in the repository.
@@ -320,7 +322,7 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 20] = [
+    const KINDS: [(&str, &str); 21] = [
         (
             "su trabajo sin commit es el árbol de",
             "su trabajo sin commit ya es un commit del destino",
@@ -332,6 +334,7 @@ pub fn reason_kind(why: &str) -> &'static str {
             "al destino le falta trabajo sin commit",
         ),
         ("archivos sin commit", "archivos sin commit"),
+        ("no se pudieron leer sus stashes", "stashes ilegibles"),
         (" stashes", "stashes"),
         ("commit propio hace", "commit propio reciente"),
         ("en su casa:", "en su casa"),
@@ -481,7 +484,16 @@ impl Ctx<'_> {
                 return Base::new(Fate::Waits, vec![format!("no se pudo leer su estado: {e}")]);
             }
         };
-        let stashes = stash_oids(&repo);
+        // stashes that cannot be read are not "no stashes": the copy waits, it never goes with them
+        let stashes = match stash_oids(&repo) {
+            Ok(s) => s,
+            Err(e) => {
+                return Base::new(
+                    Fate::Waits,
+                    vec![format!("no se pudieron leer sus stashes: {e}")],
+                );
+            }
+        };
 
         // Work not committed that a home repository already holds as a commit (the `copia/<slug>/wip` branch `join`
         // makes) is not a reason to stay. Not in a move, which checks each file's content on its own below.
@@ -620,11 +632,13 @@ impl Ctx<'_> {
         if !not_held.is_empty() {
             wait.push(lost_line(&not_held));
         }
+        // what each holder's references, stashes and HEAD reach, read once per holder and only when asked (BUG-173)
+        let mut reached: Vec<Walked> = holders.iter().map(|_| Walked::NotYet).collect();
         let mut used: Vec<String> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         for (name, oid) in &wanted {
-            let by = holders.iter().find(|(_, r)| has_object(r, *oid));
-            match by {
+            let by = holder_of(&holders, &mut reached, *oid, None);
+            match by.and_then(|i| holders.get(i)) {
                 Some((p, _)) => {
                     let p = p.to_string_lossy().into_owned();
                     if !used.iter().any(|u| same(u, &p)) {
@@ -641,11 +655,12 @@ impl Ctx<'_> {
                 sample(&missing)
             ));
         }
-        let lacking: Vec<String> = work
-            .iter()
-            .filter(|(_, oid)| !holders.iter().any(|(_, r)| has_object(r, *oid)))
-            .map(|(p, _)| p.clone())
-            .collect();
+        let mut lacking: Vec<String> = Vec::new();
+        for (path, oid) in &work {
+            if holder_of(&holders, &mut reached, *oid, Some(path)).is_none() {
+                lacking.push(path.clone());
+            }
+        }
         if !lacking.is_empty() {
             wait.push(format!(
                 "{} no tiene su trabajo sin commit: {}",
@@ -1054,14 +1069,28 @@ fn uncommitted_files(
     Ok(out)
 }
 
-fn stash_oids(repo: &Repository) -> Vec<Oid> {
+/// The commit of every stash, newest first: none without `refs/stash`; with it, always what `refs/stash` itself
+/// points at (the newest stash, there even when its reflog is gone or empty), then every entry of its reflog, each
+/// once.
+///
+/// # Errors
+/// `refs/stash` is there and it, or its reflog, cannot be read: the stashes are not known, and a copy judged without
+/// them could go with the only copy of them.
+fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     // reading the reflog of a ref that does not exist makes its empty log file: judging writes nothing
-    if repo.find_reference("refs/stash").is_err() {
-        return Vec::new();
+    let newest = match repo.find_reference("refs/stash") {
+        Ok(reference) => reference.peel(git2::ObjectType::Any)?.id(),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = vec![newest];
+    for entry in repo.reflog("refs/stash")?.iter() {
+        let oid = entry.id_new();
+        if !out.contains(&oid) {
+            out.push(oid);
+        }
     }
-    repo.reflog("refs/stash")
-        .map(|log| log.iter().map(|e| e.id_new()).collect())
-        .unwrap_or_default()
+    Ok(out)
 }
 
 /// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only
@@ -1111,8 +1140,56 @@ fn reachable_tips(
     Ok(out)
 }
 
+/// Whether `repo` has the object at all, reachable or not: the cheap question asked before the walk.
 fn has_object(repo: &Repository, oid: Oid) -> bool {
     repo.odb().is_ok_and(|odb| odb.exists(oid))
+}
+
+/// What one holder reaches, as far as it was asked.
+enum Walked {
+    /// Not asked yet.
+    NotYet,
+    /// What its references, stashes and HEAD reach.
+    Read(Reached),
+    /// Its references could not be read: it holds nothing.
+    Unreadable,
+}
+
+/// The position of the first of `holders` that holds `oid`: one of its references, its stashes or its HEAD reaches
+/// the commit or names the object (a tag's own object, what a tag points at), not merely that the object is in its
+/// store, where git's next clean-up would remove it once nothing reaches it (BUG-173). With `file`, `oid` is the
+/// content of that uncommitted file, held when a commit a reference points at has it at that path.
+///
+/// `reached` has one slot per holder and keeps what each one reaches from one question to the next, so a holder is
+/// walked once, and only if it has the object; a holder whose references cannot be read holds nothing.
+fn holder_of(
+    holders: &[(PathBuf, Repository)],
+    reached: &mut [Walked],
+    oid: Oid,
+    file: Option<&str>,
+) -> Option<usize> {
+    for (i, ((_, repo), slot)) in holders.iter().zip(reached.iter_mut()).enumerate() {
+        if !has_object(repo, oid) {
+            continue;
+        }
+        if matches!(slot, Walked::NotYet) {
+            *slot = match Reached::of(repo) {
+                Ok(held) => Walked::Read(held),
+                Err(_) => Walked::Unreadable,
+            };
+        }
+        let Walked::Read(held) = slot else {
+            continue;
+        };
+        let holds = match file {
+            Some(rel) => held.holds_file(repo, rel, oid),
+            None => held.holds(oid),
+        };
+        if holds {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// The author time of the newest commit, on any local branch or the HEAD, not written by Organizar.

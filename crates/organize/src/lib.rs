@@ -11,6 +11,7 @@ mod keep;
 mod map;
 mod place;
 mod plan;
+mod reach;
 mod recover;
 mod reftable;
 mod release;
@@ -61,14 +62,42 @@ pub enum OrganizeError {
 
 /// The duplicates report for everything the index holds.
 ///
+/// A branch the indexed history cannot judge (the canonical history was cut at the scan limit, or the branch is not
+/// the copy's HEAD and its commits were never indexed) is counted with git: the commits its tip reaches that no
+/// reference, stash or HEAD of the canonical copy reaches (BUG-95). Only those branches make it open a repository;
+/// when git cannot read one, the copy stays `desconocido` and the reason carries git's words.
+///
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
     let rows = index.repositories()?;
-    let report = group_preferring(&rows, now_rfc3339(), 2, &preferred_folders(index)?, |row| {
+    let mut judge = reach::Judge::default();
+    let report = group::group_judged(
+        &rows,
+        now_rfc3339(),
+        2,
+        &preferred_folders(index)?,
+        |row| history_of(index, row),
+        |canonical, copy, _branch, tip| Some(judge.own_commits(&canonical.root, &copy.root, tip)),
+    )?;
+    Ok(report)
+}
+
+/// The canonical copy among `rows`, which the caller has chosen as the copies of one project: the folder
+/// [`duplicates`] would name, by the same preference (the person's folders of repositories first, then R-9), asked
+/// about these rows only, so a folder of another project that the report would group with them is never the answer
+/// (BUG-145). `None` when `rows` is empty or the rows do not group into a project.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn canonical_of(
+    index: &Index,
+    rows: &[index::RepositoryRow],
+) -> Result<Option<String>, OrganizeError> {
+    let report = group_preferring(rows, String::new(), 1, &preferred_folders(index)?, |row| {
         history_of(index, row)
     })?;
-    Ok(report)
+    Ok(report.projects.into_iter().next().map(|p| p.canonical))
 }
 
 /// The folders whose copy the duplicates report names canonical before any other, in order: the folder of the

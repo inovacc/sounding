@@ -7,6 +7,7 @@
 //! What it does not do: write a reflog (the crate has no log blocks: git shows no history for a ref added here), move or
 //! delete a ref, and bring uncommitted work (`wip`) or tags.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use git2::{Oid, Repository as Git2};
@@ -75,6 +76,70 @@ pub(crate) fn reaches(repo: &Repository, tip: Oid, oid: Oid) -> bool {
     let mut pool = Pool::new(repo);
     let (it, io) = (pool.lookup(&t), pool.lookup(&o));
     github::git::commit_reach::in_merge_bases(&mut pool, io, it).unwrap_or(false)
+}
+
+/// Every commit the references of `repo` reach, and the object each reference names. One walk from all the tips; a
+/// reference that does not lead to a commit (a missing object, a tag of a tree) reaches nothing.
+///
+/// # Errors
+/// The crate's words when the references or a commit under them cannot be read.
+pub(crate) fn reached(repo: &Repository) -> Result<(HashSet<Oid>, HashSet<Oid>), String> {
+    let mut pool = Pool::new(repo);
+    let mut named = HashSet::new();
+    let mut tips: Vec<usize> = Vec::new();
+    for (_, id) in repo.refs.for_each_ref().map_err(|e| e.to_string())? {
+        named.insert(Oid::from_str(&id.to_hex()).map_err(|e| e.to_string())?);
+        if let Some(node) = pool
+            .lookup_commit_reference(&id)
+            .map_err(|e| e.to_string())?
+        {
+            tips.push(node);
+        }
+    }
+    let commits = walk(&mut pool, tips, &HashSet::new())?;
+    Ok((commits, named))
+}
+
+/// How many commits `tip` reaches in `repo` that are not in `held`; the walk stops at each held commit.
+///
+/// # Errors
+/// The crate's words when a commit on the way cannot be read.
+pub(crate) fn beyond(repo: &Repository, tip: Oid, held: &HashSet<Oid>) -> Result<u32, String> {
+    let id = object_id(tip, repo.odb.algo)?;
+    let mut pool = Pool::new(repo);
+    let start = pool.lookup(&id);
+    let own = walk(&mut pool, vec![start], held)?;
+    u32::try_from(own.len()).map_err(|_| "más commits de los que se pueden contar".to_owned())
+}
+
+/// The commits reachable from the nodes of `stack`, without those in `stop` and what lies under them.
+fn walk(
+    pool: &mut Pool<'_>,
+    mut stack: Vec<usize>,
+    stop: &HashSet<Oid>,
+) -> Result<HashSet<Oid>, String> {
+    let mut out = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        let oid = Oid::from_str(&pool.oid(node).to_hex()).map_err(|e| e.to_string())?;
+        if stop.contains(&oid) {
+            continue;
+        }
+        if !pool.parse_commit(node) {
+            let said = pool.stderr.trim();
+            return Err(if said.is_empty() {
+                format!("no se pudo leer el commit {oid}")
+            } else {
+                said.to_owned()
+            });
+        }
+        out.insert(oid);
+        stack.extend_from_slice(pool.parents(node));
+    }
+    Ok(out)
 }
 
 /// Whether every branch of `names` (after `refs/heads/`) exists in the target.

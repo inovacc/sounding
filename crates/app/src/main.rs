@@ -852,14 +852,18 @@ async fn scan_folder(
 }
 
 /// The Organizar view: which indexed repositories are the same project and what each extra copy still holds.
-/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints.
+/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints. It reads
+/// repositories with git for the branches the index cannot judge (BUG-95), so it runs off the main thread on a
+/// connection of its own, as [`organize_plan`] does: the window's index stays free while git is read.
 #[tauri::command]
-fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, String> {
-    let idx = state
-        .index
-        .lock()
-        .map_err(|_| "index lock poisoned".to_owned())?;
-    organize_view::report_for(&idx)
+async fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, String> {
+    let db = state.index_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
+        organize_view::report_for(&idx)
+    })
+    .await
+    .map_err(|e| report(&e))?
 }
 
 /// One Organizar run at a time: a plan applied twice at once would race on the same targets.
