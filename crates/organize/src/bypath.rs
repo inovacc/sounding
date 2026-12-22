@@ -12,8 +12,11 @@ use std::path::{Component, Path, PathBuf};
 /// A root manifest larger than this is not read.
 const MANIFEST_MAX: u64 = 1024 * 1024;
 
+/// The scan of one manifest's text: the local paths it names, as written.
+type ManifestScan = fn(&str) -> Vec<String>;
+
 /// The manifests read at the root of a repository, each with the scan that finds its local paths.
-const MANIFESTS: [(&str, fn(&str) -> Vec<String>); 3] = [
+const MANIFESTS: [(&str, ManifestScan); 3] = [
     ("Cargo.toml", cargo_paths),
     ("go.mod", go_paths),
     ("package.json", npm_paths),

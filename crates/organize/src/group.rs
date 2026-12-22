@@ -225,7 +225,8 @@ pub(crate) fn group_judged<E>(
 /// gone: nothing says what it holds.
 #[must_use]
 pub fn folder_is_gone(folder: &Path) -> bool {
-    !folder.exists()
+    // only a folder the disk answers "not there" for: one that cannot be asked about (no permission) is not gone
+    matches!(folder.try_exists(), Ok(false))
         && folder
             .ancestors()
             .skip(1)
