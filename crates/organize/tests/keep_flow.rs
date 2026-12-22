@@ -546,11 +546,90 @@ fn a_commit_another_branch_of_the_destination_reaches_lets_the_copy_go() {
     let _ = fs::remove_dir_all(dest);
 }
 
+/// A copy `src\<name>`, idle for 300 days and held whole in `dest\o\<name>` but for one stash made after the clone.
+/// With `drop_reflog`, the file `.git\logs\refs\stash` is then removed: `refs/stash` still names the stash, and its
+/// reflog reads empty.
+fn copy_with_a_stash(src: &Path, dest: &Path, name: &str, drop_reflog: bool) -> PathBuf {
+    let copy = src.join(name);
+    let mut r = repo_at(&copy, 300);
+    Repository::clone(&url(&copy), dest.join("o").join(name)).expect("clone");
+    fs::write(copy.join(format!("{name}.txt")), "changed").expect("write");
+    let when = Time::new(NOW - 200 * DAY, 0);
+    let sig = Signature::new("t", "t@example.invalid", &when).expect("sig");
+    r.stash_save(&sig, "wip", None).expect("stash");
+    if drop_reflog {
+        fs::remove_file(copy.join(".git").join("logs").join("refs").join("stash"))
+            .expect("remove the stash reflog");
+    }
+    assert!(
+        r.find_reference("refs/stash").is_ok(),
+        "the fixture needs refs/stash"
+    );
+    copy
+}
+
+/// What `keep` and a move say of the one copy with a stash: it stays for its stash and is not deleted; in a move,
+/// where nothing stays, it waits for the destination to hold the stash, named.
+fn assert_the_stash_keeps_the_copy(src: &Path, dest: &Path, copy: &Path) {
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, src);
+    scan(&mut idx, dest);
+
+    let k = keep(&idx, src, dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, copy), Fate::Stays, "{:?}", k.repos);
+    assert!(
+        k.repos
+            .iter()
+            .any(|r| r.why.iter().any(|w| w == "1 stashes")),
+        "{:?}",
+        k.repos
+    );
+
+    let m = organize::moving_out(&idx, src, dest, NOW, false).expect("move");
+    assert_eq!(fate_of(&m, copy), Fate::Waits, "{:?}", m.repos);
+    let missing = format!("{} no tiene: stash@{{0}}", dest.display());
+    assert!(
+        m.repos.iter().any(|r| r.why.contains(&missing)),
+        "the stash is named: {:?}",
+        m.repos
+    );
+
+    let k = keep(&idx, src, dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, copy), Fate::Stays, "{:?}", k.repos);
+    assert!(
+        copy.join(".git").exists(),
+        "a copy with the only copy of a stash is not deleted"
+    );
+}
+
+#[test]
+fn a_stash_whose_reflog_is_gone_still_keeps_the_copy() {
+    // the reflog was the only place the stashes were read from: without it the copy read «se va»
+    let src = scratch("stash-nolog-src");
+    let dest = scratch("stash-nolog-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", true);
+    assert_the_stash_keeps_the_copy(&src, &dest, &copy);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_stash_with_its_reflog_keeps_the_copy() {
+    // the guard: the same copy with its reflog as git left it
+    let src = scratch("stash-log-src");
+    let dest = scratch("stash-log-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", false);
+    assert_the_stash_keeps_the_copy(&src, &dest, &copy);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
 #[test]
 fn every_reason_keep_writes_has_a_kind() {
     for why in [
         "3 archivos sin commit (a, b)",
         "2 stashes",
+        "no se pudieron leer sus stashes: x",
         "commit propio hace 4 días",
         r"en su casa: b:\platform\me",
         r"dentro de B:\x, que se queda",

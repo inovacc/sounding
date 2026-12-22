@@ -322,7 +322,7 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 20] = [
+    const KINDS: [(&str, &str); 21] = [
         (
             "su trabajo sin commit es el árbol de",
             "su trabajo sin commit ya es un commit del destino",
@@ -334,6 +334,7 @@ pub fn reason_kind(why: &str) -> &'static str {
             "al destino le falta trabajo sin commit",
         ),
         ("archivos sin commit", "archivos sin commit"),
+        ("no se pudieron leer sus stashes", "stashes ilegibles"),
         (" stashes", "stashes"),
         ("commit propio hace", "commit propio reciente"),
         ("en su casa:", "en su casa"),
@@ -483,7 +484,16 @@ impl Ctx<'_> {
                 return Base::new(Fate::Waits, vec![format!("no se pudo leer su estado: {e}")]);
             }
         };
-        let stashes = stash_oids(&repo);
+        // stashes that cannot be read are not "no stashes": the copy waits, it never goes with them
+        let stashes = match stash_oids(&repo) {
+            Ok(s) => s,
+            Err(e) => {
+                return Base::new(
+                    Fate::Waits,
+                    vec![format!("no se pudieron leer sus stashes: {e}")],
+                );
+            }
+        };
 
         // Work not committed that a home repository already holds as a commit (the `copia/<slug>/wip` branch `join`
         // makes) is not a reason to stay. Not in a move, which checks each file's content on its own below.
@@ -1059,14 +1069,28 @@ fn uncommitted_files(
     Ok(out)
 }
 
-fn stash_oids(repo: &Repository) -> Vec<Oid> {
+/// The commit of every stash, newest first: none without `refs/stash`; with it, always what `refs/stash` itself
+/// points at (the newest stash, there even when its reflog is gone or empty), then every entry of its reflog, each
+/// once.
+///
+/// # Errors
+/// `refs/stash` is there and it, or its reflog, cannot be read: the stashes are not known, and a copy judged without
+/// them could go with the only copy of them.
+fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     // reading the reflog of a ref that does not exist makes its empty log file: judging writes nothing
-    if repo.find_reference("refs/stash").is_err() {
-        return Vec::new();
+    let newest = match repo.find_reference("refs/stash") {
+        Ok(reference) => reference.peel(git2::ObjectType::Any)?.id(),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = vec![newest];
+    for entry in repo.reflog("refs/stash")?.iter() {
+        let oid = entry.id_new();
+        if !out.contains(&oid) {
+            out.push(oid);
+        }
     }
-    repo.reflog("refs/stash")
-        .map(|log| log.iter().map(|e| e.id_new()).collect())
-        .unwrap_or_default()
+    Ok(out)
 }
 
 /// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only

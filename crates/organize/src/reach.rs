@@ -121,15 +121,19 @@ impl Reached {
     }
 }
 
-/// The commit of every stash entry: `refs/stash` names the newest only, the older ones live in its reflog.
+/// The commit of every stash entry of a holder: what `refs/stash` itself points at (the newest, reached by the
+/// reference even with no reflog), and the older ones, which live in its reflog. A reflog that cannot be read gives
+/// the newest only: a holder then holds less, which only keeps a copy waiting.
 fn stash_entries(repo: &Repository) -> Vec<Oid> {
     // reading the reflog of a reference that does not exist makes its empty log file: reading writes nothing
-    if repo.find_reference("refs/stash").is_err() {
+    let Ok(reference) = repo.find_reference("refs/stash") else {
         return Vec::new();
+    };
+    let mut out: Vec<Oid> = reference.target().into_iter().collect();
+    if let Ok(log) = repo.reflog("refs/stash") {
+        out.extend(log.iter().map(|e| e.id_new()));
     }
-    repo.reflog("refs/stash")
-        .map(|log| log.iter().map(|e| e.id_new()).collect())
-        .unwrap_or_default()
+    out
 }
 
 /// A repository opened for reading its history: with libgit2, or, when its references are stored as reftable (which
