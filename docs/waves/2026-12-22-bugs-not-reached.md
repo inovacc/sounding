@@ -1,9 +1,9 @@
-<!-- waves head=05fde32 date=2026-12-22 branch=docs/waves-2026-12-22 -->
+<!-- waves head=1633c5f date=2026-12-22 branch=docs/waves-2026-12-22 -->
 # Waves: the bug rows no wave had reached
 
 * **Repository:** inovacc/sounding · **Base:** main at 05fde32, the commit the registers were read at
-* **Status:** draft
-* **Seats:** gate `task check` by Quilate (`~/.claude/CLAUDE.md`, "Quilate alone compiles, tests, measures and covers code", 2026-12-18), which also falsifies each new test · judge Codex 0.179.0 · branches Sounding · review EGM stage 5
+* **Status:** sealed 2026-12-22
+* **Seats:** gate `task check` by Quilate (`~/.claude/CLAUDE.md`, "Quilate alone compiles, tests, measures and covers code", 2026-12-18), which also falsifies each new test · judge Codex 0.179.0 (`codex_plan.md`) · branches Sounding · review EGM stage 5
 * **Register reading:** `docs/BUGS.md` at 05fde32, rev 145, read by its words as
   `docs/waves/2026-12-18-judge-fresh-state.md:7-19` read it, plus what that file's four waves wrote: each row one of
   its items took now ends with a `Changed` or `Seen` note and `pendiente de confirmación humana` (PRs #153, #155, #156,

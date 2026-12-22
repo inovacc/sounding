@@ -33,3 +33,11 @@ GitHub holds a pushed branch of `inovacc/sounding` without a pull request. Items
 their Before does with the answer.
 
 No ESCALATE.
+
+## Codex on the plan
+
+One run, read-only, 2026-12-22, `codex_plan.md`. One finding and a `CLEAN` line.
+
+| Finding | Answer |
+|---|---|
+| `[MISSING] 7`: the total should be 253 and "not reached" 89, because B-10 and B-11 are closed (249 + 6 - 2) | not applied. The 249 of the previous file already leaves those two out: it counts 89 open backlog rows of 91 (`docs/waves/2026-12-18-judge-fresh-state.md:15-16`, `:69`). With B-93 and B-94 the backlog has 93 rows and 91 open, of which 87 are not reached. Both positions are listed for the operator in the pull request |
