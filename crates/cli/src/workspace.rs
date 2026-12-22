@@ -478,7 +478,7 @@ fn origin_kinds(repo: &git2::Repository, name: &str) -> Vec<&'static str> {
             worktree::KINDS
                 .into_iter()
                 .zip(&refs)
-                .filter(|(_, r)| held.iter().any(|h| *h == r.as_str()))
+                .filter(|(_, r)| held.contains(&r.as_str()))
                 .map(|(k, _)| k)
                 .collect()
         }
@@ -632,7 +632,7 @@ fn check_verdict(
     root: &Path,
     on_origin: &[&str],
 ) -> Result<worktree::Verdict> {
-    let remote_holds = on_origin.iter().any(|k| *k == kind);
+    let remote_holds = on_origin.contains(&kind);
     Ok(worktree::consult_with_remote(
         repo,
         name,
