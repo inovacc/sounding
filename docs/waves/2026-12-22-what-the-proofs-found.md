@@ -1,9 +1,9 @@
-<!-- waves head=712135b date=2026-12-22 branch=docs/waves-2026-12-22b -->
+<!-- waves head=833ae43 date=2026-12-22 branch=docs/waves-2026-12-22b -->
 # Waves: what the proofs of 2026-12-22 found
 
 * **Repository:** inovacc/sounding · **Base:** main at 24f2b7a, the commit the registers were read at
-* **Status:** draft, reviewed by EGM stage 5, not yet judged by Codex
-* **Seats:** gate `task check` run by the session inside a turn of Quilate's CLI (`quilate build run`), which also runs each falsification: the quilate session relayed on 2026-12-22 that the operator sends every session to that CLI; the sounding session did not hear it from him, and it is listed for his word · judge Codex 0.179.0 · branches Sounding · review EGM stage 5 (`goldfish_review_report.md`)
+* **Status:** sealed 2026-12-22
+* **Seats:** gate `task check` run by the session inside a turn of Quilate's CLI (`quilate build run`), which also runs each falsification: the quilate session relayed on 2026-12-22 that the operator sends every session to that CLI; the sounding session did not hear it from him, and it is listed for his word · judge Codex 0.179.0 (`codex_plan.md`) · branches Sounding · review EGM stage 5 (`goldfish_review_report.md`)
 * **Register reading:** `docs/BUGS.md` at 24f2b7a, rev 153, read by its words as
   `docs/waves/2026-12-22-bugs-not-reached.md:7-13` read it, plus what that file's four waves wrote (PRs #159 to #162):
   each row one of its items took ends with a `Changed` or `Seen` note and `pendiente de confirmación humana`, and four
