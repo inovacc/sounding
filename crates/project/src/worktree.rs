@@ -123,6 +123,18 @@ pub fn base_ref(repo: &Repository, base: &str) -> String {
     }
 }
 
+/// What a new branch made from `base` starts at, and what `feature` says after «desde» (B-90 d): the default base
+/// from its remote ([`base_ref`]); a base given with `--from` (`given`) from its remote when it names a local branch
+/// the remote holds (BUG-91 a), else as given: a ref (`origin/x`, `refs/...`) or a commit id names no local branch.
+#[must_use]
+pub fn start_ref(repo: &Repository, base: &str, given: bool) -> String {
+    if given && repo.find_branch(base, BranchType::Local).is_err() {
+        base.to_owned()
+    } else {
+        base_ref(repo, base)
+    }
+}
+
 fn repo_name(repo: &Repository) -> String {
     repo.workdir()
         .and_then(|w| w.file_name())
@@ -265,7 +277,21 @@ pub fn open_names(repo: &Repository) -> Result<Vec<String>, ProjectError> {
         .collect())
 }
 
-/// The line `feature` prints when the repository already has open worktrees, `None` when it has none.
+/// The name and the branch of each worktree of `repo` that is open now, as [`open_names`] counts them: the caller
+/// looks up whose each one is by its branch (BUG-136 a).
+///
+/// # Errors
+/// Fails when git cannot list the worktrees.
+pub fn open_branches(repo: &Repository) -> Result<Vec<(String, Option<String>)>, ProjectError> {
+    Ok(list(repo)?
+        .into_iter()
+        .filter(|f| f.state() == "abierto")
+        .map(|f| (f.name, f.branch))
+        .collect())
+}
+
+/// The line `feature` prints when the repository already has open worktrees, `None` when it has none. Each entry of
+/// `names` is printed as given: a worktree's name, with whose it is when the caller knows.
 #[must_use]
 pub fn open_notice(names: &[String]) -> Option<String> {
     if names.is_empty() {
@@ -302,7 +328,14 @@ pub const KINDS: [&str; 7] = ["feat", "fix", "chore", "docs", "refactor", "test"
 /// # Errors
 /// [`ProjectError::WorktreeRule`] when several kinds have a branch of that name.
 pub fn kind_for(repo: &Repository, name: &str) -> Result<&'static str, ProjectError> {
-    let found: Vec<&'static str> = KINDS
+    kind_among(name, &kinds_known(repo, name))
+}
+
+/// The kinds whose branch `<kind>/<name>` this clone knows, local or as of the last fetch of `origin`, in the order
+/// of [`KINDS`].
+#[must_use]
+pub fn kinds_known(repo: &Repository, name: &str) -> Vec<&'static str> {
+    KINDS
         .into_iter()
         .filter(|k| {
             let branch = format!("{k}/{name}");
@@ -311,10 +344,17 @@ pub fn kind_for(repo: &Repository, name: &str) -> Result<&'static str, ProjectEr
                     .find_reference(&format!("refs/remotes/origin/{branch}"))
                     .is_ok()
         })
-        .collect();
-    match found.as_slice() {
+        .collect()
+}
+
+/// The kind for `name` out of the kinds `found` to have a branch of that name: `feat` when none, the one when one.
+///
+/// # Errors
+/// [`ProjectError::WorktreeRule`] when `found` holds several kinds, naming their branches.
+pub fn kind_among(name: &str, found: &[&'static str]) -> Result<&'static str, ProjectError> {
+    match found {
         [] => Ok("feat"),
-        [one] => Ok(one),
+        [one] => Ok(*one),
         many => Err(ProjectError::WorktreeRule(format!(
             "hay varias ramas «{name}»: {}; elige una con --kind",
             many.iter()
@@ -424,8 +464,9 @@ pub fn consult_with_remote(
         return Err(ProjectError::BadName(name.to_owned()));
     }
     if !KINDS.contains(&kind) {
-        return Err(ProjectError::BadName(format!(
-            "{kind} (el tipo es uno de: {})",
+        // a kind is not a name: the refusal says which kinds there are (BUG-65)
+        return Err(ProjectError::WorktreeRule(format!(
+            "el tipo «{kind}» no vale: es uno de {}",
             KINDS.join(", ")
         )));
     }
@@ -518,15 +559,7 @@ pub fn start_kind(
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
         // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
         // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
-        let start_at = if from.is_some() {
-            if repo.find_branch(&base, BranchType::Local).is_ok() {
-                base_ref(repo, &base)
-            } else {
-                base
-            }
-        } else {
-            base_ref(repo, &base)
-        };
+        let start_at = start_ref(repo, &base, from.is_some());
         let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
         repo.branch(&branch_name, &tip, false)?
     };

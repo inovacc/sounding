@@ -1894,15 +1894,6 @@ fn execute(cli: Cli) -> Result<()> {
                 None => None,
             };
             if deliver {
-                // `--deliver` still takes its kind here (BUG-152 moves this inside `deliver`)
-                let kind = match kind {
-                    Some(k) => k,
-                    None => {
-                        let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
-                        let main = project::worktree::main_repository(&path)?;
-                        project::worktree::kind_for(&main, &project::slug(&name))?.to_owned()
-                    }
-                };
                 workspace::print_claims_for(
                     &idx,
                     home.as_deref(),
@@ -1917,7 +1908,7 @@ fn execute(cli: Cli) -> Result<()> {
                         home.as_deref(),
                         repo.as_deref(),
                         &name,
-                        &kind,
+                        kind.as_deref(),
                         merge,
                         &forge,
                         &mut idx
