@@ -2148,21 +2148,77 @@ pub fn lines_after_removal<'f>(
     }
 }
 
-/// Deletes the merged branch on origin; a refusal is said in one line and does not fail the delivery (BUG-157).
+/// Deletes the merged branch on origin; a refusal is said in one line, with the reference and git's reason, and does
+/// not fail the delivery (BUG-157, BUG-178). A deletion that fails for a branch `origin` no longer lists (GitHub
+/// deletes it on merge when the repository says so) is said as already gone.
 fn delete_remote_branch(main_dir: &Path, branch: &str, base: &str) -> String {
-    let pushed = git_remote(
-        main_dir,
-        &["push", "origin", "--delete", branch],
-        REMOTE_DEADLINE,
-    );
-    match pushed {
-        Ok(_) => format!("rama: {branch} borrada en origin, ya está en {base}"),
-        Err(e) => format!("rama: {branch} se queda en origin, no se pudo borrar: {e:#}"),
+    let args = ["push", "origin", "--delete", branch];
+    let Err(e) = git_remote(main_dir, &args, REMOTE_DEADLINE) else {
+        return format!("rama: {branch} borrada en origin, ya está en {base}");
+    };
+    let full = format!("refs/heads/{branch}");
+    let listed = git_remote(main_dir, &["ls-remote", "origin", &full], REMOTE_DEADLINE);
+    if listed.is_ok_and(|l| l.trim().is_empty()) {
+        return format!("rama: {branch} ya no estaba en origin");
     }
+    let reason = git_reason(&format!("git {}", args.join(" ")), &format!("{e:#}"));
+    format!("rama: {branch} se queda en origin, no se pudo borrar {full}: {reason}")
 }
 
-/// Brings the base checkout up to date after a merge, when it is clean and on the base; says what it did.
+/// One line of why git failed, from the error text of [`git_remote`] for the call it names `what`: that prefix is
+/// dropped (it shares its line with the first line git wrote), then the reason is, in this order, what the remote said
+/// (the `remote:` lines, joined), else git's first `error:` line that is not «failed to push some refs», else the
+/// line of the refused reference, else the whole text on one line.
+fn git_reason(what: &str, text: &str) -> String {
+    let said = text
+        .strip_prefix(what)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .unwrap_or(text);
+    let lines: Vec<&str> = said
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let remote: Vec<&str> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("remote:"))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !remote.is_empty() {
+        return remote.join(" ");
+    }
+    lines
+        .iter()
+        .find(|l| l.starts_with("error:") && !l.contains("failed to push some refs"))
+        .or_else(|| {
+            lines
+                .iter()
+                .find(|l| l.contains("[rejected]") || l.contains("[remote rejected]"))
+        })
+        .map_or_else(|| lines.join(" "), |l| (*l).to_owned())
+}
+
+/// Brings the base checkout up to date after a merge; says what it did. `origin/<base>` is fetched first whatever
+/// state the checkout is in, so that what follows counts a branch against what the merge left (BUG-178); the checkout
+/// itself moves only when it is clean and on the base. A fetch that fails is an `aviso:` line before the rest.
 fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<String> {
+    let remote_base = format!("refs/remotes/origin/{base}");
+    // not forced and without --prune: `origin/<branch>` stays, which the judging of a squashed branch needs
+    let args = [
+        "fetch",
+        "origin",
+        &format!("refs/heads/{base}:{remote_base}"),
+    ];
+    let warning = git_remote(main_dir, &args, REMOTE_DEADLINE).err().map(|e| {
+        let reason = git_reason(&format!("git {}", args.join(" ")), &format!("{e:#}"));
+        format!("aviso: no se pudo traer origin/{base}: {reason}")
+    });
+    let fetched = warning.is_none();
+    let with_warning = |said: String| match &warning {
+        Some(w) => format!("{w}\n{said}"),
+        None => said,
+    };
     let clean = worktree::uncommitted(main) == Some(0);
     let on_base = main
         .head()
@@ -2172,31 +2228,31 @@ fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<S
         == Some(base);
     if main.find_branch(base, git2::BranchType::Local).is_err() {
         // BUG-163: the base may be on origin only; there is then no local branch to bring up to date
-        return Ok(format!(
+        return Ok(with_warning(format!(
             "checkout base: se salta, no hay rama local {base} (la base está solo en origin)"
-        ));
+        )));
     }
-    if clean && on_base {
-        let step = git_remote(
-            main_dir,
-            &["pull", "--ff-only", "origin", &format!("refs/heads/{base}")],
-            REMOTE_DEADLINE,
-        )
-        .and_then(|_| git_in(main_dir, &["submodule", "update", "--init"]));
-        Ok(match step {
-            Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
-            Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
-        })
-    } else {
-        Ok(format!(
+    let said = if !(clean && on_base) {
+        format!(
             "checkout base: se salta, {}",
             if clean {
                 format!("no está en {base}")
             } else {
                 "tiene cambios sin commit".to_owned()
             }
-        ))
-    }
+        )
+    } else if fetched {
+        let step = git_in(main_dir, &["merge", "--ff-only", &remote_base])
+            .and_then(|_| git_in(main_dir, &["submodule", "update", "--init"]));
+        match step {
+            Ok(_) => format!("checkout base: {base} al día con origin y submódulos listos"),
+            Err(e) => format!("checkout base: no se pudo poner al día: {e:#}"),
+        }
+    } else {
+        // an `origin/<base>` that could not be read again may be the one before the merge: nothing is brought from it
+        "checkout base: no se pudo poner al día: no se pudo traer origin".to_owned()
+    };
+    Ok(with_warning(said))
 }
 
 /// Reads the base checkout into the index again after a merge; says whether it could.
@@ -3868,6 +3924,8 @@ mod tests {
         merges: std::cell::Cell<u32>,
         /// The squash is already on the remote's `main`: merging moves nothing.
         squashed_already: bool,
+        /// Merging writes a squash commit on the remote's `main`.
+        squashes: bool,
     }
 
     impl FakeForge {
@@ -3886,7 +3944,14 @@ mod tests {
                 created: std::cell::RefCell::default(),
                 merges: std::cell::Cell::new(0),
                 squashed_already: false,
+                squashes: false,
             }
+        }
+
+        /// Merging is a squash: `main` gets one new commit with the branch's tree, and the branch stays.
+        fn squashing(mut self) -> Self {
+            self.squashes = true;
+            self
         }
 
         /// The merge was a squash another clone already pushed to `main`.
@@ -3928,6 +3993,28 @@ mod tests {
                 bail!("checks pendientes");
             }
             // the branch holds the base, so merging it is moving the base to its tip
+            if self.squashes {
+                let squash = git_in(
+                    &self.remote,
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@example.invalid",
+                        "commit-tree",
+                        "refs/heads/feat/login^{tree}",
+                        "-p",
+                        "refs/heads/main",
+                        "-m",
+                        "squash",
+                    ],
+                )?;
+                git_in(
+                    &self.remote,
+                    &["update-ref", "refs/heads/main", squash.trim()],
+                )?;
+                return Ok("squash");
+            }
             if !self.squashed_already {
                 git_in(
                     &self.remote,
@@ -5792,7 +5879,7 @@ mod tests {
     }
 
     #[test]
-    fn deliver_skips_a_dirty_base_checkout_and_keeps_the_branch() {
+    fn a_delivery_from_a_dirty_base_checkout_ends_the_branch_its_merge_put_in_the_base() {
         let (base, dir, wt, remote) = delivery("deliver-dirtybase");
         git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
         fs::write(dir.join("loose.txt"), "x").expect("write");
@@ -5802,11 +5889,116 @@ mod tests {
         assert!(said.contains("checkout base: se salta"), "{said}");
         assert!(!dir.join("login.txt").exists(), "{said}");
         assert!(!wt.exists(), "the worktree goes by --done's rules: {said}");
-        assert!(has(
-            &git2::Repository::open(&dir).expect("open"),
-            "feat/login"
-        ));
+        assert!(dir.join("loose.txt").exists(), "{said}");
+        // BUG-178: origin/main was read again after the merge, so the base holds the branch
+        assert!(
+            !has(&git2::Repository::open(&dir).expect("open"), "feat/login"),
+            "{said}"
+        );
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-178: the same with a squash merge, judged by content while `origin/feat/login` is still there.
+    #[test]
+    fn a_delivery_from_a_dirty_base_checkout_ends_the_branch_after_a_squash() {
+        let (base, dir, wt, remote) = delivery("deliver-dirtybase-squash");
+        git_in(&wt, &["push", "-u", "origin", "feat/login"]).expect("push");
+        fs::write(dir.join("loose.txt"), "x").expect("write");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false).squashing();
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(said.contains("checkout base: se salta"), "{said}");
+        assert!(!dir.join("login.txt").exists(), "{said}");
+        assert!(dir.join("loose.txt").exists(), "{said}");
+        assert!(
+            !has(&git2::Repository::open(&dir).expect("open"), "feat/login"),
+            "{said}"
+        );
+        assert!(said.contains("borrada en origin"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-178: a deletion `origin` refuses is one line with the reference and what its hook said.
+    #[test]
+    fn a_remote_deletion_that_is_refused_is_one_line_with_the_reference_and_the_reason() {
+        let (base, dir, wt, remote) = delivery("delete-refused");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        let hooks = remote.join("hooks");
+        fs::create_dir_all(&hooks).expect("hooks");
+        let hook = hooks.join("pre-receive");
+        fs::write(
+            &hook,
+            "#!/bin/sh\necho \"la rama esta protegida por el hook\" >&2\nexit 1\n",
+        )
+        .expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        // the machine's own `core.hooksPath` must not stand in for this folder
+        git_in(
+            &remote,
+            &["config", "core.hooksPath", &hooks.to_string_lossy()],
+        )
+        .expect("config");
+
+        let said = delete_remote_branch(&dir, "feat/login", "main");
+
+        assert!(!said.contains('\n'), "{said}");
+        assert!(
+            said.starts_with("rama: feat/login se queda en origin"),
+            "{said}"
+        );
+        assert!(said.contains("refs/heads/feat/login"), "{said}");
+        assert!(
+            said.contains("la rama esta protegida por el hook"),
+            "{said}"
+        );
+        assert!(!said.contains("failed to push some refs"), "{said}");
+        let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+        assert!(!left.trim().is_empty(), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-178: a branch `origin` deleted by itself is said as gone, not as a failure.
+    #[test]
+    fn a_branch_already_gone_from_origin_is_said_as_gone() {
+        let (base, dir, wt, remote) = delivery("delete-gone");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        git_in(&remote, &["branch", "-D", "feat/login"]).expect("deleted on the remote");
+        assert_eq!(
+            delete_remote_branch(&dir, "feat/login", "main"),
+            "rama: feat/login ya no estaba en origin"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn git_reason_takes_what_the_remote_said_before_what_git_said() {
+        let what = "git push origin --delete feat/x";
+        let reason = |stderr: &str| git_reason(what, &format!("{what}: {stderr}"));
+        // the first `remote:` line shares its line with the call's name; padding and empty ones go
+        assert_eq!(
+            reason(
+                "remote: protected branch        \nremote:        \nremote: ask an owner\nerror: failed to push some refs to 'o'"
+            ),
+            "protected branch ask an owner"
+        );
+        assert_eq!(
+            reason("error: failed to push some refs to 'o'\nerror: remote ref does not exist"),
+            "error: remote ref does not exist"
+        );
+        assert_eq!(
+            reason(
+                "To o\n ! [remote rejected] feat/x (denied)\nerror: failed to push some refs to 'o'"
+            ),
+            "! [remote rejected] feat/x (denied)"
+        );
+        assert_eq!(
+            reason("fatal: unable to access 'o'\n  Could not resolve host"),
+            "fatal: unable to access 'o' Could not resolve host"
+        );
     }
 
     #[test]
