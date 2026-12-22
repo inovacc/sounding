@@ -2740,6 +2740,12 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
     if (trunk.is_some() || !branches.is_empty()) && (all || repos.len() != 1) {
         bail!("--trunk y --branch piden exactamente un --repo (y no --all)");
     }
+    // refused before anything is read or changed: without a sweep no branch goes, so there is nothing to archive
+    if what.archive && !sweep {
+        bail!(
+            "--archive pide --sweep: guarda como etiqueta archive/<rama> lo que --sweep va a borrar; sin --sweep no se lee ni se cambia nada"
+        );
+    }
     let now = now();
     let paths: Vec<PathBuf> = if all {
         let home =
@@ -2864,7 +2870,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 s.pruned_worktrees.extend(names.iter().cloned());
             }
             if !branches.is_empty() {
-                match janitor::sweep_named(&j.repo, branches, now) {
+                match janitor::sweep_named(&j.repo, branches, what.archive, now) {
                     Ok(n) => s.absorb(n),
                     Err(e) => errors.push((j.repo.clone(), format!("ramas nombradas: {e}"))),
                 }
@@ -3034,6 +3040,13 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
                 s.kept_archives.join(", ")
             ));
         }
+        if !s.archived_tags.is_empty() {
+            out.push_str(&format!(
+                "  {} ramas que la base no tenía quedan guardadas como etiqueta: {}\n",
+                s.archived_tags.len(),
+                s.archived_tags.join(", ")
+            ));
+        }
         for f in &s.failed {
             out.push_str(&format!("  no se pudo {}: {}\n", f.what, f.error));
         }
@@ -3055,7 +3068,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
 }
 
 /// Said after the reading when something could be swept and `--sweep` was not given: every flag that acts.
-const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta, sin gitdir o con la carpeta vacía (restos de una baja a medias); con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan); con --worktrees quita antes los worktrees enlazados terminados (limpios, sin bloqueo, en una rama que la base tiene, nombrada, o respaldada con --pushed/--gone); con --branch <rama> (un solo --repo, repetible) borra exactamente esa rama sea cual sea su clase. Sin --sweep: --rename-master renombra master a main; --trunk <rama> (un solo --repo) crea main en esa rama donde no hay main; --sync-main mueve main a origin/main cuando está por detrás; --adopt deja el checkout principal en main. Cada acto escribe antes su línea en .git\\sounding-janitor.log (hora, commit, clase, rama) y lo que no se hace se dice con su motivo.\n";
+const SWEEP_HINT: &str = "\n--sweep borra las ramas que ya están en la base y quita los worktrees sin carpeta, sin gitdir o con la carpeta vacía (restos de una baja a medias); con --pushed, --gone o --stale borra también esas clases (commits que la base no tiene: nombra solo las que quieras; sin rama troncal solo van las integradas, y archive/, wip/, backup/ y snapshot/ se quedan); con --worktrees quita antes los worktrees enlazados terminados (limpios, sin bloqueo, en una rama que la base tiene, nombrada, o respaldada con --pushed/--gone); con --branch <rama> (un solo --repo, repetible) borra exactamente esa rama sea cual sea su clase; con --archive, antes de borrar una rama que la base no tiene guarda su commit como etiqueta archive/<rama>, y si la etiqueta no se puede escribir o ya está en otro commit la rama se queda. Sin --sweep: --rename-master renombra master a main; --trunk <rama> (un solo --repo) crea main en esa rama donde no hay main; --sync-main mueve main a origin/main cuando está por detrás; --adopt deja el checkout principal en main. Cada acto escribe antes su línea en .git\\sounding-janitor.log (hora, commit, clase, rama) y lo que no se hace se dice con su motivo.\n";
 
 #[cfg(test)]
 mod tests {
@@ -3481,6 +3494,101 @@ mod tests {
             "{tables}"
         );
         assert!(!tables.contains("w1") && !tables.contains("w2"), "{tables}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// [`sweepable`] with a branch `own` one commit ahead of `main`. Returns `own`'s tip.
+    fn with_own_branch(dir: &Path) -> (git2::Repository, git2::Oid) {
+        let repo = sweepable(dir);
+        let tip = {
+            let head = repo.head().expect("h").peel_to_commit().expect("c");
+            let sig = git2::Signature::now("t", "t@example.invalid").expect("sig");
+            let tree = head.tree().expect("tree");
+            repo.branch("own", &head, false).expect("branch");
+            repo.commit(Some("refs/heads/own"), &sig, &sig, "own", &tree, &[&head])
+                .expect("commit")
+        };
+        (repo, tip)
+    }
+
+    fn archive_opts() -> JanitorOpts {
+        JanitorOpts {
+            what: janitor::SweepClasses {
+                archive: true,
+                ..janitor::SweepClasses::default()
+            },
+            branches: vec!["own".to_owned()],
+            ..sweep_opts()
+        }
+    }
+
+    #[test]
+    fn archive_without_sweep_is_refused_before_anything_is_read_or_changed() {
+        // B-61
+        let base = scratch("jan-archive-nosweep");
+        let dir = base.join("r");
+        let (repo, tip) = with_own_branch(&dir);
+        let opts = JanitorOpts {
+            sweep: false,
+            branches: Vec::new(),
+            ..archive_opts()
+        };
+        let err = janitor(None, &[dir.to_string_lossy().into_owned()], &opts)
+            .expect_err("--archive without --sweep is refused");
+        let said = err.to_string();
+        assert!(
+            said.contains("--archive") && said.contains("--sweep"),
+            "{said}"
+        );
+        assert!(has(&repo, "main") && has(&repo, "done"), "nothing went");
+        let own = repo.refname_to_id("refs/heads/own").ok();
+        assert_eq!(own, Some(tip), "the branch is where it was");
+        let tags = repo.references_glob("refs/tags/*").expect("tags").count();
+        assert_eq!(tags, 0, "no tag was written");
+        let log = repo.commondir().join("sounding-janitor.log");
+        assert!(!log.exists(), "nothing was logged");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_sweep_with_archive_names_the_tag_that_keeps_each_branch_the_base_lacked() {
+        // B-61
+        let base = scratch("jan-archive-said");
+        let dir = base.join("r");
+        let (repo, tip) = with_own_branch(&dir);
+        let out = janitor(None, &[dir.to_string_lossy().into_owned()], &archive_opts())
+            .expect("janitor")
+            .out;
+        assert!(!has(&repo, "own") && !has(&repo, "done"), "{out}");
+        let tag = repo.refname_to_id("refs/tags/archive/own").ok();
+        assert_eq!(tag, Some(tip), "the tag is at the old tip");
+        let done = repo.refname_to_id("refs/tags/archive/done").ok();
+        assert_eq!(done, None, "a branch the base holds gets no tag");
+        let said = out
+            .lines()
+            .skip_while(|l| !l.starts_with("limpiado "))
+            .find(|l| l.contains("archive/own"))
+            .unwrap_or_else(|| panic!("the tag is said: {out}"));
+        assert!(said.contains("etiqueta"), "{said}");
+
+        // the same in JSON
+        let dir = base.join("j");
+        let (repo, tip) = with_own_branch(&dir);
+        let opts = JanitorOpts {
+            json: true,
+            ..archive_opts()
+        };
+        let out = janitor(None, &[dir.to_string_lossy().into_owned()], &opts)
+            .expect("janitor")
+            .out;
+        let tag = repo.refname_to_id("refs/tags/archive/own").ok();
+        assert_eq!(tag, Some(tip));
+        let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(
+            v["swept"][0]["swept"]["archived_tags"],
+            serde_json::json!(["archive/own"]),
+            "{v:#}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 

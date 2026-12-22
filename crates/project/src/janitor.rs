@@ -350,6 +350,9 @@ pub struct SweepClasses {
     pub pushed: bool,
     pub gone: bool,
     pub stale: bool,
+    /// Not a class: before a branch whose tip the base does not hold is deleted, its tip is kept as the lightweight
+    /// tag `archive/<branch>` (see [`Swept::archived_tags`]). A branch the base holds gets no tag.
+    pub archive: bool,
 }
 
 /// One branch [`sweep`] deleted, with the commit it pointed at.
@@ -379,6 +382,9 @@ pub struct Swept {
     pub skipped_classes: Option<String>,
     /// Branches of the unmerged classes left alone for their name (see [`KEPT_PREFIXES`]).
     pub kept_archives: Vec<String>,
+    /// The tags (`archive/<branch>`) that keep the tip of a deleted branch the base did not hold; only with
+    /// [`SweepClasses::archive`] or the `archive` of [`sweep_named`].
+    pub archived_tags: Vec<String>,
 }
 
 /// Name prefixes of branches kept as archives: never deleted as `pushed`, `gone` or `stale` (as `merged` they go,
@@ -428,6 +434,17 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
     {
         return Ok(());
     }
+    clear_ref_dirs(common);
+    match repo.find_branch(name, BranchType::Local) {
+        Ok(mut b) => b.delete(),
+        // only a branch that is not there counts as gone; one that cannot be read may still exist
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Clears the read-only attribute under the folders of `common` a branch deletion writes in.
+fn clear_ref_dirs(common: &Path) {
     for sub in [
         &["refs", "heads"][..],
         &["logs", "refs", "heads"][..],
@@ -435,9 +452,165 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
     ] {
         clear_readonly(&sub.iter().fold(common.to_path_buf(), |p, s| p.join(s)));
     }
-    match repo.find_branch(name, BranchType::Local) {
-        Ok(mut b) => b.delete(),
-        Err(_) => Ok(()),
+}
+
+/// Deletes the local branch `name`, whose tip is `tip`. With `archive`, the tip is first kept as the lightweight tag
+/// `archive/<name>`: the tag is written, read back and checked against `tip`, and only then the branch goes. A tag of
+/// that name already on `tip` is taken as it is; one on another commit, one that cannot be written or one that does
+/// not check leaves the branch where it is. The branch is then removed by [`delete_locked`], with the tag and the
+/// branch both locked and read again: a tag that changed or a branch that moved off `tip` leaves the branch, and so
+/// does a lock another process holds; what remains is only a process that ignores git's lock files. The branch's
+/// configuration (`branch.<name>.*`) goes with it. Without `archive` the branch is deleted by name, as before.
+/// Returns the tag (`archive/<name>`) when one keeps the tip.
+///
+/// # Errors
+/// The reason the branch stays, in the words the answer shows.
+fn archive_then_delete(
+    repo: &Repository,
+    common: &Path,
+    name: &str,
+    tip: Oid,
+    archive: bool,
+) -> Result<Option<String>, String> {
+    if !archive {
+        return delete_branch(repo, common, name)
+            .map(|()| None)
+            .map_err(|e| e.message().to_owned());
+    }
+    let tag = format!("archive/{name}");
+    let full = format!("refs/tags/{tag}");
+    let at = |r: git2::Reference<'_>| r.peel_to_commit().map(|c| c.id());
+    match repo.find_reference(&full).map(at) {
+        Ok(Ok(have)) if have == tip => {}
+        Ok(Ok(_)) => {
+            return Err(format!(
+                "ya hay una etiqueta {tag} en otro commit: la rama se queda"
+            ));
+        }
+        Ok(Err(e)) => {
+            return Err(format!(
+                "la etiqueta {tag} que ya existe no se puede leer ({}): la rama se queda",
+                e.message()
+            ));
+        }
+        Err(e) if e.code() == git2::ErrorCode::NotFound => {
+            if let Err(e) = repo.reference(&full, tip, false, "sounding janitor: archive") {
+                return Err(format!(
+                    "no se pudo escribir la etiqueta {tag} ({}): la rama se queda",
+                    e.message()
+                ));
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "la etiqueta {tag} no se puede leer ({}): la rama se queda",
+                e.message()
+            ));
+        }
+    }
+    // read back: the branch goes only when the tag is there, on its tip
+    if repo.find_reference(&full).and_then(at).ok() != Some(tip) {
+        return Err(format!(
+            "la etiqueta {tag} no apunta a {tip}: la rama se queda"
+        ));
+    }
+    // a bare reference removal does not refuse a checked-out branch as `Branch::delete` does: the callers skip those
+    // before they come here, and this keeps it true for one checked out since they looked
+    if checked_out(repo).iter().any(|b| b == name) {
+        return Err(format!(
+            "está en un checkout o worktree: la rama se queda (la etiqueta {tag} guarda su commit {tip})"
+        ));
+    }
+    let done = match delete_locked(repo, name, tip) {
+        // the lock or the removal failed: as in `delete_branch`, once more after clearing the read-only folders
+        Err(_) => {
+            clear_ref_dirs(common);
+            delete_locked(repo, name, tip)
+        }
+        r => r,
+    };
+    match done {
+        Ok(Ok(())) => {
+            forget_branch_config(repo, name);
+            Ok(Some(tag))
+        }
+        Ok(Err(why)) => Err(why),
+        Err(e) => Err(format!(
+            "{} (la etiqueta {tag} guarda su commit {tip})",
+            e.message()
+        )),
+    }
+}
+
+/// The commit the reference `refname` points at, through an annotated tag too.
+fn commit_of(repo: &Repository, refname: &str) -> Result<Oid, git2::Error> {
+    Ok(repo.find_reference(refname)?.peel_to_commit()?.id())
+}
+
+/// Removes the local branch `name` under git's own reference locks: `refs/tags/archive/<name>` and
+/// `refs/heads/<name>` are both locked in one transaction, then both are read again, and the branch is removed only
+/// when the tag and the branch are on `tip`. Only the branch's removal is queued; the tag is locked and left as it
+/// is. The outer error is git's (a lock another process holds, a removal that failed): nothing was removed. The inner
+/// one is the reason the branch stays: the tag is no longer on `tip`, or the branch moved. A branch that is not there
+/// any more counts as gone, the tag being on `tip`. Every lock is released when the transaction is committed or
+/// dropped. What remains is only a process that ignores git's lock files.
+fn delete_locked(
+    repo: &Repository,
+    name: &str,
+    tip: Oid,
+) -> Result<Result<(), String>, git2::Error> {
+    let tag = format!("archive/{name}");
+    let tag_ref = format!("refs/tags/{tag}");
+    let branch_ref = format!("refs/heads/{name}");
+    let mut tx = repo.transaction()?;
+    tx.lock_ref(&tag_ref)?;
+    tx.lock_ref(&branch_ref)?;
+    if commit_of(repo, &tag_ref).ok() != Some(tip) {
+        return Ok(Err(format!(
+            "la etiqueta {tag} cambió mientras se borraba la rama: la rama se queda"
+        )));
+    }
+    match commit_of(repo, &branch_ref) {
+        Ok(now) if now == tip => {}
+        Ok(now) => {
+            return Ok(Err(format!(
+                "la rama {name} se movió mientras se guardaba (ahora en {now}): se queda; la etiqueta {tag} guarda {tip}"
+            )));
+        }
+        // only a branch that is not there counts as gone
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(Ok(())),
+        Err(e) => return Err(e),
+    }
+    tx.remove(&branch_ref)?;
+    tx.commit()?;
+    Ok(Ok(()))
+}
+
+/// Removes the configuration of the deleted branch `name` (`branch.<name>.*` of the repository's own file), which
+/// `Branch::delete` removes and a bare reference removal leaves. What cannot be read or removed is left: the branch
+/// is gone either way.
+fn forget_branch_config(repo: &Repository, name: &str) {
+    let Ok(mut cfg) = repo
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local))
+    else {
+        return;
+    };
+    let prefix = format!("branch.{name}.");
+    let mut keys: Vec<String> = Vec::new();
+    if let Ok(mut entries) = cfg.entries(None) {
+        while let Some(entry) = entries.next() {
+            if let Ok(entry) = entry
+                && let Some(key) = entry.name()
+                && key.starts_with(&prefix)
+                && !keys.iter().any(|k| k == key)
+            {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    for key in keys {
+        let _ = cfg.remove_multivar(&key, ".*");
     }
 }
 
@@ -496,6 +669,7 @@ pub fn sweep(
         failed: Vec::new(),
         skipped_classes: None,
         kept_archives: Vec::new(),
+        archived_tags: Vec::new(),
     };
     // 1. worktree records
     for name in &found.broken_worktrees {
@@ -561,7 +735,10 @@ pub fn sweep(
     // without a trunk only the merged branches are swept
     let mut what = what;
     if !found.base_source.is_trunk() && (what.pushed || what.gone || what.stale) {
-        what = SweepClasses::default();
+        what = SweepClasses {
+            archive: what.archive,
+            ..SweepClasses::default()
+        };
         out.skipped_classes = Some(NO_TRUNK.to_owned());
     }
     // 3. candidates, each once, by the first class that names it
@@ -613,22 +790,20 @@ pub fn sweep(
             );
             continue;
         }
-        // 7. delete
+        // 7. delete; with `archive`, a tip the base does not hold is kept as a tag first
         drop(b);
-        match delete_branch(&repo, &common, name) {
-            Ok(()) => {
+        let archive = what.archive && !held_by(&repo, tip, base_tip);
+        match archive_then_delete(&repo, &common, name, tip, archive) {
+            Ok(tag) => {
                 out.deleted_branches.push(name.to_owned());
                 out.deleted.push(Deleted {
                     name: name.to_owned(),
                     tip: tip.to_string(),
                     class: class.to_owned(),
                 });
+                out.archived_tags.extend(tag);
             }
-            Err(e) => fail(
-                &mut out,
-                format!("borrar la rama {name}"),
-                e.message().to_owned(),
-            ),
+            Err(e) => fail(&mut out, format!("borrar la rama {name}"), e),
         }
     }
     Ok(out)
@@ -694,6 +869,7 @@ impl Swept {
         self.pruned_worktrees.extend(other.pruned_worktrees);
         self.failed.extend(other.failed);
         self.kept_archives.extend(other.kept_archives);
+        self.archived_tags.extend(other.archived_tags);
         if self.skipped_classes.is_none() {
             self.skipped_classes = other.skipped_classes;
         }
@@ -1355,11 +1531,18 @@ fn remove_finished(
 /// Deletes exactly the local branches in `names`, whatever their class (log class `named`): this overrides
 /// [`KEPT_PREFIXES`], the class flags and the no-trunk restriction. Refused, each into [`Swept::failed`] with its
 /// reason: the base, `main`, a branch checked out in the main checkout or any worktree, `copia/*`, a name that does
-/// not exist. No-op on a bare repository.
+/// not exist. With `archive`, a branch whose tip the base does not hold is kept first as the tag `archive/<branch>`
+/// (named in [`Swept::archived_tags`]); when that tag cannot be written or checked, or exists on another commit, the
+/// branch stays and is in [`Swept::failed`]. No-op on a bare repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository.
-pub fn sweep_named(path: &Path, names: &[String], now: i64) -> Result<Swept, ProjectError> {
+pub fn sweep_named(
+    path: &Path,
+    names: &[String],
+    archive: bool,
+    now: i64,
+) -> Result<Swept, ProjectError> {
     let repo = crate::worktree::main_repository(path)?;
     let common = repo.commondir().to_path_buf();
     let mut out = Swept::default();
@@ -1409,16 +1592,19 @@ pub fn sweep_named(path: &Path, names: &[String], now: i64) -> Result<Swept, Pro
             );
             continue;
         }
-        match delete_branch(&repo, &common, name) {
-            Ok(()) => {
+        // a base that cannot be read holds nothing: the tip is kept
+        let in_base = judged_tip(&repo, &base).is_some_and(|b| held_by(&repo, tip, b));
+        match archive_then_delete(&repo, &common, name, tip, archive && !in_base) {
+            Ok(tag) => {
                 out.deleted_branches.push(name.clone());
                 out.deleted.push(Deleted {
                     name: name.clone(),
                     tip: tip.to_string(),
                     class: "named".to_owned(),
                 });
+                out.archived_tags.extend(tag);
             }
-            Err(e) => fail(&mut out, what, e.message().to_owned()),
+            Err(e) => fail(&mut out, what, e),
         }
     }
     Ok(out)
@@ -1591,6 +1777,7 @@ mod tests {
                 pushed: true,
                 gone: true,
                 stale: true,
+                archive: false,
             },
             NOW,
         )
@@ -1891,6 +2078,7 @@ mod tests {
             pushed: true,
             gone: true,
             stale: true,
+            archive: false,
         };
         let s = sweep(&dir, &j, all, NOW).expect("sweep");
         assert_eq!(s.deleted_branches, ["done"], "{s:#?}");
@@ -1919,6 +2107,7 @@ mod tests {
             pushed: true,
             gone: true,
             stale: true,
+            archive: false,
         };
         let s = sweep(&dir, &j, all, NOW).expect("sweep");
         let mut gone = s.deleted_branches.clone();
@@ -2013,7 +2202,7 @@ mod tests {
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        let s = sweep_named(&dir, &names, NOW).expect("named");
+        let s = sweep_named(&dir, &names, false, NOW).expect("named");
         assert_eq!(s.deleted_branches, ["wip/x"], "{s:#?}");
         assert_eq!(s.deleted[0].class, "named");
         assert!(!exists(&repo, "wip/x"));
@@ -2044,7 +2233,7 @@ mod tests {
         let first = repo.find_commit(c1).expect("c");
         repo.branch("archive/old", &first, false).expect("branch");
         drop(first);
-        let s = sweep_named(&dir, &["archive/old".to_owned()], NOW).expect("named");
+        let s = sweep_named(&dir, &["archive/old".to_owned()], false, NOW).expect("named");
         assert_eq!(s.deleted_branches, ["archive/old"], "{s:#?}");
         let _ = fs::remove_dir_all(dir);
     }
@@ -2565,8 +2754,254 @@ mod tests {
                 .expect("w")
                 .is_empty()
         );
-        let s = sweep_named(&dir, &["x".to_owned()], NOW).expect("n");
+        let s = sweep_named(&dir, &["x".to_owned()], false, NOW).expect("n");
         assert_eq!(s, Swept::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // ---- `--archive`: a tip the base does not hold is kept as a tag before its branch goes (B-61) ----
+
+    /// The commit the tag `archive/<branch>` points at, when the tag exists.
+    fn archive_tag(repo: &Repository, branch: &str) -> Option<git2::Oid> {
+        let full = format!("refs/tags/archive/{branch}");
+        repo.refname_to_id(&full).ok()
+    }
+
+    #[test]
+    fn a_named_branch_with_its_own_commit_is_tagged_at_its_tip_before_it_goes() {
+        let (dir, repo, c2) = feat_off_main("archive-named");
+        let s = sweep_named(&dir, &["feat".to_owned()], true, NOW).expect("named");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert_eq!(s.deleted_branches, ["feat"], "{s:#?}");
+        assert_eq!(s.archived_tags, ["archive/feat"], "{s:#?}");
+        assert!(!exists(&repo, "feat"), "the branch is gone");
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c2),
+            "the tag is at the old tip"
+        );
+        assert!(
+            log_of(&dir).contains(&format!("\t{c2}\tnamed\tfeat\n")),
+            "the deletion's log line is as before: {}",
+            log_of(&dir)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_archive_tag_on_another_commit_keeps_the_branch_and_is_named_in_the_failure() {
+        let (dir, repo, c2) = feat_off_main("archive-clash");
+        let c1 = tip_of(&repo, "main").expect("main");
+        assert_ne!(c1, c2);
+        repo.reference("refs/tags/archive/feat", c1, false, "t")
+            .expect("tag");
+        let s = sweep_named(&dir, &["feat".to_owned()], true, NOW).expect("named");
+        assert!(s.deleted_branches.is_empty(), "{s:#?}");
+        assert!(s.deleted.is_empty(), "{s:#?}");
+        assert!(s.archived_tags.is_empty(), "{s:#?}");
+        assert_eq!(s.failed.len(), 1, "{s:#?}");
+        assert!(s.failed[0].what.ends_with("feat"), "{s:#?}");
+        assert!(s.failed[0].error.contains("archive/feat"), "{s:#?}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c1),
+            "the tag was not moved"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_archive_tag_already_at_the_tip_is_taken_and_the_branch_goes() {
+        let (dir, repo, c2) = feat_off_main("archive-same");
+        repo.reference("refs/tags/archive/feat", c2, false, "t")
+            .expect("tag");
+        let s = sweep_named(&dir, &["feat".to_owned()], true, NOW).expect("named");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert_eq!(s.archived_tags, ["archive/feat"], "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        assert_eq!(archive_tag(&repo, "feat"), Some(c2));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_merged_branch_swept_with_archive_goes_without_a_tag() {
+        let (dir, repo) = scenario("archive-merged");
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        let archive = SweepClasses {
+            archive: true,
+            ..SweepClasses::default()
+        };
+        let s = sweep(&dir, &j, archive, NOW).expect("sweep");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert_eq!(s.deleted_branches, ["done"], "{s:#?}");
+        assert!(s.archived_tags.is_empty(), "{s:#?}");
+        assert!(!exists(&repo, "done"));
+        assert_eq!(
+            archive_tag(&repo, "done"),
+            None,
+            "no tag for a merged branch"
+        );
+        // the same through a name: `done` is in the base, so no tag either
+        let (dir2, repo2, c1) = with_main("archive-merged-named");
+        let first = repo2.find_commit(c1).expect("c");
+        repo2.branch("done", &first, false).expect("branch");
+        drop(first);
+        let s = sweep_named(&dir2, &["done".to_owned()], true, NOW).expect("named");
+        assert_eq!(s.deleted_branches, ["done"], "{s:#?}");
+        assert!(s.archived_tags.is_empty(), "{s:#?}");
+        assert!(!exists(&repo2, "done"));
+        assert_eq!(archive_tag(&repo2, "done"), None);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn the_classes_swept_with_archive_leave_a_tag_at_each_tip_the_base_lacks() {
+        let (dir, repo) = scenario("archive-classes");
+        let j = inspect(&dir, 90, NOW).expect("inspect");
+        let branches = ["pushed-b", "gone-b", "old-b"];
+        let tips: Vec<Option<git2::Oid>> = branches.iter().map(|b| tip_of(&repo, b)).collect();
+        let all = SweepClasses {
+            pushed: true,
+            gone: true,
+            stale: true,
+            archive: true,
+        };
+        let s = sweep(&dir, &j, all, NOW).expect("sweep");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        let mut tags = s.archived_tags.clone();
+        tags.sort();
+        assert_eq!(
+            tags,
+            ["archive/gone-b", "archive/old-b", "archive/pushed-b"],
+            "{s:#?}"
+        );
+        for (b, t) in branches.iter().zip(&tips) {
+            assert!(t.is_some(), "{b} had a tip");
+            assert!(!exists(&repo, b), "{b} is gone");
+            assert_eq!(archive_tag(&repo, b), *t, "{b} is kept at its tip");
+        }
+        assert_eq!(archive_tag(&repo, "done"), None, "merged: no tag");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_that_moved_after_its_tip_was_taken_stays_and_the_tag_keeps_the_old_tip() {
+        let (dir, repo, old) = feat_off_main("archive-moved");
+        // the branch gets one more commit after its tip was read
+        repo.set_head("refs/heads/feat").expect("head");
+        let new = commit_at(&repo, &dir, "later", NOW - DAY);
+        repo.set_head("refs/heads/main").expect("head");
+        assert_ne!(old, new);
+        let common = repo.commondir().to_path_buf();
+        let err = archive_then_delete(&repo, &common, "feat", old, true)
+            .expect_err("a moved branch is not deleted");
+        assert!(err.contains("feat") && err.contains("se movió"), "{err}");
+        assert!(err.contains(&new.to_string()), "{err}");
+        assert!(err.contains("archive/feat"), "{err}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(new),
+            "the branch stays at its new commit"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(old),
+            "the tag is at the old tip"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tag_found_on_another_commit_under_the_locks_keeps_the_branch() {
+        let (dir, repo, c2) = feat_off_main("archive-tag-changed");
+        let c1 = tip_of(&repo, "main").expect("main");
+        repo.reference("refs/tags/archive/feat", c1, false, "t")
+            .expect("tag");
+        let why = delete_locked(&repo, "feat", c2)
+            .expect("no git failure")
+            .expect_err("the branch stays");
+        assert!(
+            why.contains("archive/feat") && why.contains("cambió"),
+            "{why}"
+        );
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c1),
+            "the tag was not touched"
+        );
+        let locks = repo.commondir().join("refs");
+        assert!(
+            !locks.join("heads").join("feat.lock").exists(),
+            "the lock is released"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_whose_lock_another_process_holds_stays_and_its_tag_is_written() {
+        let (dir, repo, c2) = feat_off_main("archive-locked");
+        let common = repo.commondir().to_path_buf();
+        let lock = common.join("refs").join("heads").join("feat.lock");
+        fs::write(&lock, b"").expect("lock");
+        let got = archive_then_delete(&repo, &common, "feat", c2, true);
+        let _ = fs::remove_file(&lock);
+        let err = got.expect_err("a locked branch is not deleted");
+        assert!(err.contains("archive/feat"), "{err}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c2),
+            "the tag is at the tip"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_archived_branch_takes_its_configuration_with_it() {
+        let (dir, repo, c2) = feat_off_main("archive-config");
+        upstream(&repo, "feat", c2, false);
+        let before = repo.config().expect("cfg");
+        assert!(
+            before.get_string("branch.feat.remote").is_ok(),
+            "set beforehand"
+        );
+        drop(before);
+        let s = sweep_named(&dir, &["feat".to_owned()], true, NOW).expect("named");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        assert_eq!(archive_tag(&repo, "feat"), Some(c2));
+        let after = Repository::open(&dir).expect("open").config().expect("cfg");
+        for key in ["branch.feat.remote", "branch.feat.merge"] {
+            assert!(after.get_string(key).is_err(), "{key} is gone");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_named_branch_without_archive_goes_and_leaves_no_tag() {
+        let (dir, repo, _c2) = feat_off_main("archive-off");
+        let s = sweep_named(&dir, &["feat".to_owned()], false, NOW).expect("named");
+        assert_eq!(s.deleted_branches, ["feat"], "{s:#?}");
+        assert!(s.archived_tags.is_empty(), "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        assert_eq!(archive_tag(&repo, "feat"), None);
+        let tags = repo.references_glob("refs/tags/*").expect("tags").count();
+        assert_eq!(tags, 0, "no tag at all");
         let _ = fs::remove_dir_all(dir);
     }
 }
