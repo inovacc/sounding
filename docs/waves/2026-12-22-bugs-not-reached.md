@@ -159,10 +159,18 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | not started |
-| 2.2 | - | - | - | not started |
-| 2.3 | - | - | - | not started |
-| 2.4 | - | - | - | not started |
+| 2.1 | build of 6ec7a2e (main's code). Live index, read only: `S duplicates` (65 s, 2865 lines) → 3 lines with «cannot resolve B:\platform\worktrees\» (`inovacc-shared_specs_harness-lea…`, `inovacc_motus_autonomy-missions`, `inovacc_motus_objective-recovery`), no closing line about gone folders. Scratch home: worktree `x` made, scanned, `P feature x … --done` → `carpeta quitada, rama docs/x borrada`; then `P states <the removed folder>` → `error: la carpeta no existe: …; 7 filas del índice bajo ella`, exit 1 | - | - | reproduced |
+| 2.2 | scratch: `m` with one commit and its worktree `w` under `old`, the folder renamed to `new`, `P scan <new>`; `P states <new> --json` → `broken_gitfile`: `w`, detail `the .git file points to a gitdir that is gone` | - | - | reproduced |
+| 2.3 | scratch: `B` (commits dated 2026-01-01, all held by `<dest>\x\B`), `A\Cargo.toml` with `b = { path = "../B/crates/b" }`; `P keep <B> --dest <dest>` → `[se va] sin cambios, sin stashes y sin commit propio en 90 días; 1 refs en el destino` | - | - | reproduced |
+| 2.4 | live, read only: `S ask "Taskfile.yml"` → first block `taskfile.yml: 105 proyectos, 1205 archivos` (the word index); `S ask "build_slots.py"` → `build_slots.py: 40 proyectos, 151 archivos`. No block of files of that name, no «ningún archivo con ese nombre» | - | - | reproduced |
+
+**Amendments to wave 2**
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-22 | the Before ran with the build of 6ec7a2e, which is main's code at 867a2ec | the branch starts there with no change of code |
+| 2026-12-22 | 2.2's proof reads `P states <new> --json`: the detail of `w` under `lists.broken_gitfile` holds `worktree repair` | the text form of `states` prints counts only; the detail of an unreadable row is in the JSON form |
+| 2026-12-22 | 2.1's scratch proof expects `error: la carpeta no existe: …; 0 filas del índice bajo ella` | `states` answers a folder that is gone with that error line and the count of rows under it |
 
 ### Wave 3: the end of a branch does not say what the remote would refuse
 
