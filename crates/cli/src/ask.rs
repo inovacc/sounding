@@ -268,6 +268,55 @@ pub fn terms(question: &str) -> Vec<String> {
     out
 }
 
+/// Paths listed under one file name before the block says how many more there are.
+const NAMED_LISTED: usize = 20;
+
+/// The terms that can be a file's name: the ones with a `.` or a `_` (`Taskfile.yml`, `build_slots.py`; BUG-140).
+#[must_use]
+pub fn name_terms(terms: &[String]) -> Vec<&str> {
+    terms
+        .iter()
+        .map(String::as_str)
+        .filter(|term| term.contains(['.', '_']))
+        .collect()
+}
+
+/// The last component of `path`, whichever slash it is written with.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// What `ask` says before any content match, for each of [`name_terms`]: the files among `paths` whose name is the
+/// term, compared in lower case, as «archivos con ese nombre (N): <término>» and at most [`NAMED_LISTED`] of them,
+/// then how many more; or «ningún archivo con ese nombre: <término>». No line when no term can be a file's name.
+#[must_use]
+pub fn files_named(terms: &[String], paths: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for term in name_terms(terms) {
+        let want = term.to_lowercase();
+        let named: Vec<&String> = paths
+            .iter()
+            .filter(|path| file_name(path).to_lowercase() == want)
+            .collect();
+        if named.is_empty() {
+            out.push(format!("ningún archivo con ese nombre: {term}"));
+            continue;
+        }
+        out.push(format!("archivos con ese nombre ({}): {term}", named.len()));
+        out.extend(
+            named
+                .iter()
+                .take(NAMED_LISTED)
+                .map(|path| format!("  {path}")),
+        );
+        let more = named.len().saturating_sub(NAMED_LISTED);
+        if more > 0 {
+            out.push(format!("  … y {more} más"));
+        }
+    }
+    out
+}
+
 /// One project that holds a term.
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
@@ -572,6 +621,55 @@ mod tests {
         assert_eq!(
             terms("what doesn't panic \"here"),
             ["doesn", "panic", "here"]
+        );
+    }
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// BUG-140: a term that is a file's name is answered with the files of that name, by name and not by content.
+    #[test]
+    fn a_term_that_is_a_file_name_lists_the_files_of_that_name_first() {
+        let paths = owned(&[
+            r"B:\platform\inovacc\sounding\Taskfile.yml",
+            r"B:\platform\inovacc\sounding\docs\Taskfile.yml.md",
+            r"B:\platform\inovacc\sounding\docs\about-taskfile.yml",
+            "D:/repos/acme/tool/ci/TASKFILE.YML",
+            r"D:\repos\acme\tool\src\main.rs",
+        ]);
+        assert_eq!(
+            files_named(&owned(&["Taskfile.yml", "encoding"]), &paths),
+            [
+                "archivos con ese nombre (2): Taskfile.yml",
+                r"  B:\platform\inovacc\sounding\Taskfile.yml",
+                "  D:/repos/acme/tool/ci/TASKFILE.YML",
+            ]
+        );
+        assert_eq!(
+            files_named(&owned(&["build_slots.py"]), &paths),
+            ["ningún archivo con ese nombre: build_slots.py"]
+        );
+
+        // more than the block lists: the first twenty, then how many more
+        let many: Vec<String> = (0..23).map(|i| format!("r{i:02}/go.mod")).collect();
+        let lines = files_named(&owned(&["go.mod"]), &many);
+        assert_eq!(lines.len(), 22, "{lines:?}");
+        assert_eq!(lines[0], "archivos con ese nombre (23): go.mod");
+        assert_eq!(lines[1], "  r00/go.mod");
+        assert_eq!(lines[20], "  r19/go.mod");
+        assert_eq!(lines[21], "  … y 3 más");
+    }
+
+    #[test]
+    fn a_term_without_a_dot_or_underscore_asks_for_no_name() {
+        let paths = owned(&["a/base64", "a/encoding", "a/utf-8"]);
+        let terms = owned(&["base64", "encoding", "utf-8", "std::fmt"]);
+        assert!(name_terms(&terms).is_empty());
+        assert!(files_named(&terms, &paths).is_empty());
+        assert_eq!(
+            name_terms(&owned(&["base64", "serde_json", "a.b"])),
+            ["serde_json", "a.b"]
         );
     }
 

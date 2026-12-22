@@ -689,6 +689,7 @@ fn every_reason_keep_writes_has_a_kind() {
         "el destino tiene sus 3 refs y sus 2 archivos sin commit",
         "no se pudo abrir: x",
         r"su trabajo sin commit es el árbol de 1a2b3c4 (copia/x/wip) en B:\x",
+        r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
@@ -698,6 +699,145 @@ fn every_reason_keep_writes_has_a_kind() {
         ),
         "nada que no esté en el destino"
     );
+    assert_eq!(
+        organize::reason_kind(r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)"),
+        "otro repositorio la usa por ruta"
+    );
+}
+
+/// A copy `src/<name>` whose one commit is a year old and that `dest/o/<name>` holds whole: alone, it goes.
+fn idle_held_copy(src: &Path, dest: &Path, name: &str) -> PathBuf {
+    let copy = src.join(name);
+    drop(repo_at(&copy, 365));
+    drop(Repository::clone(&url(&copy), dest.join("o").join(name)).expect("clone"));
+    copy
+}
+
+/// Another repository `src/<name>` whose root holds `manifest` with `text`.
+fn user_with(src: &Path, name: &str, manifest: &str, text: &str) -> PathBuf {
+    let user = src.join(name);
+    drop(repo_at(&user, 365));
+    fs::write(user.join(manifest), text).expect("manifest");
+    user
+}
+
+fn why_of(k: &organize::Keep, root: &Path) -> Vec<String> {
+    let want = root.to_string_lossy().to_lowercase().replace('/', "\\");
+    k.repos
+        .iter()
+        .find(|r| r.root.to_lowercase().replace('/', "\\") == want)
+        .map(|r| r.why.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_copy_another_repository_builds_from_by_path_waits() {
+    // BUG-17: each copy is held whole by the destination and idle for a year, so alone it reads «se va»; another
+    // indexed repository reaches it by path from its root manifest
+    let src = scratch("bypath-src");
+    let dest = scratch("bypath-dest");
+    let by_cargo = idle_held_copy(&src, &dest, "b1");
+    let by_go = idle_held_copy(&src, &dest, "b2");
+    let by_npm = idle_held_copy(&src, &dest, "b3");
+    // a folder inside the copy, relative to the manifest's folder
+    user_with(
+        &src,
+        "a1",
+        "Cargo.toml",
+        "[package]\nname = \"a1\"\n\n[dependencies]\nb = { path = \"../b1/crates/b\" }\n",
+    );
+    // the copy's folder itself, absolute
+    user_with(
+        &src,
+        "a2",
+        "go.mod",
+        &format!(
+            "module example.com/a2\n\nreplace example.com/b => {}\n",
+            by_go.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    user_with(
+        &src,
+        "a3",
+        "package.json",
+        "{ \"name\": \"a3\", \"dependencies\": { \"b\": \"file:../b3/pkg\" } }\n",
+    );
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    // «<otro>» is the other repository's root as the index holds it
+    let src_prefix = src.to_string_lossy().to_lowercase().replace('/', "\\");
+    let indexed = |name: &str| {
+        idx.repositories()
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.root)
+            .find(|root| {
+                let root = root.to_lowercase().replace('/', "\\");
+                root.starts_with(&src_prefix) && root.ends_with(name)
+            })
+            .unwrap_or_else(|| panic!("{name} is not indexed"))
+    };
+
+    for delete in [false, true] {
+        let k = keep(&idx, &src, &dest, NOW, delete).expect("keep");
+        for (copy, user, manifest) in [
+            (&by_cargo, "a1", "Cargo.toml"),
+            (&by_go, "a2", "go.mod"),
+            (&by_npm, "a3", "package.json"),
+        ] {
+            assert_eq!(fate_of(&k, copy), Fate::Waits, "{manifest}: {:?}", k.repos);
+            let why = why_of(&k, copy);
+            assert_eq!(
+                why,
+                vec![format!("{} la usa por ruta ({manifest})", indexed(user))],
+                "{manifest}"
+            );
+            assert_eq!(
+                organize::reason_kind(&why[0]),
+                "otro repositorio la usa por ruta"
+            );
+            assert!(copy.exists(), "a copy that waits is not deleted");
+        }
+    }
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_path_that_leaves_the_copy_alone_does_not_hold_it() {
+    // the same copy, and another repository whose manifests reach by path only folders that are not the copy's: a
+    // folder beside it whose name starts with the copy's, a folder of its own, a module that is not a folder
+    let src = scratch("bypath-other-src");
+    let dest = scratch("bypath-other-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let user = user_with(
+        &src,
+        "a",
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\", \"../bb\"]\n\n[dependencies]\nx = { path = \"../b-other/crates/x\" }\ny = { path = \"crates/y\" }\n",
+    );
+    fs::write(
+        user.join("go.mod"),
+        "module example.com/a\n\nreplace example.com/x => ../elsewhere\nreplace example.com/y => example.com/b v1.0.0\n",
+    )
+    .expect("go.mod");
+    fs::write(
+        user.join("package.json"),
+        "{ \"dependencies\": { \"x\": \"file:../b-other\", \"y\": \"^1.0.0\" } }\n",
+    )
+    .expect("package.json");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let why = why_of(&k, &copy);
+    assert!(!why.iter().any(|w| w.contains("por ruta")), "{why:?}");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
 }
 
 /// Two identical copies of `acme/tool`: one in a leftover folder under `dest`, one in the intake beside it.

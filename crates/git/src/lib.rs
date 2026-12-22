@@ -9,7 +9,7 @@ mod diff;
 mod search;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
@@ -163,6 +163,18 @@ pub fn diagnose(root: &Path) -> Unreadable {
             root.join(target)
         };
         if !target.is_dir() {
+            if let Some(repository) = moved_with_repository(root, &target) {
+                // Sounding repairs nothing: it names the command that does (BUG-7)
+                return out(
+                    UnreadableState::BrokenGitfile,
+                    &format!(
+                        "linked worktree whose repository moved with it: git -C {} worktree repair {}",
+                        repository.display(),
+                        root.display()
+                    ),
+                    0,
+                );
+            }
             return out(
                 UnreadableState::BrokenGitfile,
                 "the .git file points to a gitdir that is gone",
@@ -210,6 +222,69 @@ pub fn diagnose(root: &Path) -> Unreadable {
             objects,
         )
     }
+}
+
+/// The components of `path` as text, for a comparison that does not depend on which slash was written: a `.git`
+/// file holds forward slashes on Windows while the disk gives backslashes. Without case on Windows.
+fn parts(path: &Path) -> Vec<String> {
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| {
+            let text = c.as_os_str().to_string_lossy();
+            if cfg!(windows) {
+                text.to_lowercase()
+            } else {
+                text.into_owned()
+            }
+        })
+        .collect()
+}
+
+/// For a linked worktree at `root` whose `.git` file names `old_gitdir`, a folder that is gone: the repository it
+/// belongs to, when that repository moved together with the worktree (the folder that held both was renamed or
+/// moved). `old_gitdir` must end in `.git`, `worktrees`, `<name>`. Each folder above `root` is tried with each ending
+/// of `old_gitdir` that starts at or above its `.git`; a folder found that way counts only when its own `gitdir`
+/// file, with the old beginning swapped for the folder tried, names this worktree's `.git` file, so a record of the
+/// same name in another repository is never taken. Returns the repository's working folder. Reads only.
+fn moved_with_repository(root: &Path, old_gitdir: &Path) -> Option<PathBuf> {
+    let old: Vec<Component<'_>> = old_gitdir.components().collect();
+    let is = |c: &Component<'_>, name: &str| matches!(c, Component::Normal(s) if s.to_str() == Some(name));
+    let [.., dot_git, worktrees, Component::Normal(_)] = old.as_slice() else {
+        return None;
+    };
+    if !(is(dot_git, ".git") && is(worktrees, "worktrees")) {
+        return None;
+    }
+    // where `.git` is in `old`
+    let dot_git_at = old.len().checked_sub(3)?;
+    let own_gitfile = parts(&root.join(".git"));
+    for above in root.ancestors().skip(1) {
+        let new_prefix = parts(above);
+        // the ending tried grows to the left: `.git/worktrees/<name>`, then `<repo>/.git/worktrees/<name>`, ...
+        for start in (0..=dot_git_at).rev() {
+            let (old_prefix, ending) = old.split_at(start);
+            if !matches!(ending.first(), Some(Component::Normal(_))) {
+                // a drive or the root: no folder below `above` is named by it, nor by anything longer
+                break;
+            }
+            let candidate = above.join(ending.iter().collect::<PathBuf>());
+            let Ok(recorded) = fs::read_to_string(candidate.join("gitdir")) else {
+                continue;
+            };
+            let recorded = parts(Path::new(recorded.trim()));
+            let old_prefix = parts(&old_prefix.iter().collect::<PathBuf>());
+            let Some(rest) = recorded.strip_prefix(old_prefix.as_slice()) else {
+                continue;
+            };
+            if new_prefix.iter().chain(rest).eq(own_gitfile.iter()) {
+                // the folders of the ending before its `.git`: none when `above` is the repository itself
+                let mut repository = above.to_path_buf();
+                repository.extend(ending.iter().take(dot_git_at.saturating_sub(start)));
+                return Some(repository);
+            }
+        }
+    }
+    None
 }
 
 /// Objects in an object database, loose or packed, counted up to a cap (a pack counts as one).
@@ -1300,6 +1375,79 @@ mod tests {
         let u = diagnose(&dir);
         assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-7: the folder that holds a repository and its linked worktree is renamed, so the worktree's `.git` file
+    /// names a gitdir that is gone while the repository is beside it as before.
+    #[test]
+    fn a_linked_worktree_whose_repository_moved_with_it_is_named_with_its_repair() {
+        let base = scratch("moved-together");
+        let (old, new) = (base.join("old"), base.join("new"));
+        let main = old.join("m");
+        fs::create_dir_all(&main).expect("mkdir");
+        let repo = Repository::init(&main).expect("init");
+        fs::write(main.join("a.txt"), "one\n").expect("write");
+        commit_all(&repo, "root");
+        repo.worktree("w", &old.join("w"), None).expect("worktree");
+        drop(repo);
+        fs::rename(&old, &new).expect("rename");
+
+        let (main, linked) = (new.join("m"), new.join("w"));
+        let u = diagnose(&linked);
+        assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        assert_eq!(
+            u.detail,
+            format!(
+                "linked worktree whose repository moved with it: git -C {} worktree repair {}",
+                main.display(),
+                linked.display()
+            )
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-7: a folder above the worktree holds a repository with a worktree record of the same name, which names
+    /// another folder: it is not this worktree's repository, and the detail stays the plain one.
+    #[test]
+    fn a_same_named_worktree_record_of_another_repository_is_not_taken() {
+        let base = scratch("moved-other");
+        let (old, new) = (base.join("old"), base.join("new"));
+        let linked = new.join("w");
+        fs::create_dir_all(&linked).expect("mkdir");
+        let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        fs::write(
+            linked.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                slashes(&old.join("m").join(".git").join("worktrees").join("w"))
+            ),
+        )
+        .expect("gitfile");
+        // `new/m` has a record named `w`, of a worktree that was at `old/elsewhere/w`
+        let record = new.join("m").join(".git").join("worktrees").join("w");
+        fs::create_dir_all(&record).expect("mkdir");
+        fs::write(
+            record.join("gitdir"),
+            format!(
+                "{}\n",
+                slashes(&old.join("elsewhere").join("w").join(".git"))
+            ),
+        )
+        .expect("gitdir");
+
+        let u = diagnose(&linked);
+        assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        assert_eq!(u.detail, "the .git file points to a gitdir that is gone");
+
+        // the same record naming this worktree's `.git` file as it was before the move is taken
+        fs::write(
+            record.join("gitdir"),
+            format!("{}\n", slashes(&old.join("w").join(".git"))),
+        )
+        .expect("gitdir");
+        let u = diagnose(&linked);
+        assert!(u.detail.contains("worktree repair"), "{u:?}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

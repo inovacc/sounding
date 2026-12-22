@@ -169,6 +169,42 @@ fn worktrees_root_for(home: Option<&Path>, dest: Option<&Path>, workdir: &Path) 
         .map_or_else(|| PathBuf::from("worktrees"), |p| p.join("worktrees"))
 }
 
+/// Every folder a worktree made by Sounding can be in, for the command that has just removed one (BUG-175):
+/// `<home>\worktrees`, `<work area of the destination>\worktrees`, and the folder [`worktrees_root_for`] gives the
+/// repository `repo` names. A repository that cannot be found adds nothing: the command may have just removed the
+/// folder it was run from.
+pub(crate) fn worktree_folders(
+    idx: &index::Index,
+    home: Option<&Path>,
+    repo: Option<&str>,
+) -> Vec<PathBuf> {
+    let dest = idx
+        .setting(index::SETTING_DESTINATION)
+        .ok()
+        .flatten()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| PathBuf::from(d.trim()));
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |folder: PathBuf| {
+        if !out.iter().any(|known| same_folder(known, &folder)) {
+            out.push(folder);
+        }
+    };
+    if let Some(h) = home {
+        add(worktree::worktrees_root(h));
+    }
+    if let Some(area) = dest.as_deref().and_then(organize::work_area) {
+        add(area.join("worktrees"));
+    }
+    if let Ok(path) = resolve_repo_known(idx, home, repo)
+        && let Ok(main) = worktree::main_repository(&path)
+        && let Some(workdir) = main.workdir()
+    {
+        add(worktrees_root_for(home, dest.as_deref(), workdir));
+    }
+    out
+}
+
 /// The `--repo` value a printed command gives for the repository at `path` (wave 2 item 2.3, BUG-128, BUG-136 b):
 /// `<org>/<repo>` when that form finds this same folder, else the path with forward slashes inside double quotes, a
 /// form no shell eats a backslash of.

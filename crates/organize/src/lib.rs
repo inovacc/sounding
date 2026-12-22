@@ -5,6 +5,7 @@
 //! line, the window and the agents all call these and print or serialize what they return.
 
 mod apply;
+mod bypath;
 mod group;
 mod intake;
 mod keep;
@@ -24,7 +25,7 @@ pub use apply::{
     split,
 };
 pub use domain::origin::{OriginKey, normalize_origin};
-pub use group::{History, Node, group, group_min, group_preferring};
+pub use group::{History, Node, folder_is_gone, group, group_min, group_preferring};
 pub use intake::{
     AREA, Carried, FILES, INTAKE, Intake, Taken, intake, intake_area, staged_path, work_area,
 };
@@ -67,12 +68,18 @@ pub enum OrganizeError {
 /// reference, stash or HEAD of the canonical copy reaches (BUG-95). Only those branches make it open a repository;
 /// when git cannot read one, the copy stays `desconocido` and the reason carries git's words.
 ///
+/// A row whose folder is gone ([`folder_is_gone`]) takes no part: it is never the canonical copy and never a copy,
+/// and the report counts those rows in `gone_rows` (BUG-175). A row on a drive that is not there is kept.
+///
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
-    let rows = index.repositories()?;
+    let mut rows = index.repositories()?;
+    let indexed = rows.len();
+    rows.retain(|row| !folder_is_gone(std::path::Path::new(&row.root)));
+    let gone_rows = indexed.saturating_sub(rows.len());
     let mut judge = reach::Judge::default();
-    let report = group::group_judged(
+    let mut report = group::group_judged(
         &rows,
         now_rfc3339(),
         2,
@@ -80,6 +87,7 @@ pub fn duplicates(index: &Index) -> Result<Report, OrganizeError> {
         |row| history_of(index, row),
         |canonical, copy, _branch, tip| Some(judge.own_commits(&canonical.root, &copy.root, tip)),
     )?;
+    report.gone_rows = gone_rows;
     Ok(report)
 }
 
