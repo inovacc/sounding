@@ -203,6 +203,10 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 |---|---|---|
 | 2026-12-22 | the Before ran with the build of bc95b06, which is main's code at a45cfac | the branch starts there with no change of code |
 | 2026-12-22 | 3.1's proof uses `fix/reopen` | the first of the three branches GitHub shows pushed, outside `main` and without an open pull request |
+| 2026-12-22 | 3.1: the line is printed only when the repository has `refs/remotes/origin/<branch>`, read before the removal (`RemovedBranch.on_origin`); test `removing_a_branch_origin_does_not_have_asks_nothing` | Codex's reading of 30fbd71 (`DEFECT`): the line said «está en origin» without that being checked |
+| 2026-12-22 | 3.2: the archived question runs `gh api repos/<repo>` inside the remote deadline of 30 s (`run_within`, taken out of `git_remote`; `GhWithin`); test `a_command_that_never_answers_stops_at_the_deadline` | Codex's reading of 30fbd71 (`DEFECT`): `worktrees --repo` could wait without limit. `GhWithin::meta` itself has no test: it needs `gh` and the network |
+| 2026-12-22 | 3.2: a repository named with `--repo` is asked about its origin and about archived even with no worktree | the proof's repository (`inovacc/monorepo`) has no worktree; before, that listing asked the remote nothing. It now costs one `ls-remote` and one `gh api`, each inside the deadline |
+| 2026-12-22 | the falsifications of commit 339b145 run in two batches (seven lines broken at once and the whole `cli` suite, then one line) instead of one at a time; falsification a ran alone on 30fbd71 | the compile queue of 2026-12-22 took 15 to 50 minutes per turn; in a batch each broken line still has its own test, but a test that two lines would break is attributed to both |
 
 ### Wave 4: Organizar and command rows built with a test and never run on data
 
