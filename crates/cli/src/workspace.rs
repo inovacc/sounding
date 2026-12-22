@@ -5439,6 +5439,85 @@ mod tests {
         (base, home, dir, remote)
     }
 
+    /// A clone `<home>\acme\<name>` of its own bare remote `<base>\<name>.git` with two worktrees under `<base>\wts`,
+    /// one commit each, pushed with their upstream. `feat/login` is finished: the remote's `main` was moved to its tip
+    /// (a merged pull request) and nothing is uncommitted. `fix/gon-b` has one uncommitted file.
+    fn finished_and_kept(base: &Path, home: &Path, name: &str) {
+        let remote = base.join(format!("{name}.git"));
+        let mut o = git2::RepositoryInitOptions::new();
+        o.bare(true).initial_head("main");
+        git2::Repository::init_opts(&remote, &o).expect("bare");
+        let dir = home.join("acme").join(name);
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        repo.remote("origin", &remote.to_string_lossy())
+            .expect("origin");
+        git_in(&dir, &["push", "-u", "origin", "main"]).expect("push main");
+        for (feature, kind) in [("login", "feat"), ("gon-b", "fix")] {
+            let f =
+                worktree::start_kind(&repo, feature, kind, None, &base.join("wts")).expect("start");
+            {
+                // closed before the listing removes the folder
+                let wt = git2::Repository::open(&f.path).expect("open wt");
+                commit(&wt, &f.path, &format!("{feature}.txt"));
+            }
+            let branch = format!("{kind}/{feature}");
+            git_in(&f.path, &["push", "-u", "origin", &branch]).expect("push");
+            if feature == "gon-b" {
+                fs::write(f.path.join("loose.txt"), "x\n").expect("uncommitted");
+            }
+        }
+        git_in(
+            &remote,
+            &["update-ref", "refs/heads/main", "refs/heads/feat/login"],
+        )
+        .expect("merged on the remote");
+    }
+
+    /// Wave 4 item 4.9 (BUG-49): `worktrees --all --finish` over two repositories, each with one finished worktree
+    /// and one with uncommitted work, and a third repository with no worktree. The text has one heading per
+    /// repository that has something to show, names each worktree on exactly one line (the removed one as «quitado»,
+    /// the other as «abierto»), and gives the repository with nothing neither a heading nor a `(0 worktrees)` one.
+    #[test]
+    fn finish_prints_each_worktree_once_under_one_heading_per_repository() {
+        let base = scratch("finish-layout");
+        let home = base.join("home");
+        for name in ["app", "web"] {
+            finished_and_kept(&base, &home, name);
+        }
+        let idle = home.join("acme").join("idle");
+        commit(&init(&idle, "main"), &idle, "a.txt");
+
+        let text =
+            worktrees(Some(&home), None, true, true, false).expect("worktrees --all --finish");
+        let headings = |label: &str| text.lines().filter(|l| *l == label).count();
+        let lines_with = |what: &str| text.lines().filter(|l| l.contains(what)).count();
+        assert!(
+            text.starts_with("quitados: 2    se quedan con motivo: 0\n"),
+            "{text}"
+        );
+        for name in ["app", "web"] {
+            assert_eq!(headings(&format!("acme/{name}")), 1, "{text}");
+            let removed = format!("acme_{name}_login");
+            let kept = format!("acme_{name}_gon-b");
+            assert_eq!(lines_with(&removed), 1, "{removed}: {text}");
+            assert_eq!(lines_with(&kept), 1, "{kept}: {text}");
+            assert!(
+                row_of(&text, &removed).trim_start().starts_with("quitado "),
+                "{text}"
+            );
+            assert!(
+                row_of(&text, &kept).trim_start().starts_with("abierto "),
+                "{text}"
+            );
+            assert!(!base.join("wts").join(&removed).exists(), "{removed} stays");
+            assert!(base.join("wts").join(&kept).exists(), "{kept} is gone");
+        }
+        assert_eq!(lines_with("acme/idle"), 0, "{text}");
+        assert!(!text.contains("(0 worktrees)"), "{text}");
+        let _ = fs::remove_dir_all(base);
+    }
+
     /// [`pushed_pair`], then, with no fetch in the clone: another clone merges `feat/login` into `main`, adds a commit
     /// this clone does not have, pushes `main` and deletes `feat/login` on the remote.
     fn gone_and_moved(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
