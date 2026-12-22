@@ -194,8 +194,15 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | not started |
-| 3.2 | - | - | - | not started |
+| 3.1 | build of bc95b06 (main's code at a45cfac). GitHub, read only, 2026-12-22: `fix/reopen`, `fix/session-env` and `docs/build-slots` are on origin, not in `main`, and no open pull request has them as head. Scratch home whose clone has `https://github.com/inovacc/sounding.git` as origin, worktree of `fix/reopen` made with `P feature reopen … --kind fix` (clean, level with `origin/fix/reopen`): `P remove-worktree inovacc_sounding_reopen` → `quitado  worktree  fix/reopen@…`, exit 0, the folder gone, no word about a pull request | - | - | reproduced |
+| 3.2 | same build, live, read only: `S worktrees --repo inovacc/monorepo` → `B:/platform/inovacc/monorepo/  (base main)` and `(ningún worktree)`, no line about the remote; `gh repo view inovacc/monorepo --json isArchived` → `true` | - | - | reproduced |
+
+**Amendments to wave 3**
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-22 | the Before ran with the build of bc95b06, which is main's code at a45cfac | the branch starts there with no change of code |
+| 2026-12-22 | 3.1's proof uses `fix/reopen` | the first of the three branches GitHub shows pushed, outside `main` and without an open pull request |
 
 ### Wave 4: Organizar and command rows built with a test and never run on data
 
