@@ -1,0 +1,227 @@
+<!-- waves head=1633c5f date=2026-12-22 branch=docs/waves-2026-12-22 -->
+# Waves: the bug rows no wave had reached
+
+* **Repository:** inovacc/sounding · **Base:** main at 05fde32, the commit the registers were read at
+* **Status:** sealed 2026-12-22
+* **Seats:** gate `task check` by Quilate (`~/.claude/CLAUDE.md`, "Quilate alone compiles, tests, measures and covers code", 2026-12-18), which also falsifies each new test · judge Codex 0.179.0 (`codex_plan.md`) · branches Sounding · review EGM stage 5
+* **Register reading:** `docs/BUGS.md` at 05fde32, rev 145, read by its words as
+  `docs/waves/2026-12-18-judge-fresh-state.md:7-19` read it, plus what that file's four waves wrote: each row one of
+  its items took now ends with a `Changed` or `Seen` note and `pendiente de confirmación humana` (PRs #153, #155, #156,
+  #157), and four rows were filed after it (BUG-174 to BUG-177). `docs/BACKLOG.md` at 05fde32, rev 081: 93 rows, two
+  filed after that file's reading (B-93 and B-94, 2026-12-21); closed 2 (B-10, B-11); its open rows are counted and
+  not read again in this run (the operator's goal of 2026-12-22 names the bugs). Issues: #1 open. Dependabot: alert 1
+  (glib), accepted in `docs/ISSUES.md` as I-18. No repairs of a register in this branch.
+
+## Goal
+
+The bug rows that no wave had reached are either shown by their lines on real data or changed and then shown. The
+tests the last two waves left unable to fail can fail. The index stops naming worktree folders that are gone, and a
+linked worktree that moved with its repository is named as that. `keep` holds a copy another repository builds from
+by path. Removing a worktree by name says when its branch has no pull request, and `worktrees` says which repository
+has an archived remote. The Organizar rows built in November are run on sources staged with git.
+
+Checked by: the proof of each item in the ledgers below, run with `S` on the data its wave names. Whether that is what
+was wanted is the operator's answer: pendiente de confirmación humana.
+
+## Rows in this run
+
+| Row | Register | Item | Acceptance parts |
+|---|---|---|---|
+| BUG-174 | BUGS | 1.1 | a test that fails when the job object does not end a process that lost its parent; a direct test of `moved_line` and of `remote_lines` |
+| BUG-176 | BUGS | 1.2 | a copy whose stash reflog cannot be read waits and is not removed, with a test for that branch |
+| BUG-177 | BUGS | 1.3 | (a) the checked-out check is read again under the locks; (c) what happens to the branch's reflog is tested and stated; (e) without `--archive` a branch that moved is not deleted; (d) the row says why the lock test has no falsifier |
+| BUG-123 | BUGS | 1.4 | the failure's message is caught; with five whole runs passing the row says so and stays open |
+| BUG-175 | BUGS | 2.1 | (b) a folder that is gone is never a canonical copy, and removing a worktree drops its index row |
+| BUG-7 | BUGS | 2.2 | a linked worktree whose repository moved with it is named as that, with the command that repairs it |
+| BUG-17 | BUGS | 2.3 | a copy another indexed repository reaches by path waits, and the line names the manifest |
+| BUG-140 | BUGS | 2.4 | a term that is a file name lists the files of that name first |
+| BUG-81 | BUGS | 3.1 | removing a worktree by name says when its branch is not in the base and has no open pull request |
+| BUG-92 | BUGS | 3.2 | `worktrees` says that a repository's remote is archived |
+| BUG-2, 3, 4, 8, 14 | BUGS | 4.1 to 4.5 | each built row shows its line on a source staged with git |
+| BUG-12, 19 | BUGS | 4.6, 4.7 | each built row shows its line on a source staged with git |
+| BUG-46, 49 | BUGS | 4.8, 4.9 | a change inside a submodule keeps a pushed worktree; `--finish` prints the aligned form |
+| BUG-57, 164, 165, 166, 168 | BUGS | 4.10 to 4.14 | each built row shows its line |
+
+24 rows.
+
+## Not in this run
+
+Open rows at acf445e were 249 (`docs/waves/2026-12-18-judge-fresh-state.md:69-72`). Filed since: 6 (BUG-174 to
+BUG-177, B-93, B-94). 249 + 6 = 255.
+In this run 24 · in an undelivered wave of an earlier file 0 · excluded below 140 · not reached 91.
+24 + 0 + 140 + 91 = 255.
+
+| Row | Class | Why |
+|---|---|---|
+| the 96 rows of `docs/waves/2026-12-18-judge-fresh-state.md:74-93` | as that table classes them | unchanged at 05fde32 |
+| the 31 rows that file took (its "Rows in this run") | verdict owed | each cites its item and its pull request (#153, #155, #156, #157); the open parts they name are BUG-174 to BUG-177, taken here |
+| BUG-149, 154, 155, 156, 157, 161 | decision | their proofs merge a pull request or delete a branch on GitHub (decision 2 of that file) |
+| BUG-6 | decision | its proof needs the window (decision 3 of that file) |
+| BUG-40 | decision | its proof lists the operator's live claude sessions (decision 1 of that file) |
+| BUG-103, BUG-170 | decision | decision 1 below: their proofs clone an organization from GitHub and need GitHub to answer 502 or a fork whose upstream fails |
+| BUG-52 | checkoff | the conduct of a session on 2026-11-19; its last sentence points at BUG-39, classed in that file |
+| BUG-51 | decision | decision 2 below |
+| BUG-63 | decision | decision 3 below |
+
+Parts of rows in this run that stay open, each said in its row when its wave lands: BUG-175 (a) is speed and waits
+for a measurement (R7), (c) keeps a copy waiting, which loses nothing, (d) is reftable, (e) needs the window; of
+BUG-175 (b), `janitor --sweep --worktrees` and `land --apply` still leave the row of a folder they remove; BUG-81's
+other alternative (`--deliver` opening a pull request for a pushed branch with no folder) writes on GitHub; BUG-92's
+offer to move unpushed commits is a push; BUG-177 (b), the configuration removed on a best effort.
+
+Not reached (91): BUG-16, BUG-72, BUG-74, BUG-93, and the 87 open rows of `docs/BACKLOG.md` (the 85 of that file's
+count, B-93 and B-94). BUG-16 and BUG-74 ask for a new command each, BUG-93 for a change of where the destination
+puts a repository without `origin`; none was judged unbuildable.
+
+## Decisions taken by default
+
+| # | Decision | Default taken | Whose it is |
+|---|---|---|---|
+| 1 | Rows whose proof needs GitHub to fail | not in this run: BUG-103 and BUG-170 are built and their tests stand; no proof is staged against GitHub | session's |
+| 2 | BUG-51, the shared `github` crate as a submodule | not in this run: the checkout `B:\platform\inovacc-shared\github` holds another session's uncommitted files (the row's note of 2026-12-12), and the change moves what every build of this workspace compiles | operator's |
+| 3 | BUG-63, a hook that refuses a branch made by hand | not in this run: the row says «not designed», and a hook installed in every repository under `B:\platform` changes what git does for every session | operator's |
+| 4 | Who compiles | Quilate runs every build, test, gate and falsification; the session writes code and runs `S` | operator's rule |
+| 5 | Proofs that write | on scratch homes and scratch copies only. Read-only proofs may read the live index and GitHub. No branch is pushed to GitHub for a proof | session's |
+| 6 | 2.3, what "reaches by path" reads, and what it does | `path = "…"` in a `Cargo.toml`, `replace … => <relative>` in a `go.mod`, `"file:…"` in a `package.json`, at the root of each indexed repository only; workspaces and nested manifests are not walked. A path that resolves to the copy's folder or below it holds the copy. It waits (`[espera]`) and does not stay (`[se queda]`): the reason is in another repository and ends when that one changes. Any indexed repository holds it, also one that would itself go | session's |
+| 7 | 3.2 | one line is added to what `worktrees` prints; nothing is refused or removed differently because of it, and `feature --check` is not changed | session's |
+| 8 | Wave 4, a Before that shows another line | the row is reopened with the line it showed; no change is made inside that wave | session's |
+
+## Work Breakdown
+
+`S` is the console program the wave's worktree builds: `task build:cli` by Quilate with `CARGO_TARGET_DIR` set to
+`C:\cargo-target\sounding-fix`, copied after each build from `C:\cargo-target\sounding-fix\release\sounding-cli.exe` to
+`<scratch>\v<k>\S.exe`, where `<scratch>` is `C:\Users\dyamm\AppData\Local\Temp\claude\s\869848204540\scratchpad`. An
+expected line is matched as a substring of the program's line. In wave 4, whose items change no code, `S` is the build
+of the wave's first commit.
+
+A proof that writes runs in a scratch home: `git clone --bare B:\platform\inovacc\sounding <scratch>\v<k>\origin.git`,
+`git clone <scratch>\v<k>\origin.git <scratch>\v<k>\home\inovacc\sounding`, and `S --db <scratch>\v<k>\index.sqlite
+projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sqlite`. A worktree is made there with
+`P feature <name> --repo inovacc/sounding --kind docs --estimate 1h`.
+
+| Wave | Cause | Kind | Items | Depends on |
+|---|---|---|---|---|
+| 1 | tests of the last two waves that cannot fail or are missing | test | 4 | - |
+| 2 | the index and `keep` judge folders by rows and files nobody reads again | fix | 4 | - |
+| 3 | the end of a branch does not say what the remote would refuse | feat | 2 | wave 2 (2.1 and wave 3 both edit what `worktrees` does, `crates/cli/src/workspace.rs` and `crates/cli/src/lib.rs`) |
+| 4 | Organizar and command rows built with a test and never run on data | test | 14 | wave 3 (4.9 adds a test on the text `worktrees_of_many` returns) |
+
+### Wave 1: tests of the last two waves that cannot fail or are missing
+
+* **Kind:** test · **Depends on:** nothing · **Branch:** `test/tests-that-can-fail`
+* **Done-signal:** each new test fails when Quilate breaks the line it is named after, and on a scratch copy a stash whose reflog cannot be read makes its copy wait.
+* **Real data:** a scratch home of `inovacc/sounding`; beside it a copy with one stash, made as wave 3 of `docs/waves/2026-12-18-judge-fresh-state.md` made it.
+* **Needs the operator:** nothing.
+* **Gate:** - · **Judge:** -
+
+| Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
+|---|---|---|---|---|
+| 1.1 | BUG-174 | the test at `crates/cli/src/workspace.rs:4633` keeps `sh` alive with `wait` (`:4645`), so `taskkill /T` (`:1256`) reaches the whole tree and the job object (`Job`, `:1205-1229`) is never what ends it. No production change | (a) `a_process_that_lost_its_parent_is_ended_by_the_job`: a child started inside `Job::holding` runs `sh -c "(touch <started>; sleep 5; touch <file>) & exit 0"`; `<started>` must exist; after the parent has exited, `end_tree` is called; fifteen seconds later `<file>` does not exist. With `Job::end` returning false `<file>` appears. (b) `moved_line_names_the_base` and `remote_lines_say_each_fact_once`, on `moved_line` (`:1438`) and `remote_lines` (`:1586`) with a `RemoteFacts` built by hand | scratch home with one worktree made first, then `origin` set to an ssh address and `git config core.sshCommand "sleep 297;"`: `P worktrees --repo inovacc/sounding` → `aviso: origin no contestó` (`:1589`) after the deadline (`REMOTE_DEADLINE`, `:1198`), and the one cmdlet `(Get-CimInstance Win32_Process -Filter "Name='sleep.exe'").CommandLine` shows no line with `297`. The code is the same before and after: this line is evidence of the product, the falsified test (a) is the evidence of the item |
+| 1.2 | BUG-176 | `stash_oids` (`crates/organize/src/keep.rs:1079`): `repo.reflog("refs/stash")?` (`:1087`) is the error the call site turns into `Fate::Waits` (`:488-495`); no test reaches it | `a_stash_whose_reflog_cannot_be_read_makes_the_copy_wait` in `crates/organize/tests/keep_flow.rs`: the file `.git/logs/refs/stash` replaced by a folder of that name; the fate is `Waits` with «no se pudieron leer sus stashes». Falsified by making the call site ignore the error (the copy then reads `Stays`, 1 stash) | the scratch copy staged the same way: `P keep <copy> --dest <dest> --delete` → `[espera]` and `no se pudieron leer sus stashes`, and the folder is there. A Before that reads `[se queda] 1 stashes` means libgit2 read that folder as an empty log: the staging is then changed, by an amendment, before the test is written |
+| 1.3 | BUG-177 | `crates/project/src/janitor.rs`: `checked_out` is read at `:519`, before the locks of `delete_locked` (`:566-567`); without `--archive` the sweep drops the branch it judged and looks it up again by name (`delete_branch`, `:429-441`), so a branch that moved in between goes; nothing states what happens to `.git/logs/refs/heads/<name>`. Change: (a) `delete_locked` reads `checked_out` again under the locks (this narrows the window; `git switch` takes no lock on the branch, and the row says so); (e) `delete_branch` takes the tip the sweep judged and deletes only a branch still on it, at both look-ups, through `Branch::delete` as today; (c) decided by the Before: when the reflog file is still there after an archive deletion, the deletion removes it and its emptied parent folders | (a) `a_branch_checked_out_after_the_first_look_stays`: the tag on the tip, the branch checked out in a linked worktree, `delete_locked` called directly; the reason holds «está en un checkout o worktree». (e) `a_branch_that_moved_is_not_deleted_without_archive`. (c) `a_deleted_branch_leaves_no_reflog`, for both ways of deleting. (d): no test; the row gets the sentence that libgit2 itself refuses a locked reference, so no line of Sounding is that test's falsifier | scratch home, a branch `feat/rl` with one commit `main` lacks, made by `git switch -c` and a commit so that its reflog file exists (the Before lists it): `P janitor --repo inovacc/sounding --sweep --branch feat/rl --archive` → `archive/feat/rl`, and `.git\logs\refs\heads\feat\rl` does not exist. (a) and (e) rest on their tests only: neither window can be staged from a shell |
+| 1.4 | BUG-123 | the test at `crates/project/src/worktree.rs:2138` expects the second `finish` (`:2180`) to remove the folder at once after `drop(hold)`. No change before the message is known | none before the reproduction | Quilate runs `task test -- -p project` five times whole and keeps each output → the failing run's message, written in the row with what it names; or `5 of 5` with that test passing, written in the row, which stays open |
+
+**Ledger**
+
+| Item | Before | Test (seen failing) | Proof | State |
+|---|---|---|---|---|
+| 1.1 | - | - | - | not started |
+| 1.2 | - | - | - | not started |
+| 1.3 | - | - | - | not started |
+| 1.4 | - | - | - | not started |
+
+### Wave 2: the index and `keep` judge folders by rows and files nobody reads again
+
+* **Kind:** fix · **Depends on:** nothing · **Branch:** `fix/rows-of-gone-folders`
+* **Done-signal:** on the live index `duplicates` names no folder that is gone; on scratch folders a moved worktree is named as that, a copy reached by path waits, and a file name asked for comes first.
+* **Real data:** the live index, read only (`S duplicates`, `S ask`); a scratch home for what writes; scratch repositories made with git.
+* **Needs the operator:** nothing.
+* **Gate:** - · **Judge:** -
+
+| Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
+|---|---|---|---|---|
+| 2.1 | BUG-175 (b) | `canonical_index` (`crates/organize/src/group.rs:306`) never asks whether a copy's folder exists; index rows go only when their folder is scanned or settled (`prune_gone_under`, `crates/cli/src/lib.rs:864`, and the removals at `:894` and `:1131`), and no command that removes a worktree folder drops its row. Change: `duplicates` leaves out a copy whose folder is gone while an ancestor of it exists, and ends with «N filas del índice son de carpetas que ya no existen: `sounding scan <carpeta que existe>` las quita»; a copy on a drive that is not there is kept and not counted. After `feature --done`, `feature --deliver`, `worktrees --finish` and `remove-worktree` return, the command calls `prune_gone_under` on the worktrees folder | `a_copy_whose_folder_is_gone_is_never_the_canonical_one` and `the_report_counts_the_rows_of_gone_folders` (`crates/organize/tests/duplicates_flow.rs`); `removing_a_worktree_drops_its_index_row` (`crates/cli/src/lib.rs`, on the function the four commands share after their act) | live index, read only, the Before run again just before the After: `S duplicates` → no line with «cannot resolve B:\platform\worktrees\» (3 with the build of d09e72a, 2026-12-22) and the closing line with its count. Scratch home: a worktree `x` made, `P scan <home>`, `P feature x --repo inovacc/sounding --kind docs --done`, then `P states <the removed folder>` → `0 filas del índice bajo ella` |
+| 2.2 | BUG-7 | `diagnose` (`crates/git/src/lib.rs:129`) records `BrokenGitfile` when the `gitdir:` target is not a folder (`:165-167`) and looks no further. Change: when the old target's last components are `.git`, `worktrees`, `<name>`, each ancestor of the worktree is tried for a folder ending the same way; a candidate counts only when its own `gitdir` file, with the old prefix swapped for the new one, names this worktree's `.git` file. The detail then reads `linked worktree whose repository moved with it: git -C <repository> worktree repair <folder>` (English, as the details at `:155` and `:168`). Sounding repairs nothing. Paths are compared by components | `a_linked_worktree_whose_repository_moved_with_it_is_named_with_its_repair` and `a_same_named_worktree_record_of_another_repository_is_not_taken` (`crates/git/src/lib.rs`), beside `a_gitfile_into_a_missing_gitdir_is_a_broken_gitfile` (`:1283`), which must still pass | scratch: `git init m`, one commit, `git -C m worktree add ../w`, both under `<scratch>\v2\old`; the folder renamed to `<scratch>\v2\new`; `P scan <scratch>\v2\new`, then `P states <scratch>\v2\new` (it lists the unreadable rows, `crates/organize/src/states.rs:127`) → the line for `w` holds `worktree repair` |
+| 2.3 | BUG-17 | the reasons a copy stays are phrases classified by `KINDS` (`crates/organize/src/keep.rs:324-325`) and produced from `:470`; nothing reads a manifest. Change, as decision 6 says: before a copy is let go, the root manifests of every other indexed repository are read; a path that resolves to the copy's folder or below it makes it wait with «<otro> la usa por ruta (<manifiesto>)», a new kind in `KINDS` placed before the needles `dentro de ` and `no se pudo` | `a_copy_another_repository_builds_from_by_path_waits` (`crates/organize/tests/keep_flow.rs`), with a `Cargo.toml` case whose path points at a folder inside the copy, a `go.mod` case and a `package.json` case; `a_path_that_leaves_the_copy_alone_does_not_hold_it` | scratch: `B` a repository whose commits are dated 2026-01-01 (so no recent commit holds it) and all held by `<dest>\x\B`; `A\Cargo.toml` with `b = { path = "../B/crates/b" }`; `P scan`, then `P keep <B> --dest <dest>` → `[espera]` and `la usa por ruta`. With that line removed from `A\Cargo.toml` → `[se va]` |
+| 2.4 | BUG-140 | `ask` answers from the strings index whenever it holds anything (`crates/cli/src/lib.rs:1799-1801`, `strings::answer`) and reads the repositories only with `--scan` or an empty index (`:1813`, `ask::answer`); neither matches a file's path. `terms` (`crates/cli/src/ask.rs:229`) already keeps a quoted term and a word with `_` or an inner `.` whole. Change: before that branch, each term with a dot or an underscore is looked up among the paths the index holds (`Index::text_files`, `crates/index/src/text.rs:168`), compared lowercased with the file's name; the block «archivos con ese nombre (N)» is printed first, or «ningún archivo con ese nombre: <término>» | `a_term_that_is_a_file_name_lists_the_files_of_that_name_first` and `a_term_without_a_dot_or_underscore_asks_for_no_name` (`crates/cli/src/lib.rs` or `ask.rs`, where the block is built) | live, read only: `S ask "Taskfile.yml"` → the first block is «archivos con ese nombre» and holds `Taskfile.yml` of `inovacc/sounding`; `S ask "build_slots.py"` → that block or «ningún archivo con ese nombre», before any content match. The 153 unrelated matches of the row are the word index's and are not changed here: the row says so |
+
+**Ledger**
+
+| Item | Before | Test (seen failing) | Proof | State |
+|---|---|---|---|---|
+| 2.1 | - | - | - | not started |
+| 2.2 | - | - | - | not started |
+| 2.3 | - | - | - | not started |
+| 2.4 | - | - | - | not started |
+
+### Wave 3: the end of a branch does not say what the remote would refuse
+
+* **Kind:** feat · **Depends on:** wave 2 · **Branch:** `feat/ends-name-the-remote`
+* **Done-signal:** removing by name a worktree whose branch is pushed, not in the base and without a pull request says so, and `worktrees` says that `inovacc/monorepo` has an archived remote.
+* **Real data:** GitHub, read only: `inovacc/monorepo` (archived: `gh repo view inovacc/monorepo --json isArchived` → `true`, 2026-12-22) and `inovacc/sounding`; a scratch home whose clone of `inovacc/sounding` has the GitHub address as `origin`, so that what is removed is a scratch folder.
+* **Needs the operator:** nothing.
+* **Gate:** - · **Judge:** -
+
+| Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
+|---|---|---|---|---|
+| 3.1 | BUG-81 | the row's case was six folders removed whose branches had no pull request. Today `worktrees --finish` removes only a worktree whose branch the base holds (`Feature::finished`, `crates/project/src/worktree.rs:217-219`; `crates/project/src/janitor.rs:1311`), and `--deliver` without a folder merges through an open pull request or names the command that reopens the branch (`crates/cli/src/workspace.rs:1832`, `:1861-1865`). What still removes a folder whose branch is only pushed is the removal by name (`Cmd::RemoveWorktree`, `crates/cli/src/lib.rs:2398`, `janitor::finish_named`). Change: after that removal, when the branch is not in the base and `origin` is on github.com, `Forge::open_prs(branch)` (`workspace.rs:936`) is asked; with none: «sin pull request: <rama> está en origin y no en la base: `sounding feature <nombre> --repo <org>/<repo> --kind <k>` la reabre»; a forge that does not answer says so in one line; another origin says nothing | `removing_a_pushed_branch_without_a_pull_request_says_so`, `…_with_an_open_pull_request_says_nothing` and `…_whose_branch_the_base_holds_asks_nothing`, with the fake forge of the deliver tests (`workspace.rs:3642`) | scratch home cloned from `https://github.com/inovacc/sounding`; the Before picks a branch that `git ls-remote` shows, `main` does not hold and `gh pr list --head <branch>` shows no open pull request for; a worktree for it, clean: `P remove-worktree <name>` → `sin pull request: <that branch>`. With no such branch on GitHub at the Before the proof is owed and the item stays `built` (decision 5) |
+| 3.2 | BUG-92 | `worktrees` never asks whether the remote is archived; `janitor --remote` reads it through `Source::meta` (`crates/cli/src/remote.rs:47-55`, `archived` at `:54`). Change: `RemoteFacts` (`crates/cli/src/workspace.rs:1534`) gains `archived`, read with `Source::meta` beside `ask_origins` and passed in as a value; `remote_lines` (`:1586`) adds «aviso: el remoto está archivado: no admite push». It is asked for a repository named with `--repo`, and with `--all` only for those with worktree records (`:2447`) | `remote_lines_say_an_archived_remote` (a `RemoteFacts` built by hand) and `worktrees_asks_archived_only_where_it_asks_origin` | live, read only: `S worktrees --repo inovacc/monorepo` → `el remoto está archivado`; `S worktrees --repo inovacc/sounding` → no such line |
+
+**Ledger**
+
+| Item | Before | Test (seen failing) | Proof | State |
+|---|---|---|---|---|
+| 3.1 | - | - | - | not started |
+| 3.2 | - | - | - | not started |
+
+### Wave 4: Organizar and command rows built with a test and never run on data
+
+* **Kind:** test · **Depends on:** wave 3 · **Branch:** `test/built-rows-on-data`
+* **Done-signal:** each built row of this wave shows its line on a source staged with git in a scratch folder, or is reopened with the line it showed instead.
+* **Real data:** scratch sources made with git under `<scratch>\v4\src`, a scratch destination `<scratch>\v4\dest`, and a scratch home. Each expected line below is taken from the row's own `Changed` note; decision 8 says what a different line does.
+* **Needs the operator:** nothing.
+* **Gate:** - · **Judge:** -
+
+Items 4.1 to 4.8 and 4.11 to 4.14 change nothing and add no test: the test each row names stands. `P scan <src>`,
+`P plan --dest <dest>` and `P apply` are run once for 4.1 to 4.7, each source its own project.
+
+| Item | Row | Seam, and the test that covers it | Proof on real data → line expected |
+|---|---|---|---|
+| 4.1 | BUG-2 | `windows_refuses`, `set_head` (`crates/organize/src/apply.rs:1035`, `:944`); `crates/organize/tests/organize_flow.rs:1267` | a source with `dir/name.yml ` (trailing space) committed through `git update-index --add --cacheinfo` → the project is applied, the refused name is in its conflicts, and the other files are checked out in the target |
+| 4.2 | BUG-3 | the `refs` step of `apply.rs`; `organize_flow.rs:1219` | a source with `.git/refs/heads/broken` holding 40 hex digits of no object → applied; the conflicts name `broken`; the other branch is in the target |
+| 4.3 | BUG-4 | `pack` (`apply.rs:728`) and the retry ref by ref; `organize_flow.rs:1169` | a source with two branches, the loose object of one tip deleted → applied; the complete branch is in the target, the conflicts name the other |
+| 4.4 | BUG-8 | `set_head` (`apply.rs:944`); `organize_flow.rs:1312` | a source whose HEAD is detached on a commit whose object is deleted → applied; the target has a branch checked out |
+| 4.5 | BUG-14 | `carry_shallow` (`apply.rs:800`); `organize_flow.rs:2081` | `git clone --depth 1 file:///…` as the source → the target's `.git\shallow` exists, `git -C <target> fsck` reports nothing broken, and a second `P plan` asks nothing more for it |
+| 4.6 | BUG-12 | `dirty_count`, `dirty_hash` (`crates/git/src/diff.rs:144`, `:188`), `discover` (`crates/git/src/lib.rs:247`); `organize_flow.rs:1888`, `crates/git/src/lib.rs:1508` | a copy with a submodule added from a local path (`git -c protocol.file.allow=always submodule add`), a tracked file inside it edited → `P plan`, twice, asks no `wip` for the parent |
+| 4.7 | BUG-19 | `wip_add`, `distinct_wip_names` (`crates/organize/src/plan.rs:1167`, `:1230`); `plan.rs:1922`, `:1944` | two copies without `origin` of one repository, both with uncommitted work, the destination already holding `copia/<slug>/wip/<x>` → `P apply` prints no «cannot lock ref», and the two `wip` branches it wrote have different names. The row's untraced path stays open in the row |
+| 4.8 | BUG-46 | `submodule_work`, `uncommitted` (`crates/project/src/worktree.rs:636`, `:725`); `:2391` | scratch home with a submodule; a worktree whose branch is merged and pushed, a file edited inside the submodule → `P worktrees --repo inovacc/sounding --finish` keeps it and its line counts the uncommitted file |
+| 4.9 | BUG-49 | `worktrees_of_many` (`crates/cli/src/workspace.rs:2421`, heading `:2563`). No test asserts the `--finish` layout: `finish_prints_each_worktree_once_under_one_heading_per_repository` is added on the text it returns, and falsified | two clones in the scratch home, one finished worktree each and one with uncommitted work → `P worktrees --all --finish`: one heading per repository, each worktree once, no `(0 worktrees)` heading |
+| 4.10 | BUG-57 | `real_main` (`crates/cli/src/bin/sounding-cli.rs:35`, text at `:42`). It has no test: `with_no_window_known_one_line_and_the_help` is added on the function that builds that answer, and falsified | `S` with no argument, with `LOCALAPPDATA` pointed for that one run at an empty scratch folder so that no `window.path` is beside the index → `la ventana de Sounding no está anotada en este equipo` and the list of commands. The exit code is written down, not judged: the row says the operator has not said what bare `sounding` should do |
+| 4.11 | BUG-164 | `land` (`crates/cli/src/workspace.rs:2140`, `say` at `:2212-2256`); `:5400` | scratch home with three clones, the last with an ssh `origin` and `core.sshCommand "sleep 20;"`: `P land --all` with its output sent to a file; five seconds after the start the file already holds the lines of the first two |
+| 4.12 | BUG-165 | `land`, the skips at `workspace.rs:2192` and `:2199`; `:5349`, `:5385` | scratch home with one clone without `origin` and one whose `origin` is a file: `P land --all` → `se salta` for each, with `no tiene origin` and `su origin no está en GitHub`, and neither is counted as failed |
+| 4.13 | BUG-166 | `remote_names` (`crates/cli/src/remote.rs:168`), the count at `crates/cli/src/lib.rs:2112`; `remote.rs:685`, `:703` | `S janitor --repo <folder whose origin is git@github.com:inovacc/no-such-repository-for-a-proof.git> --remote` → `1 repositorios no se pudieron leer` and a non-zero exit; a folder with no `origin` → refused with that reason, and `gh` is not called |
+| 4.14 | BUG-168 | `plan_into_home` (`crates/organize/src/plan.rs:298`, R-12 at `:476-478`); `crates/organize/tests/keep_flow.rs:770` | `git init` at the scratch home's root, `P scan <home>`, `P move <a clone elsewhere> --dest <home>` → a plan is printed and no «dentro de un repositorio» refusal |
+
+**Ledger**
+
+| Item | Before | Test (seen failing) | Proof | State |
+|---|---|---|---|---|
+| 4.1 | - | - | - | not started |
+| 4.2 | - | - | - | not started |
+| 4.3 | - | - | - | not started |
+| 4.4 | - | - | - | not started |
+| 4.5 | - | - | - | not started |
+| 4.6 | - | - | - | not started |
+| 4.7 | - | - | - | not started |
+| 4.8 | - | - | - | not started |
+| 4.9 | - | - | - | not started |
+| 4.10 | - | - | - | not started |
+| 4.11 | - | - | - | not started |
+| 4.12 | - | - | - | not started |
+| 4.13 | - | - | - | not started |
+| 4.14 | - | - | - | not started |
+
+## Amendments
+
+| Date | What changed | Why |
+|---|---|---|
