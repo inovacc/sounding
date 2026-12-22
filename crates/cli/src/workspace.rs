@@ -1326,20 +1326,33 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc:
 /// the processes it started are ended ([`end_tree`]) and the error says the seconds. The wait is on git's exit, never
 /// on its pipes.
 fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Result<String> {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-    let mut child = std::process::Command::new("git")
-        .arg("-C")
+    let mut git = std::process::Command::new("git");
+    git.arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
+        .env("GCM_INTERACTIVE", "never");
+    run_within(&mut git, &format!("git {}", args.join(" ")), deadline)
+}
+
+/// Runs `command`, which the messages call `what`, and gives what it wrote on stdout when it ends well. After
+/// `deadline` the process and the ones it started are ended ([`end_tree`]) and the error says the seconds. The wait
+/// is on the process's exit, never on its pipes; it gets no stdin.
+fn run_within(
+    command: &mut std::process::Command,
+    what: &str,
+    deadline: std::time::Duration,
+) -> Result<String> {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("git {}", args.join(" ")))?;
-    // the job takes git before it has started anything of its own to speak of; it lives to the end of this call
+        .with_context(|| what.to_owned())?;
+    // the job takes the process before it has started anything of its own to speak of; it lives to the end of this
+    // call
     #[cfg(windows)]
     let job = Job::holding(&child);
     let stop = |child: &mut std::process::Child| {
@@ -1357,25 +1370,60 @@ fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Resul
             Ok(None) => {
                 stop(&mut child);
                 bail!(
-                    "git {}: sin respuesta en {} s, se detuvo",
-                    args.join(" "),
+                    "{what}: sin respuesta en {} s, se detuvo",
                     deadline.as_secs()
                 );
             }
             Err(e) => {
                 stop(&mut child);
-                return Err(e).with_context(|| format!("git {}", args.join(" ")));
+                return Err(e).with_context(|| what.to_owned());
             }
         }
     };
-    // git has ended and its text is in the pipes; a process it left behind may still hold them open
+    // the process has ended and its text is in the pipes; one it left behind may still hold them open
     let grace = Duration::from_secs(2);
     let stdout = out.recv_timeout(grace).unwrap_or_default();
     let stderr = err.recv_timeout(grace).unwrap_or_default();
     if status.success() {
         return Ok(stdout);
     }
-    bail!("git {}: {}", args.join(" "), stderr.trim())
+    bail!("{what}: {}", stderr.trim())
+}
+
+/// GitHub read through `gh` for a listing: [`project::remote::Source::meta`] stops at the deadline it holds, so a
+/// `gh` that never answers does not hold the listing; the rest is [`crate::remote::Gh`]'s.
+struct GhWithin(std::time::Duration);
+
+/// What a [`project::remote::Source`] answers.
+type GhSaid<T> = std::result::Result<T, String>;
+
+impl project::remote::Source for GhWithin {
+    fn meta(&self, repo: &str) -> GhSaid<project::remote::RepoMeta> {
+        let what = format!("gh api repos/{repo}");
+        let mut gh = std::process::Command::new("gh");
+        gh.args(["api", &format!("repos/{repo}")])
+            .env("GH_PROMPT_DISABLED", "1");
+        let out = run_within(&mut gh, &what, self.0).map_err(|e| format!("{e:#}"))?;
+        let v: serde_json::Value = serde_json::from_str(&out)
+            .map_err(|e| format!("gh answered something that is not JSON: {e}"))?;
+        Ok(crate::remote::meta_of(repo, &v))
+    }
+
+    fn branches(&self, repo: &str) -> GhSaid<Vec<(String, String)>> {
+        project::remote::Source::branches(&crate::remote::Gh, repo)
+    }
+
+    fn open_prs(&self, repo: &str) -> GhSaid<Vec<project::remote::OpenPr>> {
+        project::remote::Source::open_prs(&crate::remote::Gh, repo)
+    }
+
+    fn ahead(&self, repo: &str, base: &str, sha: &str) -> GhSaid<Option<u64>> {
+        project::remote::Source::ahead(&crate::remote::Gh, repo, base, sha)
+    }
+
+    fn has_commit(&self, repo: &str, sha: &str) -> GhSaid<bool> {
+        project::remote::Source::has_commit(&crate::remote::Gh, repo, sha)
+    }
 }
 
 /// [`fetch_origin`] with the longest each call that reaches the remote may take; `None` is [`REMOTE_DEADLINE`]. Past
@@ -2006,6 +2054,9 @@ pub struct RemovedBranch {
     pub branch: String,
     /// The base holds the branch's tip ([`worktree::Feature::merged`], what a listing calls «ya en la base»).
     pub in_base: bool,
+    /// This copy has `refs/remotes/origin/<branch>`: the branch was pushed or fetched. A local fact, no remote is
+    /// asked.
+    pub on_origin: bool,
     /// The address of `origin`; `None` when the repository has none.
     pub origin: Option<String>,
     /// The `--repo` value a printed command names the repository with.
@@ -2027,9 +2078,12 @@ pub fn removed_branch(
         .ok()?
         .into_iter()
         .find(|f| worktree::matches_name(f, name))?;
+    let branch = feature.branch?;
+    let tracking = main.find_reference(&format!("refs/remotes/origin/{branch}"));
     Some(RemovedBranch {
-        branch: feature.branch?,
+        branch,
         in_base: feature.merged,
+        on_origin: tracking.is_ok(),
         origin: origin_url(main_dir).ok(),
         repo: repo_arg(idx, home, main_dir),
     })
@@ -2048,7 +2102,8 @@ fn reopen_command(branch: &str, repo: &str) -> String {
 
 /// What `remove-worktree` says after it removed the worktree of `removed.branch` (BUG-81: six folders went whose
 /// branches had no pull request, and nothing said so). A branch the base holds needs no pull request and an `origin`
-/// that is not on github.com has none to ask about: for both nothing is said and `forge` is never called. Otherwise
+/// that is not on github.com has none to ask about, and neither has a branch this copy has no `origin/<branch>` of
+/// ([`RemovedBranch::on_origin`]): for those nothing is said and `forge` is never called. Otherwise
 /// GitHub is asked for the open pull requests of that head in this repository: with one, nothing more; with none,
 /// the line that names the command that reopens the branch; when GitHub cannot be asked, one `aviso` line. The
 /// removal is done either way: these lines never change the command's exit code.
@@ -2058,6 +2113,10 @@ pub fn lines_after_removal<'f>(
     forge: impl FnOnce() -> Result<Box<dyn Forge + 'f>>,
 ) -> Vec<String> {
     if removed.in_base {
+        return Vec::new();
+    }
+    // a branch this copy never saw on origin was not pushed: there is no pull request to ask about
+    if !removed.on_origin {
         return Vec::new();
     }
     let on_github = removed
@@ -2524,7 +2583,7 @@ pub fn worktrees(
         std::slice::from_ref(&path),
         false,
         |p| ask_origin(p, REMOTE_DEADLINE),
-        |p| origin_archived(p, &crate::remote::Gh),
+        |p| origin_archived(p, &GhWithin(REMOTE_DEADLINE)),
     )
     .first()
     .and_then(|(_, asked, archived)| remote_facts(&repo, &base, &list, asked, *archived));
@@ -2654,7 +2713,7 @@ fn worktrees_of_many(
             &paths,
             all,
             |p| ask_origin(p, REMOTE_DEADLINE),
-            |p| origin_archived(p, &crate::remote::Gh),
+            |p| origin_archived(p, &GhWithin(REMOTE_DEADLINE)),
         )
     };
     let no_gone = Vec::new();
@@ -3933,6 +3992,7 @@ mod tests {
         RemovedBranch {
             branch: branch.to_owned(),
             in_base,
+            on_origin: true,
             origin: origin.map(str::to_owned),
             repo: "acme/app".to_owned(),
         }
@@ -4009,6 +4069,26 @@ mod tests {
         );
     }
 
+    /// A branch this copy has no `origin/<branch>` of was never pushed: nothing is said of a pull request and GitHub
+    /// is not asked at all.
+    #[test]
+    fn removing_a_branch_origin_does_not_have_asks_nothing() {
+        let asked = std::cell::Cell::new(false);
+        let never_pushed = RemovedBranch {
+            on_origin: false,
+            ..removed("fix/reopen", false, Some(HUB))
+        };
+        let said = lines_after_removal(&never_pushed, || {
+            asked.set(true);
+            hub(None)
+        });
+        assert!(said.is_empty(), "{said:?}");
+        assert!(
+            !asked.get(),
+            "GitHub was asked about a branch origin does not have"
+        );
+    }
+
     /// Wave 3 item 3.1 (BUG-81): an `origin` that is not on github.com, or no `origin` at all, has no pull request to
     /// ask about: nothing is said and GitHub is not asked. The host is the one the origin parser reads, never a
     /// substring of the address.
@@ -4051,7 +4131,14 @@ mod tests {
         assert!(!read.in_base, "one commit the base lacks");
         assert_eq!(read.origin.as_deref(), Some(&*remote.to_string_lossy()));
         assert!(!read.repo.is_empty());
+        assert!(!read.on_origin, "the branch was never pushed");
         assert!(removed_branch(&idx, None, &dir, "no-such-worktree").is_none());
+
+        // pushed: this copy has origin/feat/login now
+        git_in(&dir, &["push", "origin", "feat/login"]).expect("push branch");
+        let read = removed_branch(&idx, None, &dir, "login").expect("read");
+        assert!(read.on_origin, "the branch is on origin");
+        assert!(!read.in_base, "pushed, and still not in the base");
 
         // the base takes the branch: what is read now says so
         git_in(&dir, &["merge", "--ff-only", "feat/login"]).expect("merge");
@@ -5016,6 +5103,33 @@ mod tests {
             "un proceso que git arrancó siguió vivo después del plazo"
         );
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// The deadline holds for any command [`run_within`] runs, which is how a listing asks `gh` whether a remote is
+    /// archived: a child that never answers within it (git running a shell alias that sleeps 6 s; no network, no
+    /// `gh`) is stopped at the deadline of 1 s, and the error says the seconds. The call runs in a thread so the test
+    /// itself ends after 20 s whatever the code does.
+    #[test]
+    fn a_command_that_never_answers_stops_at_the_deadline() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // `!`: git hands the rest to its own `sh`, so the test needs no path to it
+            let mut never = std::process::Command::new("git");
+            never.args(["-c", "alias.never=!sleep 6", "never"]);
+            let said = run_within(&mut never, "nunca", Duration::from_secs(1));
+            let _ = tx.send((said.map_err(|e| format!("{e:#}")), started.elapsed()));
+        });
+        let (said, took) = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("la orden no había vuelto a los 20 s");
+        let err = said.expect_err("una orden que no contesta no da respuesta");
+        assert!(err.contains("nunca: sin respuesta en 1 s"), "{err}");
+        assert!(
+            took < Duration::from_secs(4),
+            "el plazo era de 1 s y la llamada tardó {took:?}"
+        );
     }
 
     /// BUG-174: the process a tree kill by parent id misses is ended by the job. git runs a shell alias, as it runs

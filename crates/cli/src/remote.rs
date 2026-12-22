@@ -43,16 +43,21 @@ fn gh_pages(endpoint: &str) -> Result<Vec<Value>, String> {
     Ok(items)
 }
 
+/// The [`RepoMeta`] of `repo` out of what `gh api repos/<repo>` answered.
+pub(crate) fn meta_of(repo: &str, v: &Value) -> RepoMeta {
+    RepoMeta {
+        full_name: v["full_name"].as_str().unwrap_or(repo).to_owned(),
+        default_branch: v["default_branch"].as_str().unwrap_or("main").to_owned(),
+        fork: v["fork"].as_bool().unwrap_or(false),
+        parent: v["parent"]["full_name"].as_str().map(str::to_owned),
+        archived: v["archived"].as_bool().unwrap_or(false),
+    }
+}
+
 impl Source for Gh {
     fn meta(&self, repo: &str) -> Result<RepoMeta, String> {
         let v = gh_json(&["api", &format!("repos/{repo}")])?;
-        Ok(RepoMeta {
-            full_name: v["full_name"].as_str().unwrap_or(repo).to_owned(),
-            default_branch: v["default_branch"].as_str().unwrap_or("main").to_owned(),
-            fork: v["fork"].as_bool().unwrap_or(false),
-            parent: v["parent"]["full_name"].as_str().map(str::to_owned),
-            archived: v["archived"].as_bool().unwrap_or(false),
-        })
+        Ok(meta_of(repo, &v))
     }
 
     fn branches(&self, repo: &str) -> Result<Vec<(String, String)>, String> {
