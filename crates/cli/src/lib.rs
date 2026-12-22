@@ -288,6 +288,11 @@ enum Cmd {
         /// With `--sweep`: also delete the branches untouched for `--stale-days` that the base does not hold.
         #[arg(long, requires = "sweep")]
         stale: bool,
+        /// With `--sweep`: before a local branch whose commits the base does not hold is deleted (`--pushed`, `--gone`,
+        /// `--stale`, `--branch`), keep its tip as the tag `archive/<branch>`; the branch goes only once the tag is
+        /// read back on that commit. A branch the base holds gets no tag.
+        #[arg(long, requires = "sweep")]
+        archive: bool,
         /// Rename `master` to `main` where there is no `main` and no worktree has `master` checked out.
         #[arg(long)]
         rename_master: bool,
@@ -2085,6 +2090,7 @@ fn execute(cli: Cli) -> Result<()> {
             pushed,
             gone,
             stale,
+            archive,
             rename_master,
             remote,
             org,
@@ -2116,6 +2122,7 @@ fn execute(cli: Cli) -> Result<()> {
                     pushed,
                     gone,
                     stale,
+                    archive,
                 },
                 rename_master,
                 trunk,
