@@ -189,16 +189,18 @@ written outside `<scratch>` unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | - |
-| 2.2 | - | - | - | - |
-| 2.3 | - | - | - | - |
-| 2.4 | - | - | - | - |
-| 2.5 | - | - | - | - |
+| 2.1 | home clone with `core.sshCommand` `sleep 300;` and origin `ssh://nadie/x.git`: `feature slo-a …` gave no line in 60 s; the session ended its own process (exit 124 after 62 s) (2026-12-22, installed build of ece31c0) | - | - | reproduced |
+| 2.2 | with `origin/HEAD` → `refs/remotes/origin/trunk` after the fetch: `feature  fix/trk-a  en …  desde origin/main`; `worktrees` → `(base main)` | - | - | reproduced |
+| 2.3 | `gon-a` merged and deleted on origin, no fetch here: both rows `abierto      limpio           1 commits por delante`, no mark, no `aviso`, in `worktrees --repo`, `worktrees --all` and `janitor --all`; `git for-each-ref` the same before and after. Live: `worktrees --all` took 41 s | - | - | reproduced |
+| 2.4 | `inovacc_sounding_cnt-a  fix/cnt-a  abierto  2 sin commit`, then `… tiene 2 archivos sin commit: el worktree se queda`. BUG-167: the setup gave no modified file (`git status --short` empty), so its line was not seen; `le-a` read `limpio` and `--done` said `carpeta quitada, rama fix/le-a borrada` | - | BUG-158: the Before shows the expected lines. BUG-167: not shown on real data, see the amendment | BUG-158 already built; BUG-167 built (its existing test), not proven |
+| 2.5 | `inovacc_sounding_scr-a: carpeta quitada, rama fix/scr-a borrada`, no `.scripts\analytics` in the home clone; `inovacc_sounding_lft-a  -  resto vacío  carpeta vacía`, then `quitado  inovacc_sounding_lft-a  (resto vacío: carpeta y registro quitados)`; `…\foreign no es un worktree enlazado, se queda`, and `foreign` keeps its 16 entries | - | the Before shows the expected lines | already built |
 
 **Amendments to wave 2**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-22 | BUG-167's proof of 2.4 is not run as written: it stays covered by its existing test only | with `* -text` in `le/.gitattributes` and `core.autocrlf true`, git reported no modified file in the new worktree, so the state the proof needs did not appear |
+| 2026-12-22 | the Before of every item ran with the installed build of ece31c0 (main after wave 1), on one scratch home per item under `<scratch>\w2\{a,b,c,d}`; compiles and test runs are Quilate's | the wave's worktree starts at that commit, and the operator's rule of 2026-12-18 gives every compile to Quilate |
 
 ### Wave 3: a copy is judged by something other than what its references hold
 
