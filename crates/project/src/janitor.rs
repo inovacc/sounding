@@ -434,6 +434,17 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
     {
         return Ok(());
     }
+    clear_ref_dirs(common);
+    match repo.find_branch(name, BranchType::Local) {
+        Ok(mut b) => b.delete(),
+        // only a branch that is not there counts as gone; one that cannot be read may still exist
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Clears the read-only attribute under the folders of `common` a branch deletion writes in.
+fn clear_ref_dirs(common: &Path) {
     for sub in [
         &["refs", "heads"][..],
         &["logs", "refs", "heads"][..],
@@ -441,16 +452,15 @@ fn delete_branch(repo: &Repository, common: &Path, name: &str) -> Result<(), git
     ] {
         clear_readonly(&sub.iter().fold(common.to_path_buf(), |p, s| p.join(s)));
     }
-    match repo.find_branch(name, BranchType::Local) {
-        Ok(mut b) => b.delete(),
-        Err(_) => Ok(()),
-    }
 }
 
 /// Deletes the local branch `name`, whose tip is `tip`. With `archive`, the tip is first kept as the lightweight tag
 /// `archive/<name>`: the tag is written, read back and checked against `tip`, and only then the branch goes. A tag of
 /// that name already on `tip` is taken as it is; one on another commit, one that cannot be written or one that does
-/// not check leaves the branch where it is. Returns the tag (`archive/<name>`) when one keeps the tip.
+/// not check leaves the branch where it is. Just before the delete the branch's current tip is read again: a branch
+/// that moved off `tip` stays (the tag keeps `tip`), and the delete goes through the reference that was compared (see
+/// [`delete_at`] for the window that remains). Without `archive` the branch is deleted by name, as before. Returns the
+/// tag (`archive/<name>`) when one keeps the tip.
 ///
 /// # Errors
 /// The reason the branch stays, in the words the answer shows.
@@ -503,9 +513,40 @@ fn archive_then_delete(
             "la etiqueta {tag} no apunta a {tip}: la rama se queda"
         ));
     }
-    delete_branch(repo, common, name)
-        .map(|()| Some(tag.clone()))
-        .map_err(|e| format!("{} (la etiqueta {tag} guarda su commit {tip})", e.message()))
+    let moved = |now: Oid| {
+        format!(
+            "la rama {name} se movió mientras se guardaba (ahora en {now}): se queda; la etiqueta {tag} guarda {tip}"
+        )
+    };
+    match delete_at(repo, name, tip) {
+        Ok(Ok(())) => return Ok(Some(tag.clone())),
+        Ok(Err(now)) => return Err(moved(now)),
+        // the delete failed: as in `delete_branch`, once more after clearing the read-only folders
+        Err(_) => clear_ref_dirs(common),
+    }
+    match delete_at(repo, name, tip) {
+        Ok(Ok(())) => Ok(Some(tag.clone())),
+        Ok(Err(now)) => Err(moved(now)),
+        // only a branch that is not there counts as gone
+        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(Some(tag.clone())),
+        Err(e) => Err(format!(
+            "{} (la etiqueta {tag} guarda su commit {tip})",
+            e.message()
+        )),
+    }
+}
+
+/// Looks the local branch `name` up, compares its tip with `tip` and deletes it through that same reference, with no
+/// second lookup by name. `Ok(Err(now))` when the branch is on another commit `now`: nothing is deleted. A move of
+/// the branch between this comparison and libgit2's own delete is the window that remains.
+fn delete_at(repo: &Repository, name: &str, tip: Oid) -> Result<Result<(), Oid>, git2::Error> {
+    let mut b = repo.find_branch(name, BranchType::Local)?;
+    let now = b.get().peel_to_commit()?.id();
+    if now != tip {
+        return Ok(Err(now));
+    }
+    b.delete()?;
+    Ok(Ok(()))
 }
 
 /// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
@@ -2781,6 +2822,33 @@ mod tests {
             assert_eq!(archive_tag(&repo, b), *t, "{b} is kept at its tip");
         }
         assert_eq!(archive_tag(&repo, "done"), None, "merged: no tag");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_that_moved_after_its_tip_was_taken_stays_and_the_tag_keeps_the_old_tip() {
+        let (dir, repo, old) = feat_off_main("archive-moved");
+        // the branch gets one more commit after its tip was read
+        repo.set_head("refs/heads/feat").expect("head");
+        let new = commit_at(&repo, &dir, "later", NOW - DAY);
+        repo.set_head("refs/heads/main").expect("head");
+        assert_ne!(old, new);
+        let common = repo.commondir().to_path_buf();
+        let err = archive_then_delete(&repo, &common, "feat", old, true)
+            .expect_err("a moved branch is not deleted");
+        assert!(err.contains("feat") && err.contains("se movió"), "{err}");
+        assert!(err.contains(&new.to_string()), "{err}");
+        assert!(err.contains("archive/feat"), "{err}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(new),
+            "the branch stays at its new commit"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(old),
+            "the tag is at the old tip"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
