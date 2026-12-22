@@ -214,7 +214,7 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 * **Done-signal:** each built row of this wave shows its line on a source staged with git in a scratch folder, or is reopened with the line it showed instead.
 * **Real data:** scratch sources made with git under `<scratch>\v4\src`, a scratch destination `<scratch>\v4\dest`, and a scratch home. Each expected line below is taken from the row's own `Changed` note; decision 8 says what a different line does.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** the session through the Quilate CLI (`quilate build wait`, one turn), `task check` exit 0 at 604bdf8 (669 pass, 1 ignored, 0 fail), labelled self-run: the operator's rule of 2026-12-22 sends every session to Quilate's CLI; the commits after 604bdf8 change documents only · **Judge:** Codex, read-only, one reading: `CLEAN` with one `UNEVIDENCED`: the test of 4.10 covers the decision (`start`, `help_args`) and not what `real_main` prints, which only the run in the Proof cell shows
 
 Items 4.1 to 4.8 and 4.11 to 4.14 change nothing and add no test: the test each row names stands. `P scan <src>`,
 `P plan --dest <dest>` and `P apply` are run once for 4.1 to 4.7, each source its own project.
