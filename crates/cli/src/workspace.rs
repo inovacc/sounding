@@ -1207,6 +1207,7 @@ struct Job(windows_sys::Win32::Foundation::HANDLE);
 #[cfg(windows)]
 impl Job {
     /// A new job with `child` in it; `None` when Windows refuses to create the job or to put the process in it.
+    #[allow(unsafe_code)]
     fn holding(child: &std::process::Child) -> Option<Self> {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
@@ -1224,6 +1225,7 @@ impl Job {
     }
 
     /// Ends every process in the job; whether Windows accepted it.
+    #[allow(unsafe_code)]
     fn end(&self) -> bool {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
         // SAFETY: `self.0` is the job handle this value owns, open until `Drop`.
@@ -1232,6 +1234,7 @@ impl Job {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: `self.0` is the handle `CreateJobObjectW` returned, never null here, owned by this value and
