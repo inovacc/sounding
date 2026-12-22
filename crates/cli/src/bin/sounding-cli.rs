@@ -32,43 +32,110 @@ fn main() -> ExitCode {
     }
 }
 
+/// What bare `sounding` says when no window is known on this machine, before the list of commands.
+const NO_WINDOW: &str = "la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:";
+
+/// What `sounding mcp` says when no window is known on this machine.
+const NO_WINDOW_FOR_MCP: &str = "sounding mcp lo sirve la ventana de Sounding y su ruta no está anotada (window.path junto al índice): abre la ventana una vez";
+
+/// What one start of the program does.
+#[derive(Debug, PartialEq, Eq)]
+enum Start {
+    /// Any other command line: the command line itself runs it.
+    Command,
+    /// Bare `sounding` with a window known: the window's binary is started and the terminal returns.
+    Window(std::path::PathBuf),
+    /// `sounding mcp` with a window known: the window's binary runs it and the terminal waits.
+    Mcp(std::path::PathBuf),
+    /// Bare `sounding` with no window known: this line and an empty one on stderr, then [`help_args`] is run, so
+    /// the terminal gets the commands instead of a dead end.
+    Help(&'static str),
+    /// `sounding mcp` with no window known: this line on stderr and exit code 1.
+    Refuse(&'static str),
+}
+
+/// Decides the start: `bare` is a command line with no argument, `mcp` one whose first argument is `mcp`, and
+/// `window` the window's binary when this machine knows one ([`window_exe`]).
+fn start(bare: bool, mcp: bool, window: Option<std::path::PathBuf>) -> Start {
+    match (bare, mcp, window) {
+        (true, _, Some(exe)) => Start::Window(exe),
+        (true, _, None) => Start::Help(NO_WINDOW),
+        (false, true, Some(exe)) => Start::Mcp(exe),
+        (false, true, None) => Start::Refuse(NO_WINDOW_FOR_MCP),
+        (false, false, _) => Start::Command,
+    }
+}
+
+/// The command line that runs after [`Start::Help`]'s line: the program asked for its help.
+fn help_args(program: &std::ffi::OsStr) -> Vec<std::ffi::OsString> {
+    vec![program.to_owned(), "--help".into()]
+}
+
 fn real_main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if args.len() == 1 || args.get(1).is_some_and(|a| a == "mcp") {
-        let Some(exe) = window_exe() else {
-            if args.len() == 1 {
-                // no window known on this machine: the terminal gets the commands instead of a dead end
-                eprintln!(
-                    "la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:\n"
-                );
-                let code = cli::run(vec![args[0].clone(), "--help".into()]);
-                return ExitCode::from(u8::try_from(code).unwrap_or(1));
-            }
-            eprintln!(
-                "sounding mcp lo sirve la ventana de Sounding y su ruta no está anotada (window.path junto al índice): abre la ventana una vez"
-            );
-            return ExitCode::from(1);
-        };
-        let mut cmd = Command::new(exe);
-        cmd.args(&args[1..]);
-        if args.len() == 1 {
-            // the window: start it and return the terminal
-            return match cmd.spawn() {
-                Ok(_) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("no se pudo abrir la ventana: {e}");
-                    ExitCode::from(1)
-                }
-            };
+    let bare = args.len() == 1;
+    let mcp = args.get(1).is_some_and(|a| a == "mcp");
+    // the window's path is read only for the two starts that hand over to it
+    let window = if bare || mcp { window_exe() } else { None };
+    match start(bare, mcp, window) {
+        Start::Command => {
+            let code = cli::run(args);
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
-        return match cmd.status() {
+        Start::Help(line) => {
+            eprintln!("{line}\n");
+            let code = cli::run(help_args(&args[0]));
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
+        Start::Refuse(line) => {
+            eprintln!("{line}");
+            ExitCode::from(1)
+        }
+        // the window: start it and return the terminal
+        Start::Window(exe) => match Command::new(exe).args(&args[1..]).spawn() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("no se pudo abrir la ventana: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Start::Mcp(exe) => match Command::new(exe).args(&args[1..]).status() {
             Ok(st) => ExitCode::from(u8::try_from(st.code().unwrap_or(1)).unwrap_or(1)),
             Err(e) => {
                 eprintln!("no se pudo lanzar sounding mcp: {e}");
                 ExitCode::from(1)
             }
-        };
+        },
     }
-    let code = cli::run(args);
-    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{OsStr, OsString};
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// Wave 4 item 4.10 (BUG-57): bare `sounding` on a machine with no window known answers with one line and then
+    /// runs its own `--help`; it neither starts a window nor stops at a refusal.
+    #[test]
+    fn with_no_window_known_one_line_and_the_help() {
+        let line = "la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:";
+        assert_eq!(start(true, false, None), Start::Help(line));
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(
+            help_args(OsStr::new("sounding")),
+            vec![OsString::from("sounding"), OsString::from("--help")]
+        );
+
+        // the other starts are told apart from it
+        let exe = PathBuf::from("window.exe");
+        assert_eq!(
+            start(true, false, Some(exe.clone())),
+            Start::Window(exe.clone())
+        );
+        assert_eq!(start(false, true, Some(exe.clone())), Start::Mcp(exe));
+        assert!(matches!(start(false, true, None), Start::Refuse(_)));
+        assert_eq!(start(false, false, None), Start::Command);
+    }
 }

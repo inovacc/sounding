@@ -214,7 +214,7 @@ projects --set-home <scratch>\v<k>\home`. `P` is `S --db <scratch>\v<k>\index.sq
 * **Done-signal:** each built row of this wave shows its line on a source staged with git in a scratch folder, or is reopened with the line it showed instead.
 * **Real data:** scratch sources made with git under `<scratch>\v4\src`, a scratch destination `<scratch>\v4\dest`, and a scratch home. Each expected line below is taken from the row's own `Changed` note; decision 8 says what a different line does.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** the session through the Quilate CLI (`quilate build wait`, one turn), `task check` exit 0 at 604bdf8 (669 pass, 1 ignored, 0 fail), labelled self-run: the operator's rule of 2026-12-22 sends every session to Quilate's CLI; the commits after 604bdf8 change documents only · **Judge:** Codex, read-only, one reading: `CLEAN` with one `UNEVIDENCED`: the test of 4.10 covers the decision (`start`, `help_args`) and not what `real_main` prints, which only the run in the Proof cell shows
 
 Items 4.1 to 4.8 and 4.11 to 4.14 change nothing and add no test: the test each row names stands. `P scan <src>`,
 `P plan --dest <dest>` and `P apply` are run once for 4.1 to 4.7, each source its own project.
@@ -240,20 +240,32 @@ Items 4.1 to 4.8 and 4.11 to 4.14 change nothing and add no test: the test each 
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | not started |
-| 4.2 | - | - | - | not started |
-| 4.3 | - | - | - | not started |
-| 4.4 | - | - | - | not started |
-| 4.5 | - | - | - | not started |
-| 4.6 | - | - | - | not started |
-| 4.7 | - | - | - | not started |
-| 4.8 | - | - | - | not started |
-| 4.9 | - | - | - | not started |
-| 4.10 | - | - | - | not started |
-| 4.11 | - | - | - | not started |
-| 4.12 | - | - | - | not started |
-| 4.13 | - | - | - | not started |
-| 4.14 | - | - | - | not started |
+| 4.1 | no change of code: the proof is the item | `organize_flow.rs:1267`, as the row names it; not rerun alone, it runs in the gate | installed build of main a45cfac (SHA-256 753810f2…), scratch `v4`. Source with `dir/name.yml ` committed: `P apply --dest <dest>` → `Done root:…  pasos 4+0 refs 2 creadas, 0 ya estaban, 2 verificadas` and `conflicto: dir/name.yml : Windows no acepta este nombre; queda en el repositorio, no en el árbol de trabajo`; the target has `a.txt` checked out on `main` | proven |
+| 4.2 | as 4.1 | `organize_flow.rs:1219` | source with branches `main`, `other`, `broken`; after the scan `broken`'s ref holds 40 digits of no object: `Done …` and `conflicto: refs/heads/broken: la fuente no tiene toda su historia (object not found …); no se trae`; the target has `main` and `other` | proven |
+| 4.3 | as 4.1 | `organize_flow.rs:1169` | source with `main` and `gone`; after the scan the object of `gone`'s tip is deleted: `Done …` and `conflicto: refs/heads/gone: la fuente no tiene toda su historia (…); no se trae`; the target has `main` | proven |
+| 4.4 | as 4.1 | `organize_flow.rs:1312` | source on `main` with `side` on the first commit; after the scan the object of `main`'s tip is deleted: `Done …` and `conflicto: refs/heads/main: …; no se trae`; the target's HEAD is `side`, `a.txt` checked out. A different line when the source is broken before the scan: see the amendments and BUG-180 | proven for a source broken after the scan |
+| 4.5 | as 4.1 | `organize_flow.rs:2081` | `git clone --depth 1 file:///…` as the source: `Done … pasos 4+0 refs 1 creadas`; the target's `.git\shallow` exists; `git -C <target> fsck` exit 0, no output; the second `P plan` → `ya está … (el destino ya tiene todo lo que aportan las fuentes)` | proven |
+| 4.6 | as 4.1 | `organize_flow.rs:1888`, `crates/git/src/lib.rs:1508` | a repository with a submodule added from a local path, a tracked file inside it edited (`git status --short` → ` m lib`): `P plan --dest <dest>`, twice → `crear … (repositorio nuevo … con sus 1 ramas)`, 0 lines with `wip` both times | proven |
+| 4.7 | as 4.1 | `plan.rs:1922`, `:1944` | two copies without `origin` of one repository, one untracked file each: `P apply` → `paso wip:…\a`, `paso wip:…\b`, `Done … refs 3 creadas`; the target has `copia/2f9a6393-…-c7-a/wip` and `copia/309a6526-…-c7-b/wip`; 0 lines «cannot lock ref», also in a second `apply` with the destination already holding both. That second `apply`, after each untracked file had changed, brought nothing: BUG-181 | proven; the row's untraced path stays open in the row |
+| 4.8 | as 4.1 | `crates/project/src/worktree.rs:2391` | scratch home with a submodule; a worktree whose branch is level with `main` and pushed, a tracked file edited inside its submodule: `P worktrees --repo inovacc/sounding --finish` → `quitados: 0    se quedan con motivo: 0` and `abierto      inovacc_sounding_sm   docs/sm`, the folder there; the plain listing → `abierto  1 sin commit  ya en la base`. The count is in the listing's line, not in the finish line (amendment) | proven |
+| 4.9 | no change of code: the item is the test | `crates/cli/src/workspace.rs:5482` `finish_prints_each_worktree_once_under_one_heading_per_repository`; yes: with `if list.is_empty() && !acts.is_empty()` at :2746 it fails at :5516 (175 pass, 1 fails) | the test stages three repositories with git (two with one finished and one kept worktree each, one with none) and reads what `worktrees --all --finish` prints: `quitados: 2    se quedan con motivo: 0`, one heading per repository, each worktree on one line (`quitado`, `abierto`), no heading for the third. Not run on the operator's worktrees: `--finish` removes | proven by its test |
+| 4.10 | no change of behaviour: the proof is the item | `crates/cli/src/bin/sounding-cli.rs:122` `with_no_window_known_one_line_and_the_help`; yes: with `Start::Refuse(NO_WINDOW)` at :62 it fails at :124 | same build: `S` with no argument, `LOCALAPPDATA` at an empty scratch folder → `la ventana de Sounding no está anotada en este equipo (window.path junto al índice); estos son los comandos:` and the help; exit 0 (written down, not judged) | proven |
+| 4.11 | as 4.1 | `crates/cli/src/workspace.rs` `land` test of the row | scratch home with `noorigin`, `fileorigin` and `zslow` (ssh `origin`, `core.sshCommand "sleep 20;"`): `P land --all > file`; five seconds after the start the file holds the two `se salta` lines; at the end `error: 1 repositorios fallaron`, exit 1 | proven |
+| 4.12 | as 4.1 | the two skip tests of the row | `P land --all` → `se salta inovacc/fileorigin: su origin no está en GitHub (<path>)`, `se salta inovacc/noorigin: no tiene origin`, `2 repositorios sin origin en GitHub se saltaron`, exit 0 | proven |
+| 4.13 | as 4.1 | `remote.rs` tests of the row | `P janitor --repo <folder with origin git@github.com:inovacc/no-such-repository-for-a-proof.git> --remote` → `inovacc/no-such-repository-for-a-proof  no se pudo leer: gh: Not Found (HTTP 404)`, `error: 1 repositorios no se pudieron leer`, exit 1; a folder with no `origin` → `error: …: no tiene origin, no hay nada que leer en GitHub`, exit 1 | proven |
+| 4.14 | as 4.1 | `crates/organize/tests/keep_flow.rs:770` | `git init` at the scratch home's root, `P scan <home>`, `P move <scratch>\v4\out\mv --dest <home>` → a judgement is printed (`<scratch>\v4\out\mv [se va] el destino tiene sus 1 refs y sus 0 archivos sin commit`), exit 0, no «dentro de un repositorio» | proven |
+
+**Amendments to wave 4**
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-22 | the proofs of 4.1 to 4.8 and 4.10 to 4.14 ran with the installed build of main a45cfac, before the branch existed | the compile queue held wave 3 for hours and these items change no code; main at the branch's start (289c2b3) differs from a45cfac only by wave 3 (`crates/cli/src/workspace.rs`, `remote.rs`), which none of these proofs reads except 4.8 and 4.11 to 4.13: those are run again at the live check |
+| 2026-12-22 | 4.2 to 4.4: the source is broken after the scan, as the rows' tests do, not before it | broken before the scan the source takes another path (`broken_refs`, «aún no se recupera»): filed as BUG-180 |
+| 2026-12-22 | each staged source has its own first commit | two sources with the same first commit are one project, and the second was judged `copia redundante` |
+| 2026-12-22 | 4.1: the odd name is committed with `-c core.protectNTFS=false` | git on Windows refuses `dir/name.yml ` in `update-index` without it |
+| 2026-12-22 | 4.8: the count of the uncommitted file is read in the plain listing (`1 sin commit`), not in the `--finish` line, which says `abierto` | the finish layout prints the state only |
+| 2026-12-22 | 4.11: two clones before the slow one, not three | enough to see the earlier lines in the file while the third waits |
+| 2026-12-22 | 4.7's second `apply` showed BUG-181 (the newer uncommitted work is not brought and `plan` says «ya está») | found by the proof; filed, not changed in this wave |
 
 ## Amendments
 
