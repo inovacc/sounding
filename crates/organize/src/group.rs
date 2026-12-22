@@ -216,7 +216,20 @@ pub(crate) fn group_judged<E>(
         nested,
         possible_forks,
         unclassified,
+        gone_rows: 0,
     })
+}
+
+/// True when `folder` is not on disk while some folder above it is: the folder was removed or moved (BUG-175). A
+/// folder none of whose ancestors exists (a drive that is not plugged in, a share that does not answer) is not
+/// gone: nothing says what it holds.
+#[must_use]
+pub fn folder_is_gone(folder: &Path) -> bool {
+    !folder.exists()
+        && folder
+            .ancestors()
+            .skip(1)
+            .any(|above| !above.as_os_str().is_empty() && above.exists())
 }
 
 fn why_no_root_commit(row: &RepositoryRow) -> String {

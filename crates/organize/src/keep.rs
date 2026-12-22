@@ -223,6 +223,8 @@ fn judge(
         homes,
         now,
         moving,
+        rows: &rows,
+        by_path: std::cell::OnceCell::new(),
     };
 
     let bases: Vec<Base> = mine.iter().map(|r| ctx.base(r)).collect();
@@ -322,7 +324,9 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 21] = [
+    const KINDS: [(&str, &str); 22] = [
+        // first: the phrase starts with another repository's folder, whose name could hold a later needle
+        (" la usa por ruta (", "otro repositorio la usa por ruta"),
         (
             "su trabajo sin commit es el árbol de",
             "su trabajo sin commit ya es un commit del destino",
@@ -413,6 +417,20 @@ struct Ctx<'a> {
     now: i64,
     /// A move ([`moving_out`]): no reason to stay; work not committed must be held by content.
     moving: bool,
+    /// Every repository the index holds: any of them can build from a copy by path.
+    rows: &'a [RepositoryRow],
+    /// What the root manifests of `rows` reach by path, read the first time a copy would go.
+    by_path: std::cell::OnceCell<Vec<PathUse>>,
+}
+
+/// A folder the root manifest of an indexed repository reaches by a local path.
+struct PathUse {
+    /// The root of the repository whose manifest it is, as the index holds it.
+    user: String,
+    /// The manifest's file name.
+    manifest: &'static str,
+    /// The folder the path resolves to.
+    target: String,
 }
 
 impl Ctx<'_> {
@@ -432,6 +450,13 @@ impl Ctx<'_> {
         };
         let mut note = None;
         let mut base = self.judged(row, &mut note);
+        // a copy another repository builds from by path is not let go: it waits until that one changes (BUG-17)
+        if base.verdict == Fate::Goes {
+            let users = self.used_by_path(row);
+            if !users.is_empty() {
+                base = Base::new(Fate::Waits, users);
+            }
+        }
         // the commit that already holds its uncommitted work is named whatever the verdict (BUG-99)
         base.why.extend(note);
         match recent {
@@ -739,6 +764,36 @@ fn same_bytes(here: &Path, there: &Path) -> bool {
 }
 
 impl Ctx<'_> {
+    /// One phrase per indexed repository, other than `row` and those inside it, whose root manifest reaches `row`'s
+    /// folder or a folder below it by path ([`crate::bypath`]): «<otro> la usa por ruta (<manifiesto>)», `<otro>`
+    /// being that repository's root as the index holds it. Any indexed repository counts, also one that would itself
+    /// go. The manifests are read once per run, and only when some copy would go.
+    fn used_by_path(&self, row: &RepositoryRow) -> Vec<String> {
+        let uses = self.by_path.get_or_init(|| {
+            self.rows
+                .iter()
+                .flat_map(|other| {
+                    crate::bypath::uses(Path::new(&other.root)).into_iter().map(
+                        move |(manifest, target)| PathUse {
+                            user: other.root.clone(),
+                            manifest,
+                            target: target.to_string_lossy().into_owned(),
+                        },
+                    )
+                })
+                .collect()
+        });
+        let mut out: Vec<String> = uses
+            .iter()
+            .filter(|u| !under(&u.user, &row.root))
+            .filter(|u| under(&u.target, &row.root))
+            .map(|u| format!("{} la usa por ruta ({})", u.user, u.manifest))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The repositories under the destination that may hold `row`: the place its origin names, the place a
     /// repository without origin gets, and every indexed one with its origin or its root commit.
     fn candidates(&self, row: &RepositoryRow) -> Vec<PathBuf> {

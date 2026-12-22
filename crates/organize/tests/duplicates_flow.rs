@@ -187,6 +187,68 @@ fn a_branch_the_index_did_not_read_whose_commits_another_branch_of_the_canonical
     let _ = fs::remove_dir_all(base);
 }
 
+/// Three copies of one project under `base`, scanned into a new index: `a/rpm`, which reaches one commit more than
+/// the two clones and so is the canonical copy (R-9), `b/rpm` and `c/rpm`.
+fn three_copies(base: &Path) -> (Index, [PathBuf; 3]) {
+    let roots = ["a", "b", "c"].map(|folder| base.join(folder).join("rpm"));
+    let (rc, _) = canonical(&roots[0]);
+    drop(clone_copy(&roots[0], &roots[1]));
+    drop(clone_copy(&roots[0], &roots[2]));
+    grow(&rc, &roots[0]);
+    drop(rc);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, base);
+    (idx, roots)
+}
+
+#[test]
+fn a_copy_whose_folder_is_gone_is_never_the_canonical_one() {
+    let base = scratch("gone-canonical");
+    let (idx, [a, b, c]) = three_copies(&base);
+    let before = duplicates(&idx).expect("duplicates");
+    assert_eq!(before.projects.len(), 1, "{:?}", before.projects);
+    assert!(
+        same(&before.projects[0].canonical, &a),
+        "the fixture needs a/rpm canonical while it exists: {:?}",
+        before.projects[0]
+    );
+
+    // the folder leaves; its rows stay in the index, and `base` above it is still there
+    fs::rename(base.join("a"), base.join("moved-away")).expect("rename");
+
+    let report = duplicates(&idx).expect("duplicates");
+    assert_eq!(report.projects.len(), 1, "{:?}", report.projects);
+    let project = &report.projects[0];
+    assert!(
+        same(&project.canonical, &b) || same(&project.canonical, &c),
+        "the canonical copy is one that exists: {project:?}"
+    );
+    assert!(
+        !project.copies.iter().any(|copy| same(&copy.root, &a)),
+        "the gone folder is not a copy either: {project:?}"
+    );
+    assert_eq!(project.copies.len(), 1, "{project:?}");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn the_report_counts_the_rows_of_gone_folders() {
+    let base = scratch("gone-count");
+    let (idx, _) = three_copies(&base);
+    assert_eq!(duplicates(&idx).expect("duplicates").gone_rows, 0);
+
+    fs::rename(base.join("a"), base.join("moved-away")).expect("rename");
+    assert_eq!(duplicates(&idx).expect("duplicates").gone_rows, 1);
+
+    // a folder none of whose ancestors exists (a drive that is not there) is not gone, so it is not counted
+    assert!(!organize::folder_is_gone(Path::new(
+        "sounding-no-such-root-7f3a/x/rpm"
+    )));
+    assert!(organize::folder_is_gone(&base.join("a").join("rpm")));
+    assert!(!organize::folder_is_gone(&base.join("b").join("rpm")));
+    let _ = fs::remove_dir_all(base);
+}
+
 #[test]
 fn a_branch_git_cannot_read_is_unknown_and_the_reason_carries_gits_error() {
     let base = scratch("unreadable");
