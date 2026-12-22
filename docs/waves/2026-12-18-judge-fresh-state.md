@@ -225,10 +225,10 @@ written outside `<scratch>` unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | - |
-| 3.2 | - | - | - | - |
-| 3.3 | - | - | - | - |
-| 3.4 | - | - | - | - |
+| 3.1 | scratch `dest\o\r` holds the commit of `feat/solo` (`git cat-file -e` finds it) with no reference to it; `P keep <scratch>\w3\src --dest <scratch>\w3\dest` → `…\src\r [se va] sin cambios, sin stashes y sin commit propio en 90 días; 2 refs en el destino` (build of 1f52d55, the code of main after wave 2; run without `--delete`) | - | - | reproduced |
+| 3.2 | live, read-only: `duplicates` in 26 s; 181 lines `desconocido`; 223 lines hold «historia truncada o sin indexar»; `copia  B:\platform\dyammarcano\rpm  21457de886  desconocido  (la rama copia/repos-_origen-github-rpm/wip no se pudo comparar (historia truncada o sin indexar))` | - | - | reproduced |
+| 3.3 | live, read-only: `repo move dyammarcano/rpm --to inovacc --dry-run` → `error: dyammarcano/rpm está más de una vez: B:\platform\dyammarcano\rpm, D:\repos\dyammarcano\rpm`, exit 1 | - | - | reproduced |
+| 3.4 | `…\w3\gf [se queda] 0 archivos, 0 B -> …; su .git es un archivo (gitdir: ../../.git/modules/shared/x): es el checkout de un submódulo o un worktree y su historia está en otro sitio; no se lleva`, and `gf` keeps `.git` and `one.txt` | - | the Before shows the expected line | already built |
 
 **Amendments to wave 3**
 
