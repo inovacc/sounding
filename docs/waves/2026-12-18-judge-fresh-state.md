@@ -263,16 +263,19 @@ written outside `<scratch>` unless a wave says so.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | - |
-| 4.2 | - | - | - | - |
-| 4.3 | - | - | - | - |
-| 4.4 | - | - | - | - |
-| 4.5 | - | - | - | - |
+| 4.1 | installed build of d09e72a, scratch home: `P janitor --repo inovacc/sounding --sweep --branch feat/arc-a --archive` → `Usage: sounding.exe janitor --repo <REPO> --sweep --branch <BRANCH>`, exit 2 (the flag is unknown) | - | - | reproduced |
+| 4.2 | `P janitor --repo inovacc/nohead` → `…/nohead/  base main  ramas 3 …`, `feat/z` under `ya en la base, se pueden borrar sin perder nada (1)`, `feat/x` under `en uso por un worktree (1)`. `P janitor --repo inovacc/notrunk --sweep --stale --stale-days 0` → `limpiado …/notrunk/: 1 ramas borradas (1 ya en la base, …) (feat/z)` and `sin rama troncal (origin/HEAD, main o master): solo las integradas`; `feat/y` and `trunk-x` are there | - | the Before shows the expected lines | already built |
+| 4.3 | `P janitor --repo inovacc/sounding` → `registros de worktree sin gitdir (1): ghost`. `--sweep` → `limpiado …: 3 ramas borradas (3 ya en la base, …) (docs/lk-b, fix/ro-a, fix/ro-b)`, `no se pudo borrar la rama docs/lk-a: failed to lock file '…/refs/heads/docs/lk-a.lock' for writing`, `ghost` gone, exit 0. A feature's record with its `gitdir` kept and its `HEAD` emptied, `main` one commit behind: `--sync-main` → `no se hizo en …: main<-origin/main: el worktree rec2 no se puede leer: no se sabe qué rama tiene`, `main` not moved; `--sweep` → `0 ramas borradas` and `no se pudo borrar ramas: el worktree rec-wt no se puede leer`. `oldmaster` with a `ghost`: `--rename-master` → `no se hizo en …\oldmaster: master->main: el registro de worktree ghost no tiene gitdir ni un HEAD legible: no se sabe qué rama tiene (--sweep quita ese registro)`. Not shown: that line under `--sync-main` in the home clone (see the amendment) | - | the Before shows the expected lines, but one | already built; `--sync-main` with a `ghost`: by its test only |
+| 4.4 | `P janitor --repo inovacc/oldmaster` → `feat/p` under `respaldadas en su remoto, se recrean desde él (1)`, `feat/q` under `recientes, ni integradas ni respaldadas (1)`. `--rename-master` → `main` at the old tip of `master`; last line of `.git\sounding-janitor.log`: `1797927809	<old tip>	rename	master->main` | - | the Before shows the expected lines | already built |
+| 4.5 | `P janitor --repo inovacc/empty --repo inovacc/sounding --sweep` → `error en …/empty/: la rama base no se puede leer`, `limpiado …/sounding/: 1 ramas borradas (1 ya en la base, …) (docs/mrg-a)`, exit 0. `P janitor --repo inovacc/empty --sweep --branch y` → `limpiado …/empty/: 1 ramas borradas (… 1 nombradas) (y)`, `error: la rama base no se puede leer`, exit 1 | - | the Before shows the expected lines | already built |
 
 **Amendments to wave 4**
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-22 | the Before ran with the installed build of d09e72a (the code of main after wave 3), on one scratch home made once, not afresh per item; compiles and test runs are Quilate's | the branch starts at that commit, and the items use different repositories of the home or different branches of its clone |
+| 2026-12-22 | 4.3: `--sync-main` with a `ghost` record in the home clone cannot show its refusal: the janitor's `git fetch` removes a record folder with no `gitdir` before `sync_main` asks (seen alone: after `git fetch` the folder is gone; after `git ls-remote`, `git status` and a plain `janitor` it is there), and `main` is then moved. The same refusal is shown by `--rename-master` on `oldmaster`, which has no fetch before it; for `--sync-main` the test `a_record_without_gitdir_or_a_readable_head_stops_the_three_acts_until_the_sweep_removes_it` stands alone | git's own clean-up of worktree records; the record it removes is the one the refusal names, so nothing is at risk |
+| 2026-12-22 | 4.1's tests are written with the change and seen failing by falsification (Quilate removes the tag's write and runs them), not before the change | the tests call the new option, so before the change they do not compile |
 
 ## Amendments
 
