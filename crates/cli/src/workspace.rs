@@ -1191,6 +1191,13 @@ fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
 /// repository with no `origin` is skipped silently. A failed fetch returns the warning line for the caller to print on
 /// stderr; the command goes on with what it has.
 fn fetch_origin(dir: &Path) -> Option<String> {
+    fetch_origin_within(dir, None)
+}
+
+/// [`fetch_origin`] with the longest the calls that reach the remote may take. `None` waits for git with no limit,
+/// which is what every caller asks today; the deadline has no effect yet: wave 2 item 2.1 (B-90 a) makes a call past
+/// it stop, end git and the processes git started, and answer with the «no se pudo traer origin» line.
+fn fetch_origin_within(dir: &Path, _deadline: Option<std::time::Duration>) -> Option<String> {
     let has_origin =
         git_in(dir, &["remote"]).is_ok_and(|r| r.lines().any(|l| l.trim() == "origin"));
     if !has_origin {
@@ -4094,6 +4101,322 @@ mod tests {
             assert!(!text.contains("base: main local"), "{text}");
             assert!(!text.contains("checkout base:"), "{text}");
         }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.1 (B-90 a): a remote that never answers gives the «no se pudo traer origin» line within the
+    /// deadline, which the line names, and nothing git started is left running. The transport is `core.sshCommand`:
+    /// it sleeps 6 s and then writes a file, so a process that outlives the deadline of 2 s leaves the file. The call
+    /// runs in a thread so the test itself ends after 20 s whatever the code does.
+    #[test]
+    fn a_remote_that_never_answers_stops_at_the_deadline_and_leaves_no_process() {
+        use std::time::{Duration, Instant};
+        let base = scratch("fetch-deadline");
+        let dir = base.join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        repo.remote("origin", "ssh://nadie/x.git").expect("origin");
+        let marker = base.join("left-running.txt");
+        let ssh = format!(
+            "sleep 6; touch '{}'; exit 1;",
+            marker.to_string_lossy().replace('\\', "/")
+        );
+        git_in(&dir, &["config", "core.sshCommand", &ssh]).expect("ssh command");
+        // no `-G` probe of the command: it runs once
+        git_in(&dir, &["config", "ssh.variant", "simple"]).expect("ssh variant");
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let asked = dir.clone();
+        std::thread::spawn(move || {
+            let line = fetch_origin_within(&asked, Some(Duration::from_secs(2)));
+            let _ = tx.send((line, started.elapsed()));
+        });
+        let (line, took) = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("el fetch no había vuelto a los 20 s");
+        let line = line.expect("un remoto que no contesta da su línea de aviso");
+        assert!(line.contains("no se pudo traer origin"), "{line}");
+        assert!(
+            took < Duration::from_secs(5),
+            "el plazo era de 2 s y la llamada tardó {took:?}: {line}"
+        );
+        assert!(line.contains("2 s"), "la línea no dice el plazo: {line}");
+        // past the transport's own sleep: whatever was left running has written its file by now
+        std::thread::sleep(Duration::from_secs(9).saturating_sub(started.elapsed()));
+        assert!(
+            !marker.exists(),
+            "un proceso que git arrancó siguió vivo después del plazo"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// What a listing writes on the row of a worktree whose branch was on `origin` and is not any more.
+    const GONE: &str = "su rama ya no está en origin";
+    /// The line of a listing whose `origin/main` is not the tip the remote holds.
+    const MOVED: &str = "aviso: origin/main de esta copia no es la punta del remoto";
+    /// What a listing says, in any tense, of a remote that did not answer («origin no contestó», «origin no contesta»).
+    const SILENT: &str = "origin no contest";
+
+    /// A home `<base>\home` with one clone `acme\app` of a bare remote and two worktrees of one commit each, pushed
+    /// with their upstream: `feat/login` and `fix/gon-b`. Returns `(base, home, clone, remote)`.
+    fn pushed_pair(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = scratch(name);
+        let remote = base.join("remote.git");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.bare(true).initial_head("main");
+        git2::Repository::init_opts(&remote, &o).expect("bare");
+        let home = base.join("home");
+        let dir = home.join("acme").join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        repo.remote("origin", &remote.to_string_lossy())
+            .expect("origin");
+        git_in(&dir, &["push", "-u", "origin", "main"]).expect("push main");
+        for (feature, kind) in [("login", "feat"), ("gon-b", "fix")] {
+            let f = worktree::start_kind(&repo, feature, kind, None, &base.join("wts"))
+                .expect("start");
+            let wt = git2::Repository::open(&f.path).expect("open wt");
+            commit(&wt, &f.path, &format!("{feature}.txt"));
+            let branch = format!("{kind}/{feature}");
+            git_in(&f.path, &["push", "-u", "origin", &branch]).expect("push");
+        }
+        (base, home, dir, remote)
+    }
+
+    /// [`pushed_pair`], then, with no fetch in the clone: another clone merges `feat/login` into `main`, adds a commit
+    /// this clone does not have, pushes `main` and deletes `feat/login` on the remote.
+    fn gone_and_moved(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let (base, home, dir, remote) = pushed_pair(name);
+        let other = base.join("other");
+        git_in(
+            &base,
+            &["clone", &remote.to_string_lossy(), &other.to_string_lossy()],
+        )
+        .expect("clone");
+        git_in(&other, &["merge", "--ff-only", "origin/feat/login"]).expect("merge elsewhere");
+        let orepo = git2::Repository::open(&other).expect("open other");
+        commit(&orepo, &other, "after.txt");
+        git_in(&other, &["push", "origin", "main"]).expect("push main");
+        git_in(&other, &["push", "origin", "--delete", "feat/login"]).expect("delete on origin");
+        (base, home, dir, remote)
+    }
+
+    /// The line of `text` that holds `branch`: the row of its worktree.
+    fn row_of<'a>(text: &'a str, branch: &str) -> &'a str {
+        text.lines()
+            .find(|l| l.contains(branch))
+            .unwrap_or_else(|| panic!("no hay fila de {branch}: {text}"))
+    }
+
+    /// `janitor --all` as a reading, nothing swept.
+    fn janitor_all() -> JanitorOpts {
+        JanitorOpts {
+            all: true,
+            stale_days: 90,
+            ..JanitorOpts::default()
+        }
+    }
+
+    /// What the three listings answer for the home `home` and its one clone `dir`: `worktrees` of that repository,
+    /// `worktrees --all` and `janitor --all`.
+    fn listings(home: &Path, dir: &Path) -> [String; 3] {
+        let arg = dir.to_string_lossy().into_owned();
+        [
+            worktrees(None, Some(&arg), false, false, false).expect("worktrees"),
+            worktrees(Some(home), None, true, false, false).expect("worktrees --all"),
+            janitor(Some(home), &[], &janitor_all())
+                .expect("janitor --all")
+                .out,
+        ]
+    }
+
+    /// Wave 2 item 2.3 (BUG-159, BUG-127 a; decision 8): `worktrees` of one repository asks the remote and writes
+    /// nothing. The row of the branch merged and deleted on `origin` since the last fetch is marked, the other row is
+    /// not, the base that moved gets its `aviso` line, and the command that fetches and decides is named.
+    #[test]
+    fn worktrees_of_one_repository_marks_a_branch_gone_from_origin_and_a_base_that_moved() {
+        let (base, _home, dir, _remote) = gone_and_moved("gone-one");
+        let arg = dir.to_string_lossy().into_owned();
+        let before = git_in(&dir, &["for-each-ref"]).expect("refs");
+        let text = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        assert_eq!(
+            git_in(&dir, &["for-each-ref"]).expect("refs"),
+            before,
+            "el listado escribió referencias"
+        );
+        assert!(row_of(&text, "feat/login").contains(GONE), "{text}");
+        assert!(!row_of(&text, "fix/gon-b").contains(GONE), "{text}");
+        assert!(text.contains(MOVED), "{text}");
+        assert!(
+            text.contains("worktrees --finish --repo") && text.contains("lo trae y lo decide"),
+            "no se nombra el comando que trae y decide: {text}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3 (BUG-159, BUG-127 a): `worktrees --all` gives the same mark and the same `aviso` line as the
+    /// listing of one repository, and writes no reference either.
+    #[test]
+    fn worktrees_all_marks_a_branch_gone_from_origin_and_a_base_that_moved() {
+        let (base, home, dir, _remote) = gone_and_moved("gone-all");
+        let before = git_in(&dir, &["for-each-ref"]).expect("refs");
+        let text = worktrees(Some(&home), None, true, false, false).expect("worktrees --all");
+        assert_eq!(
+            git_in(&dir, &["for-each-ref"]).expect("refs"),
+            before,
+            "el listado escribió referencias"
+        );
+        assert!(row_of(&text, "feat/login").contains(GONE), "{text}");
+        assert!(!row_of(&text, "fix/gon-b").contains(GONE), "{text}");
+        assert!(text.contains(MOVED), "{text}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3 (BUG-127 a): `janitor --all` gives, for a repository it prints, the `aviso` line that only a
+    /// named repository got, and writes no reference.
+    #[test]
+    fn janitor_all_says_when_the_copy_of_origin_main_is_not_the_tip_of_the_remote() {
+        let (base, home, dir, _remote) = gone_and_moved("gone-janitor");
+        let before = git_in(&dir, &["for-each-ref"]).expect("refs");
+        let answer = janitor(Some(&home), &[], &janitor_all()).expect("janitor --all");
+        assert_eq!(
+            git_in(&dir, &["for-each-ref"]).expect("refs"),
+            before,
+            "el listado escribió referencias"
+        );
+        assert!(answer.out.contains("acme"), "{}", answer.out);
+        assert!(answer.out.contains(MOVED), "{}", answer.out);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3 (decision 8): with `origin` unreachable both forms of `worktrees` still list every row, say
+    /// that the remote did not answer, and call no branch gone and no base moved on an answer they did not get.
+    #[test]
+    fn worktrees_with_origin_unreachable_lists_the_rows_and_says_the_remote_did_not_answer() {
+        let (base, home, dir, remote) = gone_and_moved("gone-silent");
+        fs::remove_dir_all(&remote).expect("origin gone");
+        let arg = dir.to_string_lossy().into_owned();
+        let one = worktrees(None, Some(&arg), false, false, false).expect("worktrees");
+        let all = worktrees(Some(&home), None, true, false, false).expect("worktrees --all");
+        for text in [&one, &all] {
+            assert!(
+                text.contains("feat/login") && text.contains("fix/gon-b"),
+                "{text}"
+            );
+            assert!(!text.contains(GONE), "{text}");
+            assert!(!text.contains(MOVED), "{text}");
+            assert!(
+                text.contains(SILENT),
+                "no se dice que origin no contestó: {text}"
+            );
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3: `worktrees --all --json` has the field `remote`, one entry per repository listed, with the
+    /// same facts as the text: `repo`, `answered` (the remote answered), `base_moved` (this copy's `origin/<base>` is
+    /// not the remote's tip) and `gone` (the branches of its worktrees that were on `origin` and are not any more).
+    #[test]
+    fn worktrees_json_has_one_remote_entry_per_repository_with_what_the_remote_answered() {
+        let (base, home, _dir, remote) = gone_and_moved("gone-json");
+        let read = || -> serde_json::Value {
+            let text = worktrees(Some(&home), None, true, false, true).expect("worktrees --json");
+            serde_json::from_str(&text).expect("json")
+        };
+        let gone_of = |entry: &serde_json::Value| -> Vec<String> {
+            entry["gone"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| b.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let v = read();
+        let entries = v["remote"]
+            .as_array()
+            .unwrap_or_else(|| panic!("el JSON no tiene el campo remote: {v:#}"));
+        assert_eq!(entries.len(), 1, "{v:#}");
+        let entry = &entries[0];
+        assert!(
+            entry["repo"]
+                .as_str()
+                .is_some_and(|p| p.replace('\\', "/").ends_with("acme/app")),
+            "{v:#}"
+        );
+        assert_eq!(entry["answered"], true, "{v:#}");
+        assert_eq!(entry["base_moved"], true, "{v:#}");
+        assert_eq!(gone_of(entry), ["feat/login"], "{v:#}");
+        assert_eq!(v["open"], 2, "the counts stay: {v:#}");
+
+        fs::remove_dir_all(&remote).expect("origin gone");
+        let v = read();
+        let entry = &v["remote"][0];
+        assert_eq!(entry["answered"], false, "{v:#}");
+        assert_eq!(entry["base_moved"], false, "{v:#}");
+        assert!(gone_of(entry).is_empty(), "{v:#}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3, a guard that passes today: a clone in step with its remote, whose branches are all on
+    /// `origin`, gets no mark, no `aviso` and no word about a silent remote in any of the three listings, and its
+    /// rows are there.
+    #[test]
+    fn a_listing_of_a_clone_in_step_with_its_remote_has_no_remote_mark() {
+        let (base, home, dir, _remote) = pushed_pair("gone-none");
+        let before = git_in(&dir, &["for-each-ref"]).expect("refs");
+        let [one, all, jan] = listings(&home, &dir);
+        assert_eq!(git_in(&dir, &["for-each-ref"]).expect("refs"), before);
+        for text in [&one, &all] {
+            assert!(
+                text.contains("feat/login") && text.contains("fix/gon-b"),
+                "{text}"
+            );
+        }
+        for text in [&one, &all, &jan] {
+            assert!(!text.contains(GONE), "{text}");
+            assert!(!text.contains("aviso:"), "{text}");
+            assert!(!text.contains(SILENT), "{text}");
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3, a guard that passes today: a repository with no remote at all has no remote line in any of
+    /// the three listings: nothing was asked, so nothing is said to be gone, moved or silent.
+    #[test]
+    fn a_listing_of_a_repository_with_no_remote_has_no_remote_line() {
+        let base = scratch("gone-no-remote");
+        let home = base.join("home");
+        let dir = home.join("acme").join("app");
+        let repo = init(&dir, "main");
+        commit(&repo, &dir, "a.txt");
+        worktree::start_kind(&repo, "solo", "fix", None, &base.join("wts")).expect("start");
+        let [one, all, jan] = listings(&home, &dir);
+        for text in [&one, &all] {
+            assert!(text.contains("fix/solo"), "{text}");
+        }
+        for text in [&one, &all, &jan] {
+            assert!(!text.contains(GONE), "{text}");
+            assert!(!text.contains("aviso:"), "{text}");
+            assert!(!text.contains(SILENT), "{text}");
+            assert!(!text.contains("lo trae y lo decide"), "{text}");
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.3: the line that asks for a push names the command that also sets the upstream,
+    /// `git push -u origin <branch>`.
+    #[test]
+    fn deliver_asks_for_a_push_that_sets_the_upstream() {
+        let (base, dir, _wt, remote) = delivery("deliver-push-u");
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let forge = FakeForge::new(&remote, None, false);
+        let err = deliver_in(&dir, false, &forge, &mut idx).expect_err("unpushed");
+        assert!(
+            format!("{err}").contains("git push -u origin feat/login"),
+            "{err}"
+        );
         let _ = fs::remove_dir_all(base);
     }
 
