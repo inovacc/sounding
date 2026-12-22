@@ -113,8 +113,8 @@ home is made as `docs/waves/2026-12-22-bugs-not-reached.md:92-95` makes it.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | not started |
-| 1.2 | - | - | - | not started |
+| 1.1 | the test at `workspace.rs:5795` of 24f2b7a asserted the defect: the branch kept after a delivery from a dirty base checkout | `crates/cli/src/workspace.rs:5882` `a_delivery_from_a_dirty_base_checkout_ends_the_branch_its_merge_put_in_the_base` and `:5903` `…_ends_the_branch_after_a_squash`; yes: with the fetch of `update_base` (`:2213`) replaced by `git version` both fail (`:5894`, `:5913`) | none that shows (b) (decision 4); the reading at this wave's delivery is in the pull request's `Live:` comment | built: proven by its tests only; the state is owed to a delivery from a base checkout that cannot be fast-forwarded |
+| 1.2 | with the reduction of the reason taken out (`:2164`) the refused deletion is several lines that end in «error: failed to push some refs to …», as BUG-178 reported | `:5923` `a_remote_deletion_that_is_refused_is_one_line_with_the_reference_and_the_reason`; yes: fails at `:5948` with that line changed. `:5966` `a_branch_already_gone_from_origin_is_said_as_gone`; yes: fails at `:5970` with the test of an empty answer (`:2161`) negated. `:5978` `git_reason_takes_what_the_remote_said_before_what_git_said`; yes: fails at `:5988` with the exclusion of the generic line (`:2193`) removed; its other three cases were not falsified | none on real data: a `pre-receive` hook on a bare folder in the test | built: proven by its tests only |
 
 * **Gate:** - · **Judge:** -
 
@@ -184,3 +184,6 @@ home is made as `docs/waves/2026-12-22-bugs-not-reached.md:92-95` makes it.
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-22 | 1.1: `update_base` has a third caller, `land_one`: with a dirty base checkout `land` now reads `origin/<base>` again after its merges, so the sweep that follows judges against it | found by the change; the sweep still deletes only what the base holds |
+| 2026-12-22 | 1.1: when the fetch fails and the checkout is clean, nothing is merged from an `origin/<base>` that may be old: «checkout base: no se pudo poner al día: no se pudo traer origin» after the `aviso:` line; no test makes that fetch fail | a base that could not be read again may be the one before the merge |
+| 2026-12-22 | 3.2: the staging is a branch with a commit of its own, not one level with `main`; `Before` with the installed build of 24f2b7a: branch gone, tag `archive/feat/cfg2` written, `branch.feat/cfg2.remote` still set, nothing said | a branch the base holds is not archived, and its plain deletion already fails on the locked configuration and says so |
