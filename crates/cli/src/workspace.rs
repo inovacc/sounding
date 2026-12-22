@@ -1197,12 +1197,59 @@ fn fetch_origin(dir: &Path) -> Option<String> {
 /// The longest a git call that reaches a remote waits for it (B-90 a).
 const REMOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Ends `child` and the processes it started. On Windows `taskkill /T /F` takes the whole tree: git starts `ssh`, a
-/// credential helper or `git-remote-https`, and those outlive a kill of git alone. Elsewhere only git itself is ended
-/// (Windows first).
-fn end_tree(child: &mut std::process::Child) {
+/// A Windows job object that holds one git call and every process it starts, so the whole of it can be ended at the
+/// deadline: `taskkill /T` follows parent ids and does not reach a process whose parent has gone (seen 2026-12-22:
+/// `sleep.exe` under an MSYS `sh` outlived it). The job does not end its processes when it is closed: after a normal
+/// exit, what git left running on purpose (an automatic gc) goes on. The handle is closed once, on drop.
+#[cfg(windows)]
+struct Job(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    /// A new job with `child` in it; `None` when Windows refuses to create the job or to put the process in it.
+    fn holding(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: both arguments may be null (default security, no name); a null result means it failed and is
+        // checked.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        let job = Self(handle); // from here the handle is closed by `Drop`, on every path
+        // SAFETY: `job.0` is the live job handle made above and owned by `job`; the process handle is the live
+        // child's, owned by `child`, which is borrowed for the whole call.
+        let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+        (assigned != 0).then_some(job)
+    }
+
+    /// Ends every process in the job; whether Windows accepted it.
+    fn end(&self) -> bool {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: `self.0` is the job handle this value owns, open until `Drop`.
+        unsafe { TerminateJobObject(self.0, 1) != 0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is the handle `CreateJobObjectW` returned, never null here, owned by this value and
+        // closed only here, once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Ends `child` and the processes it started: git starts `ssh`, a credential helper or `git-remote-https`, and those
+/// outlive a kill of git alone. With its `job`, every process in the job is ended; when there is no job, or Windows
+/// refuses to end it, `taskkill /T /F` takes the tree it can follow by parent id. Then git itself is ended and
+/// reaped.
+#[cfg(windows)]
+fn end_tree(child: &mut std::process::Child, job: Option<&Job>) {
     use std::process::Stdio;
-    if cfg!(windows) {
+    if !job.is_some_and(Job::end) {
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
@@ -1210,7 +1257,14 @@ fn end_tree(child: &mut std::process::Child) {
             .stderr(Stdio::null())
             .status();
     }
-    let _ = child.kill(); // already ended by taskkill: the error says so and nothing is lost
+    let _ = child.kill(); // already ended above: the error says so and nothing is lost
+    let _ = child.wait();
+}
+
+/// Ends `child`. Outside Windows only git itself is ended, not the processes it started (Windows first).
+#[cfg(not(windows))]
+fn end_tree(child: &mut std::process::Child) {
+    let _ = child.kill();
     let _ = child.wait();
 }
 
@@ -1246,6 +1300,15 @@ fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Resul
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("git {}", args.join(" ")))?;
+    // the job takes git before it has started anything of its own to speak of; it lives to the end of this call
+    #[cfg(windows)]
+    let job = Job::holding(&child);
+    let stop = |child: &mut std::process::Child| {
+        #[cfg(windows)]
+        end_tree(child, job.as_ref());
+        #[cfg(not(windows))]
+        end_tree(child);
+    };
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let until = Instant::now() + deadline;
     let status = loop {
@@ -1253,7 +1316,7 @@ fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Resul
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                end_tree(&mut child);
+                stop(&mut child);
                 bail!(
                     "git {}: sin respuesta en {} s, se detuvo",
                     args.join(" "),
@@ -1261,7 +1324,7 @@ fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Resul
                 );
             }
             Err(e) => {
-                end_tree(&mut child);
+                stop(&mut child);
                 return Err(e).with_context(|| format!("git {}", args.join(" ")));
             }
         }
@@ -4464,8 +4527,11 @@ mod tests {
         commit(&repo, &dir, "a.txt");
         repo.remote("origin", "ssh://nadie/x.git").expect("origin");
         let marker = base.join("left-running.txt");
+        // the sleep and the file are a subshell's, in the background: ending the `sh` git started does not end it,
+        // so the file is written by whatever outlives its parent, which is the process a tree kill by parent id
+        // misses
         let ssh = format!(
-            "sleep 6; touch '{}'; exit 1;",
+            "(sleep 6; touch '{}') & wait; exit 1;",
             marker.to_string_lossy().replace('\\', "/")
         );
         git_in(&dir, &["config", "core.sshCommand", &ssh]).expect("ssh command");
