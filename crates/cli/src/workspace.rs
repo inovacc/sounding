@@ -3279,8 +3279,7 @@ mod tests {
         let repo = git2::Repository::open(&dir).expect("open");
         let root = base.join("wts");
         let on_origin = origin_kinds(&repo, "fetch-c");
-        let v =
-            check_verdict(&repo, "fetch-c", "docs", None, &root, &on_origin).expect("verdict");
+        let v = check_verdict(&repo, "fetch-c", "docs", None, &root, &on_origin).expect("verdict");
         assert_eq!(v.refusal, None);
         assert!(
             v.reopen,
@@ -3301,13 +3300,7 @@ mod tests {
     }
 
     /// What `--check` prints for `name` in the repository at `dir`, worktrees made under `<base>\wts`.
-    fn said(
-        dir: &Path,
-        base: &Path,
-        name: &str,
-        kind: Option<&str>,
-        from: Option<&str>,
-    ) -> String {
+    fn said(dir: &Path, base: &Path, name: &str, kind: Option<&str>, from: Option<&str>) -> String {
         let repo = git2::Repository::open(dir).expect("open");
         let idx = index::Index::open_in_memory().expect("index");
         let ask = CheckAsk {
@@ -3432,7 +3425,8 @@ mod tests {
     fn done_without_a_kind_ends_the_worktree_and_ignores_another_kind_on_origin() {
         let (base, dir, _wt, _remote, other) = delivery_with_other("kin-c");
         let repo = git2::Repository::open(&dir).expect("open");
-        let f = worktree::start_kind(&repo, "kin-c", "fix", None, &base.join("wts")).expect("start");
+        let f =
+            worktree::start_kind(&repo, "kin-c", "fix", None, &base.join("wts")).expect("start");
         git_in(&other, &["push", "origin", "HEAD:refs/heads/docs/kin-c"]).expect("push");
         git_in(&dir, &["fetch", "origin"]).expect("fetch");
         let mut idx = index::Index::open_in_memory().expect("index");
@@ -3524,8 +3518,8 @@ mod tests {
             "--check dice la base y no de dónde parte: {text}"
         );
         let repo = git2::Repository::open(&dir).expect("open");
-        let f = worktree::start_kind(&repo, "from-b", "docs", None, &base.join("wts"))
-            .expect("start");
+        let f =
+            worktree::start_kind(&repo, "from-b", "docs", None, &base.join("wts")).expect("start");
         let made = made_said(&repo, "docs/from-b", &f.path, false, None);
         assert!(
             made.contains("desde origin/main"),
@@ -3547,8 +3541,8 @@ mod tests {
             text.contains("desde main") && !text.contains("origin/"),
             "{text}"
         );
-        let f = worktree::start_kind(&repo, "from-c", "docs", None, &base.join("wts"))
-            .expect("start");
+        let f =
+            worktree::start_kind(&repo, "from-c", "docs", None, &base.join("wts")).expect("start");
         let made = made_said(&repo, "docs/from-c", &f.path, false, None);
         assert!(
             made.contains("desde main") && !made.contains("origin/"),
