@@ -457,10 +457,11 @@ fn clear_ref_dirs(common: &Path) {
 /// Deletes the local branch `name`, whose tip is `tip`. With `archive`, the tip is first kept as the lightweight tag
 /// `archive/<name>`: the tag is written, read back and checked against `tip`, and only then the branch goes. A tag of
 /// that name already on `tip` is taken as it is; one on another commit, one that cannot be written or one that does
-/// not check leaves the branch where it is. Just before the delete the branch's current tip is read again: a branch
-/// that moved off `tip` stays (the tag keeps `tip`), and the delete goes through the reference that was compared (see
-/// [`delete_at`] for the window that remains). Without `archive` the branch is deleted by name, as before. Returns the
-/// tag (`archive/<name>`) when one keeps the tip.
+/// not check leaves the branch where it is. The branch is then removed by [`delete_locked`], with the tag and the
+/// branch both locked and read again: a tag that changed or a branch that moved off `tip` leaves the branch, and so
+/// does a lock another process holds; what remains is only a process that ignores git's lock files. The branch's
+/// configuration (`branch.<name>.*`) goes with it. Without `archive` the branch is deleted by name, as before.
+/// Returns the tag (`archive/<name>`) when one keeps the tip.
 ///
 /// # Errors
 /// The reason the branch stays, in the words the answer shows.
@@ -513,22 +514,27 @@ fn archive_then_delete(
             "la etiqueta {tag} no apunta a {tip}: la rama se queda"
         ));
     }
-    let moved = |now: Oid| {
-        format!(
-            "la rama {name} se movió mientras se guardaba (ahora en {now}): se queda; la etiqueta {tag} guarda {tip}"
-        )
-    };
-    match delete_at(repo, name, tip) {
-        Ok(Ok(())) => return Ok(Some(tag.clone())),
-        Ok(Err(now)) => return Err(moved(now)),
-        // the delete failed: as in `delete_branch`, once more after clearing the read-only folders
-        Err(_) => clear_ref_dirs(common),
+    // a bare reference removal does not refuse a checked-out branch as `Branch::delete` does: the callers skip those
+    // before they come here, and this keeps it true for one checked out since they looked
+    if checked_out(repo).iter().any(|b| b == name) {
+        return Err(format!(
+            "está en un checkout o worktree: la rama se queda (la etiqueta {tag} guarda su commit {tip})"
+        ));
     }
-    match delete_at(repo, name, tip) {
-        Ok(Ok(())) => Ok(Some(tag.clone())),
-        Ok(Err(now)) => Err(moved(now)),
-        // only a branch that is not there counts as gone
-        Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(Some(tag.clone())),
+    let done = match delete_locked(repo, name, tip) {
+        // the lock or the removal failed: as in `delete_branch`, once more after clearing the read-only folders
+        Err(_) => {
+            clear_ref_dirs(common);
+            delete_locked(repo, name, tip)
+        }
+        r => r,
+    };
+    match done {
+        Ok(Ok(())) => {
+            forget_branch_config(repo, name);
+            Ok(Some(tag))
+        }
+        Ok(Err(why)) => Err(why),
         Err(e) => Err(format!(
             "{} (la etiqueta {tag} guarda su commit {tip})",
             e.message()
@@ -536,17 +542,76 @@ fn archive_then_delete(
     }
 }
 
-/// Looks the local branch `name` up, compares its tip with `tip` and deletes it through that same reference, with no
-/// second lookup by name. `Ok(Err(now))` when the branch is on another commit `now`: nothing is deleted. A move of
-/// the branch between this comparison and libgit2's own delete is the window that remains.
-fn delete_at(repo: &Repository, name: &str, tip: Oid) -> Result<Result<(), Oid>, git2::Error> {
-    let mut b = repo.find_branch(name, BranchType::Local)?;
-    let now = b.get().peel_to_commit()?.id();
-    if now != tip {
-        return Ok(Err(now));
+/// The commit the reference `refname` points at, through an annotated tag too.
+fn commit_of(repo: &Repository, refname: &str) -> Result<Oid, git2::Error> {
+    Ok(repo.find_reference(refname)?.peel_to_commit()?.id())
+}
+
+/// Removes the local branch `name` under git's own reference locks: `refs/tags/archive/<name>` and
+/// `refs/heads/<name>` are both locked in one transaction, then both are read again, and the branch is removed only
+/// when the tag and the branch are on `tip`. Only the branch's removal is queued; the tag is locked and left as it
+/// is. The outer error is git's (a lock another process holds, a removal that failed): nothing was removed. The inner
+/// one is the reason the branch stays: the tag is no longer on `tip`, or the branch moved. A branch that is not there
+/// any more counts as gone, the tag being on `tip`. Every lock is released when the transaction is committed or
+/// dropped. What remains is only a process that ignores git's lock files.
+fn delete_locked(
+    repo: &Repository,
+    name: &str,
+    tip: Oid,
+) -> Result<Result<(), String>, git2::Error> {
+    let tag = format!("archive/{name}");
+    let tag_ref = format!("refs/tags/{tag}");
+    let branch_ref = format!("refs/heads/{name}");
+    let mut tx = repo.transaction()?;
+    tx.lock_ref(&tag_ref)?;
+    tx.lock_ref(&branch_ref)?;
+    if commit_of(repo, &tag_ref).ok() != Some(tip) {
+        return Ok(Err(format!(
+            "la etiqueta {tag} cambió mientras se borraba la rama: la rama se queda"
+        )));
     }
-    b.delete()?;
+    match commit_of(repo, &branch_ref) {
+        Ok(now) if now == tip => {}
+        Ok(now) => {
+            return Ok(Err(format!(
+                "la rama {name} se movió mientras se guardaba (ahora en {now}): se queda; la etiqueta {tag} guarda {tip}"
+            )));
+        }
+        // only a branch that is not there counts as gone
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(Ok(())),
+        Err(e) => return Err(e),
+    }
+    tx.remove(&branch_ref)?;
+    tx.commit()?;
     Ok(Ok(()))
+}
+
+/// Removes the configuration of the deleted branch `name` (`branch.<name>.*` of the repository's own file), which
+/// `Branch::delete` removes and a bare reference removal leaves. What cannot be read or removed is left: the branch
+/// is gone either way.
+fn forget_branch_config(repo: &Repository, name: &str) {
+    let Ok(mut cfg) = repo
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local))
+    else {
+        return;
+    };
+    let prefix = format!("branch.{name}.");
+    let mut keys: Vec<String> = Vec::new();
+    if let Ok(mut entries) = cfg.entries(None) {
+        while let Some(entry) = entries.next() {
+            if let Ok(entry) = entry
+                && let Some(key) = entry.name()
+                && key.starts_with(&prefix)
+                && !keys.iter().any(|k| k == key)
+            {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    for key in keys {
+        let _ = cfg.remove_multivar(&key, ".*");
+    }
 }
 
 /// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
@@ -2849,6 +2914,81 @@ mod tests {
             Some(old),
             "the tag is at the old tip"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_tag_found_on_another_commit_under_the_locks_keeps_the_branch() {
+        let (dir, repo, c2) = feat_off_main("archive-tag-changed");
+        let c1 = tip_of(&repo, "main").expect("main");
+        repo.reference("refs/tags/archive/feat", c1, false, "t")
+            .expect("tag");
+        let why = delete_locked(&repo, "feat", c2)
+            .expect("no git failure")
+            .expect_err("the branch stays");
+        assert!(
+            why.contains("archive/feat") && why.contains("cambió"),
+            "{why}"
+        );
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c1),
+            "the tag was not touched"
+        );
+        let locks = repo.commondir().join("refs");
+        assert!(
+            !locks.join("heads").join("feat.lock").exists(),
+            "the lock is released"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_whose_lock_another_process_holds_stays_and_its_tag_is_written() {
+        let (dir, repo, c2) = feat_off_main("archive-locked");
+        let common = repo.commondir().to_path_buf();
+        let lock = common.join("refs").join("heads").join("feat.lock");
+        fs::write(&lock, b"").expect("lock");
+        let got = archive_then_delete(&repo, &common, "feat", c2, true);
+        let _ = fs::remove_file(&lock);
+        let err = got.expect_err("a locked branch is not deleted");
+        assert!(err.contains("archive/feat"), "{err}");
+        assert_eq!(
+            tip_of(&repo, "feat"),
+            Some(c2),
+            "the branch stays at its tip"
+        );
+        assert_eq!(
+            archive_tag(&repo, "feat"),
+            Some(c2),
+            "the tag is at the tip"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_archived_branch_takes_its_configuration_with_it() {
+        let (dir, repo, c2) = feat_off_main("archive-config");
+        upstream(&repo, "feat", c2, false);
+        let before = repo.config().expect("cfg");
+        assert!(
+            before.get_string("branch.feat.remote").is_ok(),
+            "set beforehand"
+        );
+        drop(before);
+        let s = sweep_named(&dir, &["feat".to_owned()], true, NOW).expect("named");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        assert_eq!(archive_tag(&repo, "feat"), Some(c2));
+        let after = Repository::open(&dir).expect("open").config().expect("cfg");
+        for key in ["branch.feat.remote", "branch.feat.merge"] {
+            assert!(after.get_string(key).is_err(), "{key} is gone");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
