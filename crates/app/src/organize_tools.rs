@@ -141,7 +141,7 @@ pub(crate) fn duplicates_report(index: &Mutex<Index>) -> Value {
         "possible_forks": report.possible_forks.len(),
         "unclassified": report.unclassified.iter().take(MAX_COPIES).collect::<Vec<_>>(),
         "unclassified_total": report.unclassified.len(),
-        "next": "organize_plan(dest) propone dónde quedaría cada proyecto bajo el destino (D:\\repos\\<org>\\<repo>).",
+        "next": "organize_plan(dest) propone dónde quedaría cada proyecto bajo el destino (<destino>\\<org>\\<repo>).",
     })
 }
 
@@ -192,7 +192,7 @@ fn item_json(item: &organize::Item) -> Value {
 pub(crate) fn organize_plan(index: &Mutex<Index>, own_path: Option<&str>, dest: &str) -> Value {
     let dest = dest.trim();
     if dest.is_empty() {
-        return json!({ "error": "Indica la carpeta destino, por ejemplo D:\\repos." });
+        return json!({ "error": "Indica la carpeta destino." });
     }
     let plan = match with_index(index, own_path, |idx| {
         organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))
@@ -248,7 +248,7 @@ pub(crate) fn organize_release(
 ) -> Value {
     let (folder, dest) = (folder.trim(), dest.trim());
     if folder.is_empty() || dest.is_empty() {
-        return json!({ "error": "Indica la carpeta a liberar y la carpeta destino, por ejemplo D:\\repos." });
+        return json!({ "error": "Indica la carpeta a liberar y la carpeta destino." });
     }
     let rel = with_index(index, own_path, |idx| {
         let plan = organize::plan(idx, Path::new(dest)).map_err(|e| crate::report(&e))?;
@@ -353,7 +353,7 @@ pub(crate) fn organize_apply(
 ) -> Value {
     let dest = dest.trim();
     if dest.is_empty() {
-        return json!({ "error": "Indica la carpeta destino, por ejemplo D:\\repos." });
+        return json!({ "error": "Indica la carpeta destino." });
     }
     let only = only.map(str::trim).filter(|o| !o.is_empty());
     let Some(path) = own_path else {

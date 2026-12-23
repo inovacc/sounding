@@ -330,8 +330,24 @@ pub fn tab_arguments(s: &Saved, resume: bool, shell: &str) -> Vec<String> {
         s.dir.display().to_string(),
     ];
     v.extend(shell_prefix(shell));
-    v.extend(harness_command(s, resume));
+    let harness = harness_command(s, resume);
+    if shell == "cmd" {
+        v.extend(harness);
+    } else {
+        v.extend(harness.into_iter().map(|a| powershell_word(&a)));
+    }
     v
+}
+
+/// `arg` as one word of the line PowerShell reads after `-Command`: it joins what it is given with spaces and parses
+/// the result, so an argument with a space, or an empty one, goes between single quotes (BUG-183). A single quote
+/// never comes inside one: [`refusal`] turns it away.
+fn powershell_word(arg: &str) -> String {
+    if arg.is_empty() || arg.contains(char::is_whitespace) {
+        format!("'{arg}'")
+    } else {
+        arg.to_owned()
+    }
 }
 
 /// What the person typed at the menu, as positions in a list of `n`: numbers and ranges (`1 3`, `2-4`, `1,5`),
@@ -1124,6 +1140,16 @@ mod tests {
         assert!(v[7] == "pwsh" || v[7] == "powershell", "{}", v[7]);
         assert_eq!(&v[8..11], ["-NoLogo", "-NoExit", "-Command"]);
         assert_eq!(&v[11..], ["claude", "--remote-control", "docket"]);
+    }
+
+    #[test]
+    fn an_argument_with_spaces_reaches_the_harness_as_one_in_both_shells() {
+        let s = saved("draw", "claude", &["Lee docs/DRAW.md y trabaja", ""]);
+        let v = tab_arguments(&s, false, "powershell");
+        assert_eq!(&v[v.len() - 2..], ["'Lee docs/DRAW.md y trabaja'", "''"]);
+        // the terminal quotes it for cmd, as for any program
+        let v = tab_arguments(&s, false, "cmd");
+        assert_eq!(&v[v.len() - 2..], ["Lee docs/DRAW.md y trabaja", ""]);
     }
 
     #[test]

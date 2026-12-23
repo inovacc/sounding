@@ -3353,6 +3353,9 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             s.deleted_branches.join(", "),
             s.pruned_worktrees.len()
         ));
+        for line in &s.config_left {
+            out.push_str(&format!("  aviso: {line}\n"));
+        }
         if let Some(why) = &s.skipped_classes {
             out.push_str(&format!("  {why}\n"));
         }

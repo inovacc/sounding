@@ -324,9 +324,11 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 22] = [
+    const KINDS: [(&str, &str); 23] = [
         // first: the phrase starts with another repository's folder, whose name could hold a later needle
         (" la usa por ruta (", "otro repositorio la usa por ruta"),
+        // next: a phrase that ends with another repository's folder, for the same reason
+        ("no se pudo leer ", "ilegible"),
         (
             "su trabajo sin commit es el árbol de",
             "su trabajo sin commit ya es un commit del destino",
@@ -420,7 +422,14 @@ struct Ctx<'a> {
     /// Every repository the index holds: any of them can build from a copy by path.
     rows: &'a [RepositoryRow],
     /// What the root manifests of `rows` reach by path, read the first time a copy would go.
-    by_path: std::cell::OnceCell<Vec<PathUse>>,
+    by_path: std::cell::OnceCell<ByPath>,
+}
+
+/// What the root manifests of every indexed repository say.
+struct ByPath {
+    uses: Vec<PathUse>,
+    /// The manifests that are there and cannot be read, as `(repository root, manifest)`.
+    unread: Vec<(String, &'static str)>,
 }
 
 /// A folder the root manifest of an indexed repository reaches by a local path.
@@ -768,26 +777,44 @@ impl Ctx<'_> {
     /// folder or a folder below it by path ([`crate::bypath`]): «<otro> la usa por ruta (<manifiesto>)», `<otro>`
     /// being that repository's root as the index holds it. Any indexed repository counts, also one that would itself
     /// go. The manifests are read once per run, and only when some copy would go.
+    ///
+    /// A manifest that is there and cannot be read could name any folder, so it gives «no se pudo leer <manifiesto>
+    /// de <otro>» for every copy that does not hold its repository (BUG-179).
     fn used_by_path(&self, row: &RepositoryRow) -> Vec<String> {
-        let uses = self.by_path.get_or_init(|| {
-            self.rows
-                .iter()
-                .flat_map(|other| {
-                    crate::bypath::uses(Path::new(&other.root)).into_iter().map(
-                        move |(manifest, target)| PathUse {
-                            user: other.root.clone(),
-                            manifest,
-                            target: target.to_string_lossy().into_owned(),
-                        },
-                    )
-                })
-                .collect()
+        let read = self.by_path.get_or_init(|| {
+            let mut all = ByPath {
+                uses: Vec::new(),
+                unread: Vec::new(),
+            };
+            for other in self.rows {
+                let found = crate::bypath::uses(Path::new(&other.root));
+                all.uses
+                    .extend(found.paths.into_iter().map(|(manifest, target)| PathUse {
+                        user: other.root.clone(),
+                        manifest,
+                        target: target.to_string_lossy().into_owned(),
+                    }));
+                all.unread.extend(
+                    found
+                        .unread
+                        .into_iter()
+                        .map(|manifest| (other.root.clone(), manifest)),
+                );
+            }
+            all
         });
-        let mut out: Vec<String> = uses
+        let mut out: Vec<String> = read
+            .uses
             .iter()
             .filter(|u| !under(&u.user, &row.root))
             .filter(|u| under(&u.target, &row.root))
             .map(|u| format!("{} la usa por ruta ({})", u.user, u.manifest))
+            .chain(
+                read.unread
+                    .iter()
+                    .filter(|(user, _)| !under(user, &row.root))
+                    .map(|(user, manifest)| format!("no se pudo leer {manifest} de {user}")),
+            )
             .collect();
         out.sort();
         out.dedup();
