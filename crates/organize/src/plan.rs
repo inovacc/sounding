@@ -627,8 +627,11 @@ pub fn plan_with_progress(
             UnreadableState::PartialRecoverable => {
                 recoverable_item(index, &u.root, &u.detail, u.objects, dest, opts, &mut namer)
             }
+            // A folder already in the destination, or in the place of an organization of the person, is never copied to a
+            // second place there: it is named and left as it is.
             UnreadableState::BrokenRefs => match whole_refs(Path::new(&u.root))
                 .filter(|_| !with_row.contains(&norm(&u.root)))
+                .filter(|_| !in_a_home(&u.root, dest, opts))
             {
                 Some(whole) => broken_source_item(index, &u, &whole, dest, opts, &mut namer),
                 None => {
@@ -1571,10 +1574,21 @@ fn project_item(
     item
 }
 
+/// Whether `root` lies in the destination, or where an organization of the person keeps its repositories.
+fn in_a_home(root: &str, dest: &Path, opts: &PlanOptions) -> bool {
+    crate::release::under(root, &dest.to_string_lossy())
+        || opts
+            .homes
+            .iter()
+            .any(|(org, home)| crate::release::under(root, &home.join(org).to_string_lossy()))
+}
+
 /// What a source that a scan could not read still holds under `refs/heads` and `refs/tags` (BUG-180).
 struct WholeRefs {
     /// Each branch and tag, with the commit it peels to when it can be read.
     refs: Vec<(String, Option<Oid>)>,
+    /// Whether `HEAD` names a commit that can be read; when it does, what cannot be read is the history under it.
+    head: bool,
     /// Branches that peel to a commit.
     branches: usize,
     /// `origin`, without credentials.
@@ -1608,7 +1622,9 @@ fn whole_refs(root: &Path) -> Option<WholeRefs> {
         .find_remote("origin")
         .ok()
         .and_then(|r| r.url().map(without_credentials));
+    let head = repo.head().and_then(|h| h.peel_to_commit()).is_ok();
     Some(WholeRefs {
+        head,
         refs,
         branches,
         origin,
@@ -1683,7 +1699,14 @@ fn broken_source_item(
         };
         return item;
     }
-    item.reason = "HEAD no resuelve; se traen sus ramas y etiquetas completas".to_owned();
+    item.reason = format!(
+        "{}; se traen sus ramas y etiquetas completas",
+        if whole.head {
+            "le falta parte de su historia"
+        } else {
+            "HEAD no resuelve"
+        }
+    );
     item.notes
         .push(format!("el árbol de trabajo de {root} no se trae"));
     if let Some(url) = &whole.origin {

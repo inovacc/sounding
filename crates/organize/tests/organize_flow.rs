@@ -2761,3 +2761,63 @@ fn a_source_indexed_before_it_broke_is_planned_once() {
     let placed: Vec<_> = p.items.iter().filter(|i| i.target.is_some()).collect();
     assert_eq!(placed.len(), 1, "{p:#?}");
 }
+
+#[test]
+fn a_repository_found_broken_in_the_destination_is_not_copied_to_a_second_place() {
+    let dest = scratch("broken180-home-dest");
+    let dir = dest.join("acme").join("broken");
+    detached_on_nothing(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(
+        (item.action, item.target.as_deref()),
+        (Action::Recoverable, None),
+        "{item:#?}"
+    );
+}
+
+#[test]
+fn a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_broken_head() {
+    let src = scratch("broken180-history-src");
+    let dest = scratch("broken180-history-dest");
+    let dir = src.join("broken");
+    // HEAD on the third commit, the first one gone; `whole` is a branch of its own with all its history
+    let (r, c) = chain(&dir);
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(5_000, 0)).expect("sig");
+    let tree = r.find_commit(c[1]).expect("c2").tree().expect("tree");
+    let own = r.commit(None, &sig, &sig, "own", &tree, &[]).expect("own");
+    r.reference("refs/heads/whole", own, false, "t")
+        .expect("ref");
+    drop(tree);
+    drop(r);
+    remove_object(&dir, c[0]);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Create, "{item:#?}");
+    assert!(
+        item.reason.contains("le falta parte de su historia"),
+        "{item:#?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    assert_eq!(
+        branches(&Repository::open(&target).expect("open target")),
+        vec!["whole".to_owned()]
+    );
+    assert!(
+        !out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("HEAD de ")),
+        "{out:#?}"
+    );
+}
