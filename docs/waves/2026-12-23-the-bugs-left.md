@@ -102,9 +102,9 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | - |
-| 1.2 | - | - | - | - |
-| 1.3 | - | - | - | - |
+| 1.1 | installed 27c6a66 (same code in these crates): `skip … tre  broken_refs  objects exist but HEAD, or the history under it, cannot be read`; `0 indexed, 1 unreadable` | - | - | - |
+| 1.2 | the same line for `operation`; `0 indexed, 1 unreadable` | - | - | - |
+| 1.3 | home `git clone --depth 2` of the copy with `.git\shallow` taken away: `release` → `se puede liberar`, `en el destino: 1`; `keep` → `[espera] … no tiene: main` | - | - | - |
 
 ### Wave 2: a delivery without a folder trusts what it did not read
 
