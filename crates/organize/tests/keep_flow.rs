@@ -690,9 +690,14 @@ fn every_reason_keep_writes_has_a_kind() {
         "no se pudo abrir: x",
         r"su trabajo sin commit es el árbol de 1a2b3c4 (copia/x/wip) en B:\x",
         r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)",
+        r"no se pudo leer Cargo.toml de D:\repos\dentro de \A",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
+    assert_eq!(
+        organize::reason_kind(r"no se pudo leer Cargo.toml de D:\repos\dentro de \A"),
+        "ilegible"
+    );
     assert_eq!(
         organize::reason_kind(
             "sin cambios, sin stashes y sin commit propio en 90 días; 1 refs en el destino"
@@ -838,6 +843,89 @@ fn a_path_that_leaves_the_copy_alone_does_not_hold_it() {
     assert!(!why.iter().any(|w| w.contains("por ruta")), "{why:?}");
     let _ = fs::remove_dir_all(src);
     let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_keeps_the_copy_waiting() {
+    // a folder named `Cargo.toml`: no one can tell which folders it would reach, so a copy it could not have named
+    // waits too, until it can be read
+    let src = scratch("unread-src");
+    let dest = scratch("unread-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let user = src.join("a");
+    drop(repo_at(&user, 365));
+    fs::create_dir(user.join("Cargo.toml")).expect("folder");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let other = idx
+        .repositories()
+        .expect("rows")
+        .into_iter()
+        .map(|r| r.root)
+        .find(|root| {
+            let root = root.to_lowercase().replace('/', "\\");
+            root.contains("unread-src") && root.ends_with("\\a")
+        })
+        .expect("a is indexed");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    assert_eq!(
+        why_of(&k, &copy),
+        vec![format!("no se pudo leer Cargo.toml de {other}")]
+    );
+    assert!(copy.exists(), "a copy that waits is not deleted");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_manifest_over_one_mebibyte_is_read() {
+    let src = scratch("big-manifest-src");
+    let dest = scratch("big-manifest-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let filler = "# a line of a long manifest\n".repeat(50_000);
+    assert!(filler.len() > 1024 * 1024);
+    user_with(
+        &src,
+        "a",
+        "Cargo.toml",
+        &format!("{filler}[dependencies]\nb = {{ path = \"../b\" }}\n"),
+    );
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    let why = why_of(&k, &copy);
+    assert!(
+        why.len() == 1 && why[0].ends_with(" la usa por ruta (Cargo.toml)"),
+        "{why:?}"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_repository_without_manifests_holds_nothing() {
+    let src = scratch("no-manifest-src");
+    let dest = scratch("no-manifest-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    drop(repo_at(&src.join("a"), 365));
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    // and one the index still holds whose folder is gone
+    let elsewhere = scratch("no-manifest-gone");
+    fs::rename(src.join("a"), elsewhere.join("a")).expect("move away");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+    let _ = fs::remove_dir_all(elsewhere);
 }
 
 /// Two identical copies of `acme/tool`: one in a leftover folder under `dest`, one in the intake beside it.

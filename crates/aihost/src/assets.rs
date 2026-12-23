@@ -10,9 +10,11 @@ description: Use when the person wants to create a new project or repository (wh
 
 const SKILL_BODY: &str = r#"# Sounding
 
-Sounding (<%.Version%>) knows where the person's repositories live: one home folder (`<home>\<org>\<repo>`, usually
-`B:\platform`), its organizations, and an index of every repository it has read. Use the `sounding` program in a
-terminal; it is on `PATH`. Every command below that reads accepts `--json`; read that, not the text.
+Sounding (<%.Version%>) knows where the person's repositories live: one home folder (`<home>\<org>\<repo>`),
+its organizations, and an index of every repository it has read. The home differs from one machine to the next:
+`sounding projects --json` lists by it, and when none is set the command says how to set it; never assume a folder.
+Use the `sounding` program in a terminal; it is on `PATH`. Every command below that reads accepts `--json`; read
+that, not the text.
 
 ## Projects and organizations
 

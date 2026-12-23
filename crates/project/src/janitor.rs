@@ -385,6 +385,9 @@ pub struct Swept {
     /// The tags (`archive/<branch>`) that keep the tip of a deleted branch the base did not hold; only with
     /// [`SweepClasses::archive`] or the `archive` of [`sweep_named`].
     pub archived_tags: Vec<String>,
+    /// One line per deleted branch whose configuration (`branch.<name>.*`) could not be read or removed; the branch
+    /// is gone all the same.
+    pub config_left: Vec<String>,
 }
 
 /// Name prefixes of branches kept as archives: never deleted as `pushed`, `gone` or `stale` (as `merged` they go,
@@ -483,7 +486,8 @@ fn clear_ref_dirs(common: &Path) {
 /// does a lock another process holds; what remains is only a process that ignores git's lock files. The branch's
 /// configuration (`branch.<name>.*`) goes with it. Without `archive` the branch is deleted by [`delete_branch`], only
 /// while it is still on `tip`. Either way, the reflog file of a branch that went is removed
-/// ([`forget_branch_reflog`]). Returns the tag (`archive/<name>`) when one keeps the tip.
+/// ([`forget_branch_reflog`]). Returns the tag (`archive/<name>`) when one keeps the tip, and the line of
+/// [`forget_branch_config`] when the configuration of the deleted branch stayed.
 ///
 /// # Errors
 /// The reason the branch stays, in the words the answer shows.
@@ -493,10 +497,10 @@ fn archive_then_delete(
     name: &str,
     tip: Oid,
     archive: bool,
-) -> Result<Option<String>, String> {
-    let tag = delete_judged(repo, common, name, tip, archive)?;
+) -> Result<(Option<String>, Option<String>), String> {
+    let done = delete_judged(repo, common, name, tip, archive)?;
     forget_branch_reflog(common, name);
-    Ok(tag)
+    Ok(done)
 }
 
 /// Removes what is left of the reflog of the deleted branch `name`: the file `<common>/logs/refs/heads/<name>`, which
@@ -524,9 +528,9 @@ fn delete_judged(
     name: &str,
     tip: Oid,
     archive: bool,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, Option<String>), String> {
     if !archive {
-        return delete_branch(repo, common, name, tip).map(|()| None);
+        return delete_branch(repo, common, name, tip).map(|()| (None, None));
     }
     let tag = format!("archive/{name}");
     let full = format!("refs/tags/{tag}");
@@ -581,10 +585,7 @@ fn delete_judged(
         r => r,
     };
     match done {
-        Ok(Ok(())) => {
-            forget_branch_config(repo, name);
-            Ok(Some(tag))
-        }
+        Ok(Ok(())) => Ok((Some(tag), forget_branch_config(repo, name))),
         Ok(Err(why)) => Err(why),
         Err(e) => Err(format!(
             "{} (la etiqueta {tag} guarda su commit {tip})",
@@ -648,31 +649,52 @@ fn delete_locked(
 }
 
 /// Removes the configuration of the deleted branch `name` (`branch.<name>.*` of the repository's own file), which
-/// `Branch::delete` removes and a bare reference removal leaves. What cannot be read or removed is left: the branch
-/// is gone either way.
-fn forget_branch_config(repo: &Repository, name: &str) {
-    let Ok(mut cfg) = repo
+/// `Branch::delete` removes and a bare reference removal leaves. What cannot be read or removed is left, since the
+/// branch is gone either way, and is returned as one line that says so with the first reason.
+fn forget_branch_config(repo: &Repository, name: &str) -> Option<String> {
+    let left = |e: git2::Error| {
+        format!(
+            "la configuración de {name} no se pudo quitar: {}",
+            e.message()
+        )
+    };
+    let mut cfg = match repo
         .config()
         .and_then(|c| c.open_level(git2::ConfigLevel::Local))
-    else {
-        return;
+    {
+        Ok(cfg) => cfg,
+        Err(e) => return Some(left(e)),
     };
     let prefix = format!("branch.{name}.");
     let mut keys: Vec<String> = Vec::new();
-    if let Ok(mut entries) = cfg.entries(None) {
-        while let Some(entry) = entries.next() {
-            if let Ok(entry) = entry
-                && let Some(key) = entry.name()
-                && key.starts_with(&prefix)
-                && !keys.iter().any(|k| k == key)
-            {
-                keys.push(key.to_owned());
+    let mut failed = None;
+    match cfg.entries(None) {
+        Ok(mut entries) => {
+            while let Some(entry) = entries.next() {
+                match entry {
+                    Ok(entry) => {
+                        if let Some(key) = entry.name()
+                            && key.starts_with(&prefix)
+                            && !keys.iter().any(|k| k == key)
+                        {
+                            keys.push(key.to_owned());
+                        }
+                    }
+                    Err(e) => {
+                        failed = Some(left(e));
+                        break;
+                    }
+                }
             }
         }
+        Err(e) => failed = Some(left(e)),
     }
     for key in keys {
-        let _ = cfg.remove_multivar(&key, ".*");
+        if let Err(e) = cfg.remove_multivar(&key, ".*") {
+            failed.get_or_insert_with(|| left(e));
+        }
     }
+    failed
 }
 
 /// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
@@ -731,6 +753,7 @@ pub fn sweep(
         skipped_classes: None,
         kept_archives: Vec::new(),
         archived_tags: Vec::new(),
+        config_left: Vec::new(),
     };
     // 1. worktree records
     for name in &found.broken_worktrees {
@@ -855,7 +878,7 @@ pub fn sweep(
         drop(b);
         let archive = what.archive && !held_by(&repo, tip, base_tip);
         match archive_then_delete(&repo, &common, name, tip, archive) {
-            Ok(tag) => {
+            Ok((tag, left)) => {
                 out.deleted_branches.push(name.to_owned());
                 out.deleted.push(Deleted {
                     name: name.to_owned(),
@@ -863,6 +886,7 @@ pub fn sweep(
                     class: class.to_owned(),
                 });
                 out.archived_tags.extend(tag);
+                out.config_left.extend(left);
             }
             Err(e) => fail(&mut out, format!("borrar la rama {name}"), e),
         }
@@ -931,6 +955,7 @@ impl Swept {
         self.failed.extend(other.failed);
         self.kept_archives.extend(other.kept_archives);
         self.archived_tags.extend(other.archived_tags);
+        self.config_left.extend(other.config_left);
         if self.skipped_classes.is_none() {
             self.skipped_classes = other.skipped_classes;
         }
@@ -1656,7 +1681,7 @@ pub fn sweep_named(
         // a base that cannot be read holds nothing: the tip is kept
         let in_base = judged_tip(&repo, &base).is_some_and(|b| held_by(&repo, tip, b));
         match archive_then_delete(&repo, &common, name, tip, archive && !in_base) {
-            Ok(tag) => {
+            Ok((tag, left)) => {
                 out.deleted_branches.push(name.clone());
                 out.deleted.push(Deleted {
                     name: name.clone(),
@@ -1664,6 +1689,7 @@ pub fn sweep_named(
                     class: "named".to_owned(),
                 });
                 out.archived_tags.extend(tag);
+                out.config_left.extend(left);
             }
             Err(e) => fail(&mut out, what, e),
         }
@@ -3053,6 +3079,28 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// BUG-177 (b): the branch goes, and the configuration that could not be removed is said once.
+    #[test]
+    fn a_configuration_that_cannot_be_removed_is_said() {
+        let (dir, repo, c2) = feat_off_main("archive-config-locked");
+        upstream(&repo, "feat", c2, false);
+        let lock = repo.commondir().join("config.lock");
+        fs::write(&lock, b"").expect("lock");
+        let got = sweep_named(&dir, &["feat".to_owned()], true, NOW);
+        let _ = fs::remove_file(&lock);
+        let s = got.expect("named");
+        assert!(s.failed.is_empty(), "{s:#?}");
+        assert_eq!(s.deleted_branches, ["feat"], "{s:#?}");
+        assert!(!exists(&repo, "feat"));
+        assert_eq!(archive_tag(&repo, "feat"), Some(c2));
+        assert_eq!(s.config_left.len(), 1, "{s:#?}");
+        assert!(
+            s.config_left[0].starts_with("la configuración de feat no se pudo quitar: "),
+            "{s:#?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_named_branch_without_archive_goes_and_leaves_no_tag() {
         let (dir, repo, _c2) = feat_off_main("archive-off");
@@ -3143,7 +3191,7 @@ mod tests {
                 let got = archive_then_delete(&repo, &common, name, c1, archive);
                 assert_eq!(
                     got,
-                    Ok(archive.then(|| format!("archive/{name}"))),
+                    Ok((archive.then(|| format!("archive/{name}")), None)),
                     "{way} {name}"
                 );
                 assert!(!exists(&repo, name), "{way} {name}: the branch is gone");

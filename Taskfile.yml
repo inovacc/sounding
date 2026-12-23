@@ -86,6 +86,11 @@ tasks:
     cmds:
       - npm run typecheck --prefix ui
 
+  ui:test:
+    desc: Tests of the window's own logic (node --test over ui/test)
+    cmds:
+      - node --test ui/test/*.test.ts {{.CLI_ARGS}}
+
   ui:build:
     desc: Build the window's sources into ui/dist (tsc -b, then vite build)
     cmds:

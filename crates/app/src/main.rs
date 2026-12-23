@@ -223,7 +223,7 @@ fn check_repository_folders(
         }
         if !plain_windows_folder(folder) {
             return Err(format!(
-                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, como D:\\repos, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
+                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
             ));
         }
         let steps: Vec<&str> = folder[3..]
@@ -895,7 +895,7 @@ impl Drop for OrganizeBusy {
 async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organize::Plan, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
-        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+        return Err("Indica la carpeta destino.".to_owned());
     }
     let db = state.index_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -918,7 +918,7 @@ async fn organize_apply(
 ) -> Result<organize::Outcome, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
-        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+        return Err("Indica la carpeta destino.".to_owned());
     }
     let busy = OrganizeBusy::take()?;
     let db = state.index_path.clone();

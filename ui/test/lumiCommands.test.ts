@@ -36,7 +36,7 @@ test("no name or alias twice; no usage asks for a secret (R-13.32)", () => {
 });
 
 test("R-13.33: the list follows a lone /word and closes on anything else", () => {
-  assert.deepEqual(listFor("/").map((c) => c.name), ["help", "new", "setup", "repos", "repo", "organize", "worktrees", "worktree"]);
+  assert.deepEqual(listFor("/").map((c) => c.name), ["help", "new", "setup", "doctor", "repos", "repo", "org", "organize", "worktrees", "worktree", "links"]);
   assert.deepEqual(listFor("/con").map((c) => c.name), ["setup"]);
   assert.deepEqual(listFor("/help ").map((c) => c.name), []);
   assert.deepEqual(listFor("hola").map((c) => c.name), []);
