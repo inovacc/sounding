@@ -2849,6 +2849,88 @@ fn a_source_is_not_releasable_while_its_target_has_the_history_cut() {
     );
 }
 
+/// Copies a folder with everything in it, `.git` included.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for e in fs::read_dir(from).expect("dir").flatten() {
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).expect("copy");
+        }
+    }
+}
+
+/// BUG-189 without the mark: the target is cut two below its tip and nothing says so.
+#[test]
+fn a_source_is_not_releasable_while_its_target_is_cut_without_a_mark() {
+    let src = scratch("unmarked189-src");
+    let dest = scratch("unmarked189-dest");
+    let dir = src.join("whole");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    commit(&r, &dir, "a.txt", "1\n", 1_000);
+    let c2 = commit(&r, &dir, "b.txt", "2\n", 2_000);
+    commit(&r, &dir, "c.txt", "3\n", 3_000);
+    commit(&r, &dir, "d.txt", "4\n", 4_000);
+    drop(r);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    // loose objects, so that one of them can be taken away
+    copy_tree(&dir, &target);
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "a whole target: {rel:#?}");
+
+    remove_object(&target, c2);
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing[0].contains("tiene la historia recortada")
+            && rel.repos[0].missing[0].contains("git fetch --refetch origin"),
+        "{rel:#?}"
+    );
+}
+
+/// BUG-188: a source cut without a mark is indexed now, so apply meets it: the branch without its history is named
+/// and not brought, and the source is not released.
+#[test]
+fn a_source_cut_without_a_mark_brings_its_whole_branches_and_names_the_other() {
+    let src = scratch("cutsrc188-src");
+    let dest = scratch("cutsrc188-dest");
+    let dir = src.join("whole");
+    let (r, c) = chain(&dir);
+    let cut = r.head().expect("head").name().expect("name").to_owned();
+    drop(r);
+    remove_object(&dir, c[1]);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    assert!(idx.unreadable().expect("unreadable").is_empty());
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Create, "{p:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.starts_with(&cut) && n.contains("no tiene toda su historia")),
+        "{out:#?}"
+    );
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    assert_eq!(
+        branches(&Repository::open(&target).expect("open target")),
+        vec!["side".to_owned()]
+    );
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+}
+
 /// BUG-190: a repository in its place is source and target at once; its uncommitted work is already there.
 #[test]
 fn a_repository_in_its_place_gets_no_branch_of_its_own_uncommitted_work() {

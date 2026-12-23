@@ -2133,6 +2133,7 @@ mod tests {
                 })
                 .collect(),
             commits_truncated: false,
+            cut_points: 0,
             origin: None,
             root_commit: None,
             dirty_count: None,

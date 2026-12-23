@@ -8,6 +8,7 @@
 mod diff;
 mod search;
 
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -678,10 +679,12 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
     };
 
     let refs = read_refs(&repo)?;
+    let mut cut_count = 0;
     let (files, commits, commits_truncated) = match &head {
         Some(id) => {
             let oid = Oid::from_str(id)?;
-            let (commits, truncated) = read_commits(&repo, limits.max_commits)?;
+            let (commits, truncated, cut) = read_history(&repo, oid, limits.max_commits)?;
+            cut_count = cut;
             (read_files(&repo, oid)?, commits, truncated)
         }
         None => (Vec::new(), Vec::new(), false),
@@ -703,6 +706,7 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         linked_worktree: repo.is_worktree(),
         commits,
         commits_truncated,
+        cut_points: cut_count,
     })
 }
 
@@ -775,6 +779,139 @@ fn read_refs(repo: &Repository) -> Result<Vec<RefInfo>, GitError> {
     Ok(out)
 }
 
+/// The commits from HEAD (at most `max`), whether the list stops before the root, and at how many commits the history
+/// stops at a parent that is not there. libgit2's walk fails at such a parent; only then is the history read by a walk
+/// of our own, so a whole history pays nothing for it.
+fn read_history(
+    repo: &Repository,
+    head: Oid,
+    max: usize,
+) -> Result<(Vec<CommitInfo>, bool, usize), GitError> {
+    match read_commits(repo, max) {
+        Ok((commits, truncated)) => Ok((commits, truncated, 0)),
+        Err(GitError::Git(e)) if e.code() == ErrorCode::NotFound => Ok((
+            read_cut_commits(repo, head, max)?,
+            true,
+            cut_points(repo, &[head])?.len(),
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// The commits reachable from `head` through the parents that are there, newest first by committer time (ties by id),
+/// each once, at most `max`.
+///
+/// # Errors
+/// Fails when `head` is not there, or a commit cannot be read for any other reason than being missing.
+fn read_cut_commits(repo: &Repository, head: Oid, max: usize) -> Result<Vec<CommitInfo>, GitError> {
+    let boundary: HashSet<Oid> = shallow_boundary(repo).into_iter().collect();
+    let first = repo.find_commit(head)?;
+    let mut seen = HashSet::from([head]);
+    let mut queue = BinaryHeap::from([(first.committer().when().seconds(), head)]);
+    let mut waiting = HashMap::from([(head, first)]);
+    let mut out = Vec::new();
+    while out.len() < max {
+        let Some((_, id)) = queue.pop() else { break };
+        let Some(commit) = waiting.remove(&id) else {
+            continue;
+        };
+        out.push(commit_info(&commit));
+        if boundary.contains(&id) {
+            continue;
+        }
+        for parent in commit.parent_ids() {
+            if seen.insert(parent)
+                && let Some(found) = present(repo, parent)?
+            {
+                queue.push((found.committer().when().seconds(), parent));
+                waiting.insert(parent, found);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The commit `id`, or `None` when it is not in the repository.
+fn present(repo: &Repository, id: Oid) -> Result<Option<git2::Commit<'_>>, GitError> {
+    match repo.find_commit(id) {
+        Ok(commit) => Ok(Some(commit)),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The commits where a shallow repository's history is marked to stop: the `shallow` file of its common git directory.
+#[must_use]
+pub fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
+    fs::read_to_string(repo.commondir().join("shallow"))
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| Oid::from_str(l.trim()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The commits at which the history under `tips` stops without git's mark: each commit reachable from them that names
+/// a parent that is not in the repository. A boundary of a shallow clone is marked, so it is not one of them. Sorted,
+/// each once. A tip that is not there reaches nothing.
+///
+/// # Errors
+/// Fails when a commit cannot be read for any other reason than being missing.
+pub fn cut_points(repo: &Repository, tips: &[Oid]) -> Result<Vec<Oid>, GitError> {
+    let boundary: HashSet<Oid> = shallow_boundary(repo).into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut missing = HashSet::new();
+    let mut stack = Vec::new();
+    for tip in tips {
+        if seen.insert(*tip) {
+            match present(repo, *tip)? {
+                Some(commit) => stack.push(commit),
+                None => {
+                    missing.insert(*tip);
+                }
+            }
+        }
+    }
+    let mut cut = Vec::new();
+    while let Some(commit) = stack.pop() {
+        // libgit2 gives a marked boundary no parents, except in a linked worktree, where it does not read the mark
+        if boundary.contains(&commit.id()) {
+            continue;
+        }
+        let mut lacks = false;
+        for parent in commit.parent_ids() {
+            if seen.insert(parent) {
+                match present(repo, parent)? {
+                    Some(found) => stack.push(found),
+                    None => {
+                        missing.insert(parent);
+                    }
+                }
+            }
+            lacks |= missing.contains(&parent);
+        }
+        if lacks {
+            cut.push(commit.id());
+        }
+    }
+    cut.sort_unstable();
+    Ok(cut)
+}
+
+fn commit_info(c: &git2::Commit<'_>) -> CommitInfo {
+    let author = c.author();
+    CommitInfo {
+        id: c.id().to_string(),
+        parents: c.parent_ids().map(|p| p.to_string()).collect(),
+        author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
+        author_email: String::from_utf8_lossy(author.email_bytes()).into_owned(),
+        author_time: author.when().seconds(),
+        committer_time: c.committer().when().seconds(),
+        summary: String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned(),
+    }
+}
+
 fn read_commits(repo: &Repository, max: usize) -> Result<(Vec<CommitInfo>, bool), GitError> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
@@ -784,17 +921,7 @@ fn read_commits(repo: &Repository, max: usize) -> Result<(Vec<CommitInfo>, bool)
         if out.len() == max {
             return Ok((out, true));
         }
-        let c = repo.find_commit(oid?)?;
-        let author = c.author();
-        out.push(CommitInfo {
-            id: c.id().to_string(),
-            parents: c.parent_ids().map(|p| p.to_string()).collect(),
-            author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
-            author_email: String::from_utf8_lossy(author.email_bytes()).into_owned(),
-            author_time: author.when().seconds(),
-            committer_time: c.committer().when().seconds(),
-            summary: String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned(),
-        });
+        out.push(commit_info(&repo.find_commit(oid?)?));
     }
     Ok((out, false))
 }
@@ -1067,6 +1194,107 @@ mod tests {
         );
         let whole = snapshot(&dir, ScanLimits::default()).expect("snapshot");
         assert!(whole.root_commit.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Removes the loose object `id`; git writes them read-only.
+    fn remove_object(dir: &Path, id: &str) {
+        let path = dir
+            .join(".git")
+            .join("objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        let mut perm = fs::metadata(&path).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&path, perm).expect("perm");
+        fs::remove_file(path).expect("remove object");
+    }
+
+    fn three_commits(name: &str) -> (PathBuf, Vec<String>) {
+        let dir = scratch(name);
+        let repo = Repository::init(&dir).expect("init");
+        let ids = (0..3)
+            .map(|n| {
+                fs::write(dir.join("a.txt"), format!("{n}\n")).expect("write");
+                commit_all(&repo, "step")
+            })
+            .collect();
+        (dir, ids)
+    }
+
+    #[test]
+    fn a_history_cut_without_a_mark_is_read_down_to_the_cut() {
+        let (dir, ids) = three_commits("unmarked");
+        remove_object(&dir, &ids[0]);
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        let read: Vec<&str> = snap.commits.iter().map(|c| c.id.as_str()).collect();
+        // the three share a second or not: the child is always reached before its parent
+        assert_eq!(read, [ids[2].as_str(), ids[1].as_str()]);
+        assert_eq!(snap.cut_points, 1);
+        assert!(snap.commits_truncated);
+        assert_eq!(snap.root_commit, None);
+
+        let limited = snapshot(&dir, ScanLimits { max_commits: 1 }).expect("snapshot");
+        assert_eq!(limited.commits.len(), 1);
+        assert_eq!(limited.cut_points, 1, "counted beyond the limit");
+        assert!(limited.commits_truncated);
+
+        remove_object(&dir, &ids[2]);
+        assert!(
+            snapshot(&dir, ScanLimits::default()).is_err(),
+            "HEAD's own commit is missing"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_merge_with_one_parent_missing_follows_the_other() {
+        let (dir, ids) = three_commits("merge-cut");
+        let repo = Repository::open(&dir).expect("open");
+        let tree = repo
+            .find_commit(Oid::from_str(&ids[2]).expect("oid"))
+            .and_then(|c| c.tree())
+            .expect("tree");
+        let gone = repo
+            .commit(None, &sig(), &sig(), "gone", &tree, &[])
+            .expect("gone");
+        let kept = repo
+            .find_commit(Oid::from_str(&ids[2]).expect("oid"))
+            .expect("kept");
+        let side = repo.find_commit(gone).expect("side");
+        let merge = repo
+            .commit(
+                Some("HEAD"),
+                &sig(),
+                &sig(),
+                "merge",
+                &tree,
+                &[&kept, &side],
+            )
+            .expect("merge");
+        drop((side, kept, tree));
+        drop(repo);
+        remove_object(&dir, &gone.to_string());
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.commits.len(), 4, "the merge and the three under it");
+        assert_eq!(snap.cut_points, 1);
+        let repo = Repository::open(&dir).expect("open");
+        assert_eq!(cut_points(&repo, &[merge]).expect("cut"), [merge]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_marked_shallow_history_has_no_cut_points() {
+        let (dir, ids) = three_commits("marked");
+        fs::write(dir.join(".git").join("shallow"), format!("{}\n", ids[1])).expect("shallow");
+        remove_object(&dir, &ids[0]);
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.cut_points, 0);
+        assert_eq!(snap.commits.len(), 2);
+        let repo = Repository::open(&dir).expect("open");
+        let head = Oid::from_str(&ids[2]).expect("oid");
+        assert!(cut_points(&repo, &[head]).expect("cut").is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::{ObjectType, Repository, StatusOptions};
+use git2::{ObjectType, Oid, Repository, StatusOptions};
 use index::Index;
 use serde::Serialize;
 
@@ -256,9 +256,9 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
     if r.state == RepoState::Kept
         && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
         && let Ok(holder) = git::open_repository(Path::new(target))
-        && (holder.is_shallow() || is_partial(&holder))
         && let Ok(copy) = git::open_repository(Path::new(root))
         && let Some(line) = cut_line(&copy, &holder, Path::new(target))
+            .or_else(|| unmarked_cut_line(&copy, &holder, Path::new(target)))
     {
         r.state = RepoState::Missing;
         r.missing.push(line);
@@ -287,18 +287,57 @@ pub(crate) fn cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Opt
     if !holder.is_shallow() {
         return None;
     }
-    let boundary = crate::apply::shallow_boundary(holder);
+    let boundary = git::shallow_boundary(holder);
     let cut = boundary.is_empty()
         || boundary.iter().any(|b| {
             copy.find_commit(*b)
-                .is_ok_and(|c| c.parent_ids().any(|p| copy.find_commit(p).is_ok()))
+                .is_ok_and(|c| has_any(copy, c.parent_ids()))
         });
-    cut.then(|| {
-        format!(
-            "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `git fetch --unshallow` allí la trae de su origin",
-            at.display()
-        )
-    })
+    cut.then(|| history_cut(at, "git fetch --unshallow"))
+}
+
+/// [`cut_line`] for a history that stops without git's mark: a commit under a reference or `HEAD` of `holder` names a
+/// parent that is not there, and the copy has it. A holder that cannot be walked for another reason counts as cut.
+/// Not asked by `keep`, whose walk of such a holder fails, so the copy waits.
+fn unmarked_cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Option<String> {
+    let cut = lacks_what_copy_has(copy, holder).unwrap_or(true);
+    // `--unshallow` is refused on a repository without the mark
+    cut.then(|| history_cut(at, "git fetch --refetch origin"))
+}
+
+/// Whether `copy` has a parent that `holder` names under its references or `HEAD` and lacks.
+fn lacks_what_copy_has(copy: &Repository, holder: &Repository) -> Result<bool, git::GitError> {
+    let mut tips = Vec::new();
+    for reference in holder.references()? {
+        if let Ok(commit) = reference?.peel_to_commit() {
+            tips.push(commit.id());
+        }
+    }
+    if let Ok(head) = holder.head().and_then(|h| h.peel_to_commit()) {
+        tips.push(head.id());
+    }
+    for point in git::cut_points(holder, &tips)? {
+        let commit = holder.find_commit(point)?;
+        let missing = commit
+            .parent_ids()
+            .filter(|p| holder.find_commit(*p).is_err());
+        if has_any(copy, missing) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `copy` has one of `commits`.
+fn has_any(copy: &Repository, mut commits: impl Iterator<Item = Oid>) -> bool {
+    commits.any(|c| copy.find_commit(c).is_ok())
+}
+
+fn history_cut(at: &Path, command: &str) -> String {
+    format!(
+        "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `{command}` allí la trae de su origin",
+        at.display()
+    )
 }
 
 /// A clone made with `--filter`: git fetches its missing objects from the remote marked as promisor.

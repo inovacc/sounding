@@ -778,24 +778,13 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
     carry_shallow(src, dst)
 }
 
-/// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
-pub(crate) fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
-    fs::read_to_string(repo.commondir().join("shallow"))
-        .map(|s| {
-            s.lines()
-                .filter_map(|l| Oid::from_str(l.trim()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The boundary commits of a shallow `src` that `dst` holds but does not mark as its own boundary.
 fn shallow_unmarked(src: &Repository, dst: &Repository) -> Vec<Oid> {
     if !src.is_shallow() {
         return Vec::new();
     }
-    let marked = shallow_boundary(dst);
-    shallow_boundary(src)
+    let marked = git::shallow_boundary(dst);
+    git::shallow_boundary(src)
         .into_iter()
         .filter(|o| !marked.contains(o) && dst.find_commit(*o).is_ok())
         .collect()
@@ -810,7 +799,7 @@ fn carry_shallow(src: &Repository, dst: &Repository) -> Result<(), Stop> {
     if add.is_empty() {
         return Ok(());
     }
-    let mut all = shallow_boundary(dst);
+    let mut all = git::shallow_boundary(dst);
     all.extend(add);
     all.sort();
     let text: String = all.iter().map(|o| format!("{o}\n")).collect();

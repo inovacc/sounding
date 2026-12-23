@@ -93,8 +93,11 @@ pub struct RepoSnapshot {
     pub files: Vec<FileEntry>,
     /// Commits reachable from HEAD, newest first, capped by the scan limit.
     pub commits: Vec<CommitInfo>,
-    /// True when the commit walk stopped at the limit before reaching the root.
+    /// True when the commit list stops before the root: at the scan limit, or at a parent that is not there.
     pub commits_truncated: bool,
+    /// How many commits reachable from HEAD name a parent that is not in the repository; 0 for a whole history and
+    /// for a shallow one that git marks.
+    pub cut_points: usize,
     /// URL of the `origin` remote exactly as configured; `None` when there is no `origin`.
     /// It is raw: it may carry credentials, so it is never printed as is (see [`origin::normalize_origin`]).
     pub origin: Option<String>,

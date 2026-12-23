@@ -1354,6 +1354,55 @@ fn a_full_copy_waits_while_its_home_has_the_history_cut() {
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
 }
 
+/// Copies a folder with everything in it, `.git` included: the objects stay loose.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for e in fs::read_dir(from).expect("dir").flatten() {
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).expect("copy");
+        }
+    }
+}
+
+/// BUG-189 without the mark: the walk of the home fails, so it holds nothing for the copy.
+#[test]
+fn a_full_copy_waits_while_its_home_is_cut_without_a_mark() {
+    let src = scratch("keep-unmarked-src");
+    let dest = scratch("keep-unmarked-dest");
+    let copy = src.join("cut");
+    let r = repo_at(&copy, 400);
+    commit(&r, &copy, "second.txt", NOW - 390 * DAY);
+    let second = r.head().expect("head").target().expect("second");
+    commit(&r, &copy, "third.txt", NOW - 385 * DAY);
+    commit(&r, &copy, "fourth.txt", NOW - 380 * DAY);
+    drop(r);
+    let home = dest.join("o").join("cut");
+    copy_tree(&copy, &home);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    let hex = second.to_string();
+    let object = home
+        .join(".git")
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let mut perm = fs::metadata(&object).expect("meta").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    fs::set_permissions(&object, perm).expect("perm");
+    fs::remove_file(object).expect("remove object");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    assert!(copy.join(".git").exists(), "nothing was deleted");
+}
+
 /// BUG-189: a home cloned with `--filter` has the commits and not every file of them.
 #[test]
 fn a_copy_waits_while_its_home_is_a_partial_clone() {
