@@ -9,8 +9,8 @@
 * **Seen on 2026-12-23.** On scratch copies of `pi-hole\tre`, `git fetch --refetch origin` and a boundary in
   `.git\shallow` followed by `git fetch --unshallow origin` both end with the whole log (182 lines), and
   `--unshallow` removes the mark.
-* **Trade-off of 1.3.** Marking first and fetching after leaves an honest repository when origin is gone, but cuts every
-  parent of the commit it names: hence decision 2.
+* **The act for BUG-188 (a).** Out of the plan after the review: it writes to repositories the app only reads, which needs the
+  operator's word (decision 1).
 * **Trade-off of 3.1.** A list of organizations with their purpose would be exact and would go stale. The words the
   projects use about themselves are read every time.
 * **Left out.** A search by similar lines instead of equal ones (4.1), a repair of the 9 other unreadable folders, a
