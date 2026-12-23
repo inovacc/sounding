@@ -2848,3 +2848,44 @@ fn a_source_is_not_releasable_while_its_target_has_the_history_cut() {
         "{rel:#?}"
     );
 }
+
+/// BUG-190: a repository in its place is source and target at once; its uncommitted work is already there.
+#[test]
+fn a_repository_in_its_place_gets_no_branch_of_its_own_uncommitted_work() {
+    let dest = scratch("own190-dest");
+    let home = dest.join("me").join("tool");
+    fs::create_dir_all(&home).expect("mkdir");
+    let r = Repository::init(&home).expect("init");
+    commit(&r, &home, "a.txt", "1\n", 1_000);
+    r.remote("origin", "https://github.com/me/tool")
+        .expect("remote");
+    fs::write(home.join("new.txt"), "mine\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    assert_eq!(p.items[0].action, Action::Present, "{:#?}", p.items[0]);
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+
+    // the work of another copy of it still comes
+    let src = scratch("own190-src");
+    let copy = src.join("tool");
+    drop(Repository::clone(&home.to_string_lossy(), &copy).expect("clone"));
+    let c = Repository::open(&copy).expect("open");
+    c.remote_set_url("origin", "https://github.com/me/tool")
+        .expect("remote");
+    fs::write(copy.join("other.txt"), "theirs\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{:#?}", p.items[0]);
+    assert_eq!(p.items[0].branches.len(), 1, "{:#?}", p.items[0]);
+    assert!(
+        organize_same(&p.items[0].branches[0].source, &copy),
+        "{:#?}",
+        p.items[0]
+    );
+}
+
+fn organize_same(a: &str, b: &Path) -> bool {
+    a.replace('/', "\\").to_lowercase() == b.to_string_lossy().replace('/', "\\").to_lowercase()
+}

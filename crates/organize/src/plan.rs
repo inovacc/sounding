@@ -967,6 +967,16 @@ impl DestRepo {
         })
     }
 
+    /// The target is the repository at `root` itself.
+    fn is_at(&self, root: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo
+                .workdir()
+                .is_some_and(|w| same(&w.to_string_lossy(), root)),
+            Backend::Reftable(_) => false,
+        }
+    }
+
     /// The refs are reftable: libgit2 cannot write them, and uncommitted work is not brought in.
     fn is_reftable(&self) -> bool {
         matches!(self.backend, Backend::Reftable(_))
@@ -1236,6 +1246,10 @@ fn wip_add(
     notes: &mut Vec<String>,
 ) -> Option<BranchAdd> {
     if !row.dirty_count.is_some_and(|n| n > 0) {
+        return None;
+    }
+    // BUG-190: a repository already in its place holds its own work where the person left it
+    if dest.is_some_and(|d| d.is_at(&row.root)) {
         return None;
     }
     if dest.is_some_and(DestRepo::is_reftable) {
