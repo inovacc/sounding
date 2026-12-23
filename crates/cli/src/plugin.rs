@@ -195,6 +195,8 @@ fn status_line(s: &aihost::Status) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     fn status(present: bool, manifest: bool, version: Option<&str>) -> aihost::Status {
