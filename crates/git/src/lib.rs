@@ -218,7 +218,7 @@ pub fn diagnose(root: &Path) -> Unreadable {
     } else {
         out(
             UnreadableState::BrokenRefs,
-            "objects exist but HEAD does not resolve",
+            "objects exist but HEAD, or the history under it, cannot be read",
             objects,
         )
     }

@@ -1760,6 +1760,292 @@ fn walk_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+// ---- BUG-180: a source already broken when it is scanned ----
+
+/// The default branch with two commits, `side` on the first, and `HEAD` detached on a third commit whose object is
+/// removed, so a scan cannot read the folder. Returns the default branch's name and the three commits.
+fn detached_on_nothing(dir: &Path) -> (String, [git2::Oid; 3]) {
+    fs::create_dir_all(dir).expect("mkdir");
+    let r = Repository::init(dir).expect("init");
+    let c1 = commit(&r, dir, "a.txt", "1\n", 1_000);
+    let c2 = commit(&r, dir, "b.txt", "2\n", 2_000);
+    let main = r.head().expect("h").shorthand().expect("name").to_owned();
+    r.branch("side", &r.find_commit(c1).expect("c1"), false)
+        .expect("side");
+    r.set_head_detached(c2).expect("detach");
+    let c3 = commit(&r, dir, "c.txt", "3\n", 3_000);
+    drop(r);
+    remove_object(dir, c3);
+    (main, [c1, c2, c3])
+}
+
+#[test]
+fn a_source_found_broken_brings_its_complete_branches_and_names_its_head() {
+    let src = scratch("broken180-src");
+    let dest = scratch("broken180-dest");
+    let dir = src.join("broken");
+    let (main, c) = detached_on_nothing(&dir);
+    let before = dot_git_snapshot(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    let item = &p.items[0];
+    assert_eq!(
+        (item.action, item.class),
+        (Action::Create, organize::Class::Recoverable),
+        "{item:#?}"
+    );
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let repo = Repository::open(&target).expect("open target");
+    let mut wanted = vec![main.clone(), "side".to_owned()];
+    wanted.sort();
+    assert_eq!(branches(&repo), wanted);
+    assert_eq!(
+        repo.find_reference(&format!("refs/heads/{main}"))
+            .expect("main")
+            .target(),
+        Some(c[1])
+    );
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("HEAD de ")),
+        "{out:#?}"
+    );
+    assert!(
+        out.projects[0]
+            .notes
+            .iter()
+            .any(|n| n.contains("no se trae")),
+        "{out:#?}"
+    );
+    assert_eq!(dot_git_snapshot(&dir), before, "the source was not written");
+
+    let again = plan(&idx, &dest).expect("plan");
+    assert_eq!(
+        (again.items[0].action, again.items[0].target.clone()),
+        (Action::Present, item.target.clone()),
+        "{again:#?}"
+    );
+}
+
+#[test]
+fn a_source_found_broken_with_a_broken_branch_names_it_too() {
+    let src = scratch("broken180-branch-src");
+    let dest = scratch("broken180-branch-dest");
+    let dir = src.join("broken");
+    let (_, c) = detached_on_nothing(&dir);
+    // `broken`: two commits on the first one; the lower of the two is removed
+    let r = Repository::open(&dir).expect("open");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(4_000, 0)).expect("sig");
+    let base = r.find_commit(c[0]).expect("c1");
+    let tree = base.tree().expect("tree");
+    let gap = r
+        .commit(None, &sig, &sig, "gap", &tree, &[&base])
+        .expect("gap");
+    let tip = r
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "tip",
+            &tree,
+            &[&r.find_commit(gap).expect("gap")],
+        )
+        .expect("tip");
+    r.reference("refs/heads/broken", tip, false, "t")
+        .expect("ref");
+    drop(tree);
+    drop(base);
+    drop(r);
+    remove_object(&dir, gap);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let got = branches(&Repository::open(&target).expect("open target"));
+    assert!(
+        got.contains(&"side".to_owned()) && !got.contains(&"broken".to_owned()),
+        "{got:?}"
+    );
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("refs/heads/broken")),
+        "{out:#?}"
+    );
+
+    let again = plan(&idx, &dest).expect("plan");
+    let second = &again.items[0];
+    assert_eq!(
+        (second.action, second.target.clone()),
+        (Action::Present, item.target.clone()),
+        "{again:#?}"
+    );
+    assert!(
+        second.notes.iter().any(|n| n.contains("refs/heads/broken"))
+            && second.reason.contains("faltan 1"),
+        "{second:#?}"
+    );
+}
+
+#[test]
+fn a_source_found_broken_with_no_reference_is_not_planned_as_new() {
+    let src = scratch("broken180-noref-src");
+    let dest = scratch("broken180-noref-dest");
+    let dir = src.join("broken");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    let c1 = commit(&r, &dir, "a.txt", "1\n", 1_000);
+    let main = r.head().expect("h").shorthand().expect("name").to_owned();
+    r.set_head_detached(c1).expect("detach");
+    let c2 = commit(&r, &dir, "b.txt", "2\n", 2_000);
+    r.find_reference(&format!("refs/heads/{main}"))
+        .expect("main")
+        .delete()
+        .expect("delete");
+    drop(r);
+    remove_object(&dir, c2);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(
+        (item.action, item.target.as_deref()),
+        (Action::Recoverable, None),
+        "{item:#?}"
+    );
+    assert!(item.reason.contains("aún no se recupera"), "{item:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Skipped, "{out:#?}");
+    let left = walk_dirs(&dest);
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_source_that_stops_opening_between_plan_and_apply_leaves_no_target() {
+    let src = scratch("broken180-gone-src");
+    let dest = scratch("broken180-gone-dest");
+    let dir = src.join("broken");
+    detached_on_nothing(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    remove_any(&dir.join(".git").join("HEAD"));
+
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Failed, "{out:#?}");
+    assert!(!target.exists(), "{}", target.display());
+    let left = walk_dirs(&dest);
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_source_found_broken_with_no_whole_branch_is_not_tried_again_until_it_is_scanned() {
+    let src = scratch("broken180-nowhole-src");
+    let dest = scratch("broken180-nowhole-dest");
+    let dir = src.join("broken");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    let c1 = commit(&r, &dir, "a.txt", "1\n", 1_000);
+    let c2 = commit(&r, &dir, "b.txt", "2\n", 2_000);
+    r.set_head_detached(c2).expect("detach");
+    let c3 = commit(&r, &dir, "c.txt", "3\n", 3_000);
+    drop(r);
+    remove_object(&dir, c3);
+    remove_object(&dir, c1);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Failed, "{out:#?}");
+    assert!(!target.exists(), "{}", target.display());
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(
+        (
+            p.items[0].action,
+            p.items[0].class,
+            p.items[0].target.as_deref()
+        ),
+        (Action::Skip, organize::Class::IncompleteHistory, None),
+        "{p:#?}"
+    );
+
+    // the journal and the index count whole seconds
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Create, "{p:#?}");
+}
+
+#[test]
+fn a_linked_worktree_found_broken_is_not_planned_as_new() {
+    let main_dir = scratch("broken180-wt-main");
+    let src = scratch("broken180-wt-src");
+    let dest = scratch("broken180-wt-dest");
+    let main = Repository::init(&main_dir).expect("init");
+    let c1 = commit(&main, &main_dir, "a.txt", "1\n", 1_000);
+    let wt = src.join("wt");
+    main.worktree("wt", &wt, None).expect("worktree");
+    let linked = Repository::open(&wt).expect("open worktree");
+    linked.set_head_detached(c1).expect("detach");
+    let c2 = commit(&linked, &wt, "x.txt", "x\n", 2_000);
+    drop(linked);
+    drop(main);
+    remove_object(&main_dir, c2);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    let item = &p.items[0];
+    assert_eq!(
+        (item.action, item.target.as_deref()),
+        (Action::Recoverable, None),
+        "{item:#?}"
+    );
+    assert!(item.reason.contains("aún no se recupera"), "{item:#?}");
+}
+
+#[test]
+fn a_source_found_broken_with_files_is_not_releasable_after_its_branches_are_brought() {
+    let src = scratch("broken180-release-src");
+    let dest = scratch("broken180-release-dest");
+    detached_on_nothing(&src.join("broken"));
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.contains("árbol de trabajo")),
+        "{rel:#?}"
+    );
+}
+
 #[test]
 fn a_folder_is_releasable_only_when_the_destination_holds_all_of_it_and_nothing_lies_outside_a_repository()
  {
@@ -2453,4 +2739,153 @@ fn a_source_whose_folder_lost_its_git_tree_is_not_planned() {
         p.items
     );
     apply(&idx, &p, None, &mut no_events).expect("apply returns Ok");
+}
+
+#[test]
+fn a_source_indexed_before_it_broke_is_planned_once() {
+    let src = scratch("broken180-row-src");
+    let dest = scratch("broken180-row-dest");
+    let dir = src.join("broken");
+    let (r, c) = chain(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // it breaks after that scan, and a second scan records it as unreadable beside the row it already has
+    r.set_head_detached(c[2]).expect("detach");
+    let lost = commit(&r, &dir, "lost.txt", "x\n", 9_000);
+    drop(r);
+    remove_object(&dir, lost);
+    scan(&mut idx, &src);
+    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let placed: Vec<_> = p.items.iter().filter(|i| i.target.is_some()).collect();
+    assert_eq!(placed.len(), 1, "{p:#?}");
+}
+
+#[test]
+fn a_repository_found_broken_in_the_destination_is_not_copied_to_a_second_place() {
+    let dest = scratch("broken180-home-dest");
+    let dir = dest.join("acme").join("broken");
+    detached_on_nothing(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(
+        (item.action, item.target.as_deref()),
+        (Action::Recoverable, None),
+        "{item:#?}"
+    );
+}
+
+#[test]
+fn a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_broken_head() {
+    let src = scratch("broken180-history-src");
+    let dest = scratch("broken180-history-dest");
+    let dir = src.join("broken");
+    // HEAD on the third commit, the first one gone; `whole` is a branch of its own with all its history
+    let (r, c) = chain(&dir);
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(5_000, 0)).expect("sig");
+    let tree = r.find_commit(c[1]).expect("c2").tree().expect("tree");
+    let own = r.commit(None, &sig, &sig, "own", &tree, &[]).expect("own");
+    r.reference("refs/heads/whole", own, false, "t")
+        .expect("ref");
+    drop(tree);
+    drop(r);
+    remove_object(&dir, c[0]);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let item = &p.items[0];
+    assert_eq!(item.action, Action::Create, "{item:#?}");
+    assert!(
+        item.reason.contains("le falta parte de su historia"),
+        "{item:#?}"
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let target = PathBuf::from(item.target.as_deref().expect("target"));
+    assert_eq!(
+        branches(&Repository::open(&target).expect("open target")),
+        vec!["whole".to_owned()]
+    );
+    assert!(
+        !out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.contains("HEAD de ")),
+        "{out:#?}"
+    );
+}
+
+/// BUG-189: the target has the tip of the source and not what comes before it.
+#[test]
+fn a_source_is_not_releasable_while_its_target_has_the_history_cut() {
+    let src = scratch("cut189-src");
+    let dest = scratch("cut189-dest");
+    let dir = src.join("whole");
+    let (_, c) = chain(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "a whole target: {rel:#?}");
+
+    fs::write(target.join(".git").join("shallow"), format!("{}\n", c[2])).expect("shallow");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing[0].contains("tiene la historia recortada"),
+        "{rel:#?}"
+    );
+}
+
+/// BUG-190: a repository in its place is source and target at once; its uncommitted work is already there.
+#[test]
+fn a_repository_in_its_place_gets_no_branch_of_its_own_uncommitted_work() {
+    let dest = scratch("own190-dest");
+    let home = dest.join("me").join("tool");
+    fs::create_dir_all(&home).expect("mkdir");
+    let r = Repository::init(&home).expect("init");
+    commit(&r, &home, "a.txt", "1\n", 1_000);
+    r.remote("origin", "https://github.com/me/tool")
+        .expect("remote");
+    fs::write(home.join("new.txt"), "mine\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    assert_eq!(p.items[0].action, Action::Present, "{:#?}", p.items[0]);
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+
+    // the work of another copy of it still comes
+    let src = scratch("own190-src");
+    let copy = src.join("tool");
+    drop(Repository::clone(&home.to_string_lossy(), &copy).expect("clone"));
+    let c = Repository::open(&copy).expect("open");
+    c.remote_set_url("origin", "https://github.com/me/tool")
+        .expect("remote");
+    fs::write(copy.join("other.txt"), "theirs\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{:#?}", p.items[0]);
+    assert_eq!(p.items[0].branches.len(), 1, "{:#?}", p.items[0]);
+    assert!(
+        organize_same(&p.items[0].branches[0].source, &copy),
+        "{:#?}",
+        p.items[0]
+    );
+}
+
+fn organize_same(a: &str, b: &Path) -> bool {
+    a.replace('/', "\\").to_lowercase() == b.to_string_lossy().replace('/', "\\").to_lowercase()
 }
