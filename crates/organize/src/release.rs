@@ -256,11 +256,12 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
     if r.state == RepoState::Kept
         && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
         && let Ok(holder) = git::open_repository(Path::new(target))
-        && holder.is_shallow()
-        && git::open_repository(Path::new(root)).is_ok_and(|copy| history_cut(&copy, &holder))
+        && (holder.is_shallow() || is_partial(&holder))
+        && let Ok(copy) = git::open_repository(Path::new(root))
+        && let Some(line) = cut_line(&copy, &holder, Path::new(target))
     {
         r.state = RepoState::Missing;
-        r.missing.push(cut_line(Path::new(target)));
+        r.missing.push(line);
     }
     // branches of this copy an apply could not bring for their incomplete history: deleting it would lose them
     for add in item.unbringable.iter().filter(|a| same(&a.source, root)) {
@@ -273,27 +274,46 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
     Ok(r)
 }
 
-/// Whether `holder` lacks history that `copy` has although it holds the copy's tips (BUG-189): a shallow repository
-/// ends at its boundary commits, and the copy has what comes before one of them. A boundary that cannot be read counts
-/// as cut.
-pub(crate) fn history_cut(copy: &Repository, holder: &Repository) -> bool {
+/// Why `holder` (at `at`) does not hold `copy` although it may have its tips (BUG-189), or `None` when nothing of its
+/// history is cut: a shallow repository ends at its boundary commits, and the copy may have what comes before one; a
+/// partial clone has commits whose files stayed at its remote. A boundary that cannot be read counts as cut.
+pub(crate) fn cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Option<String> {
+    if is_partial(holder) {
+        return Some(format!(
+            "{} es un clon parcial: le faltan archivos de su historia, que esta copia puede tener",
+            at.display()
+        ));
+    }
     if !holder.is_shallow() {
-        return false;
+        return None;
     }
     let boundary = crate::apply::shallow_boundary(holder);
-    boundary.is_empty()
+    let cut = boundary.is_empty()
         || boundary.iter().any(|b| {
             copy.find_commit(*b)
                 .is_ok_and(|c| c.parent_ids().any(|p| copy.find_commit(p).is_ok()))
-        })
+        });
+    cut.then(|| {
+        format!(
+            "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `git fetch --unshallow` allí la trae de su origin",
+            at.display()
+        )
+    })
 }
 
-/// The line that names a holder [`history_cut`] refused, with what completes it.
-pub(crate) fn cut_line(holder: &Path) -> String {
-    format!(
-        "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `git fetch --unshallow` allí la trae de su origin",
-        holder.display()
-    )
+/// A clone made with `--filter`: git fetches its missing objects from the remote marked as promisor.
+fn is_partial(repo: &Repository) -> bool {
+    let Ok(config) = repo.config() else {
+        return false;
+    };
+    config.get_string("extensions.partialclone").is_ok()
+        || repo.remotes().is_ok_and(|names| {
+            names.iter().flatten().any(|n| {
+                config
+                    .get_bool(&format!("remote.{n}.promisor"))
+                    .unwrap_or(false)
+            })
+        })
 }
 
 /// What deleting a recoverable source would lose although `target` holds what apply brought from it: its working tree,

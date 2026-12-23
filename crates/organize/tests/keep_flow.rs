@@ -692,6 +692,7 @@ fn every_reason_keep_writes_has_a_kind() {
         r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)",
         r"no se pudo leer Cargo.toml de D:\repos\dentro de \A",
         r"D:\repos\dentro de \A tiene la historia recortada y le falta la anterior",
+        r"D:\repos\dentro de \A es un clon parcial: le faltan archivos de su historia",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
@@ -1351,4 +1352,32 @@ fn a_full_copy_waits_while_its_home_has_the_history_cut() {
     fs::write(copy.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
     let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
+}
+
+/// BUG-189: a home cloned with `--filter` has the commits and not every file of them.
+#[test]
+fn a_copy_waits_while_its_home_is_a_partial_clone() {
+    let src = scratch("keep-partial-src");
+    let dest = scratch("keep-partial-dest");
+    let copy = idle_held_copy(&src, &dest, "partial");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    // what `git clone --filter=blob:none` leaves in the configuration
+    let home = Repository::open(dest.join("o").join("partial")).expect("open");
+    home.config()
+        .and_then(|mut c| c.set_bool("remote.origin.promisor", true))
+        .expect("config");
+    drop(home);
+    let k = organize::keep_at(&idx, &dest, &src, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let why = why_of(&k, &copy);
+    assert!(
+        why.iter().any(|w| w.contains("es un clon parcial")),
+        "{why:?}"
+    );
+    assert!(copy.join(".git").exists(), "nothing was deleted");
 }
