@@ -735,14 +735,20 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
 /// `sounding sessions`.
 ///
 /// # Errors
-/// Fails when the running processes cannot be read, a name or a harness is not valid, a session does not exist, the
-/// menu is needed and there is no terminal, or a tab cannot be opened.
+/// Fails when a name or a harness is not valid, a session does not exist, the menu is needed and there is no
+/// terminal, a tab cannot be opened, or an action that says or opens sessions cannot read the running processes.
 pub fn run(idx: &Index, action: Action) -> Result<String> {
     let mut all = load(idx)?;
     // Every command records which saved sessions are open now: after a restart, `restore` reads that record.
-    let open_now = open_sessions()?;
-    if note_open(&mut all, &open_now, now_secs()) {
-        store(idx, &all)?;
+    // Without the list there is nothing to record; only the actions that need it fail.
+    let open_now = open_sessions();
+    match &open_now {
+        Ok(open) => {
+            if note_open(&mut all, open, now_secs()) {
+                store(idx, &all)?;
+            }
+        }
+        Err(e) => eprintln!("aviso: {e:#}"),
     }
     match action {
         Action::List { json } => {
@@ -874,6 +880,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             shell,
             hours,
         } => {
+            let open_now = open_now?;
             if !SHELLS.contains(&shell.as_str()) {
                 bail!("shell «{shell}»: usa powershell o cmd");
             }
