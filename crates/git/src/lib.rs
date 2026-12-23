@@ -6,6 +6,7 @@
 //! so a path outside an authorized root is never reached by walking upward.
 
 mod diff;
+pub mod reftable;
 mod search;
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -19,6 +20,7 @@ use domain::{
     CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo, Unreadable, UnreadableState,
 };
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
+use github::git::hash::HashAlgo;
 pub use search::{
     BlobText, Location, PatternReport, SearchLimits, SearchReport, SearchRequest, read_texts,
     search_literals,
@@ -649,12 +651,23 @@ fn is_searchable_text(path: &str) -> bool {
 }
 
 /// Reads HEAD, references, the HEAD tree's files and up to
-/// `limits.max_commits` commits reachable from HEAD.
+/// `limits.max_commits` commits reachable from HEAD. A repository whose refs are
+/// a reftable is read through [`reftable`]; its changes and stashes are unknown.
 ///
 /// # Errors
 /// Fails when `path` is not a repository or its object database cannot be read.
 pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitError> {
-    let mut repo = open(path)?;
+    let mut repo = match open(path) {
+        Ok(repo) => repo,
+        Err(refused) => {
+            // libgit2 cannot open a reftable repository; libgit2 and this crate's ids are SHA-1
+            let root = canonical_root(path)?;
+            return match reftable::open(&root).filter(|r| r.odb.algo == HashAlgo::Sha1) {
+                Some(repo) => reftable::snapshot(&repo, root, limits),
+                None => Err(refused),
+            };
+        }
+    };
     // a gitdir opened directly whose config says `bare = false` (or says nothing, as git's test fixtures `simple.git`
     // and gitea's `repo_external_tracker.git` do) gets its parent as a working tree from libgit2; the repository is
     // the folder itself, never the folder that holds it (2026-11-14, .scripts/83-D: `cli\git\fixtures`, `org26`)
@@ -702,7 +715,7 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         // keeps it unknown instead of calling the copy clean.
         dirty_count: diff::dirty_count(&repo).ok(),
         dirty_hash: diff::dirty_hash(&repo).ok().flatten(),
-        stashes: read_stashes(&mut repo)?,
+        stashes: Some(read_stashes(&mut repo)?),
         linked_worktree: repo.is_worktree(),
         commits,
         commits_truncated,
@@ -1123,14 +1136,11 @@ mod tests {
             Some(status.files.len() as u32),
             "the count is what `sounding status` lists"
         );
-        assert_eq!(snap.stash_count(), 1);
-        assert_eq!(snap.stashes[0].index, 0);
-        assert!(
-            snap.stashes[0].message.contains("wip one"),
-            "{:?}",
-            snap.stashes[0]
-        );
-        assert_eq!(snap.stashes[0].oid.len(), 40);
+        assert_eq!(snap.stash_count(), Some(1));
+        let stashes = snap.stashes.as_deref().expect("stashes");
+        assert_eq!(stashes[0].index, 0);
+        assert!(stashes[0].message.contains("wip one"), "{:?}", stashes[0]);
+        assert_eq!(stashes[0].oid.len(), 40);
         assert_eq!(
             dot_git_bytes(&dir),
             before,
@@ -1173,7 +1183,7 @@ mod tests {
         let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
         assert_eq!(snap.origin, None);
         assert_eq!(snap.dirty_count, Some(0));
-        assert_eq!(snap.stash_count(), 0);
+        assert_eq!(snap.stash_count(), Some(0));
         assert!(snap.root_commit.is_some());
         let _ = fs::remove_dir_all(dir);
     }

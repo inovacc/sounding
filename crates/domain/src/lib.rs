@@ -111,8 +111,8 @@ pub struct RepoSnapshot {
     /// two copies exactly when they hold the same changes; independent of the path they live at. `None` when the tree
     /// is clean or could not be read.
     pub dirty_hash: Option<String>,
-    /// The stash, newest first.
-    pub stashes: Vec<StashInfo>,
+    /// The stash, newest first. `None` when it could not be read (a reftable repository): unknown, never "none".
+    pub stashes: Option<Vec<StashInfo>>,
     /// A linked worktree (`git worktree add`): its `.git` is a file pointing into another repository's gitdir.
     pub linked_worktree: bool,
 }
@@ -176,8 +176,11 @@ pub struct Unreadable {
 }
 
 impl RepoSnapshot {
-    pub fn stash_count(&self) -> u32 {
-        u32::try_from(self.stashes.len()).unwrap_or(u32::MAX)
+    /// How many stashes there are; `None` when they could not be read.
+    pub fn stash_count(&self) -> Option<u32> {
+        self.stashes
+            .as_ref()
+            .map(|s| u32::try_from(s.len()).unwrap_or(u32::MAX))
     }
 }
 

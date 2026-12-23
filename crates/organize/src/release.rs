@@ -263,6 +263,17 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         r.state = RepoState::Missing;
         r.missing.push(line);
     }
+    // stashes nobody read (a reftable repository, whose working tree is not read either) are not "no stashes": the
+    // copy is never called held, nor empty
+    if matches!(r.state, RepoState::Kept | RepoState::NothingToKeep)
+        && index.stashes_unknown(root)?
+    {
+        r.state = RepoState::Unknown;
+        r.missing.push(
+            "no se sabe si tiene stashes o trabajo sin commit: el escaneo no los pudo leer"
+                .to_owned(),
+        );
+    }
     // branches of this copy an apply could not bring for their incomplete history: deleting it would lose them
     for add in item.unbringable.iter().filter(|a| same(&a.source, root)) {
         r.state = RepoState::Unknown;
