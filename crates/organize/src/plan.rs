@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use domain::origin::{normalize_origin, without_credentials};
 use domain::{RefKind, UnreadableState};
 use git2::{ObjectType, Oid, Repository};
-use index::{Index, RepositoryRow};
+use index::{Index, RepositoryRow, UnreadableRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
@@ -516,6 +516,8 @@ pub fn plan_with_progress(
         ));
         return Ok(plan);
     }
+    // A folder indexed before it broke keeps its row, and its own item already brings it: it is not planned twice.
+    let with_row: HashSet<String> = rows.iter().map(|r| norm(&r.root)).collect();
     let rows = match &opts.only {
         Some(folder) => related(rows, folder),
         None => rows,
@@ -625,20 +627,25 @@ pub fn plan_with_progress(
             UnreadableState::PartialRecoverable => {
                 recoverable_item(index, &u.root, &u.detail, u.objects, dest, opts, &mut namer)
             }
-            UnreadableState::BrokenRefs => {
-                let mut item = left_out(
-                    &u.root,
-                    Class::Recoverable,
-                    &format!(
-                        "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
-                        u.objects, u.detail
-                    ),
-                );
-                item.action = Action::Recoverable;
-                item.org = Some(opts.owner.clone());
-                item.repo = Some(folder_name(&u.root).to_owned());
-                item
-            }
+            UnreadableState::BrokenRefs => match whole_refs(Path::new(&u.root))
+                .filter(|_| !with_row.contains(&norm(&u.root)))
+            {
+                Some(whole) => broken_source_item(index, &u, &whole, dest, opts, &mut namer),
+                None => {
+                    let mut item = left_out(
+                        &u.root,
+                        Class::Recoverable,
+                        &format!(
+                            "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
+                            u.objects, u.detail
+                        ),
+                    );
+                    item.action = Action::Recoverable;
+                    item.org = Some(opts.owner.clone());
+                    item.repo = Some(folder_name(&u.root).to_owned());
+                    item
+                }
+            },
             UnreadableState::BrokenGitfile => left_out(&u.root, Class::BrokenGitfile, &u.detail),
             _ => left_out(
                 &u.root,
@@ -1559,6 +1566,128 @@ fn project_item(
         item.reason = format!(
             "ninguna rama de {} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla",
             row.root
+        );
+    }
+    item
+}
+
+/// What a source that a scan could not read still holds under `refs/heads` and `refs/tags` (BUG-180).
+struct WholeRefs {
+    /// Each branch and tag, with the commit it peels to when it can be read.
+    refs: Vec<(String, Option<Oid>)>,
+    /// Branches that peel to a commit.
+    branches: usize,
+    /// `origin`, without credentials.
+    origin: Option<String>,
+}
+
+/// `None` when nothing can be brought branch by branch: the source does not open, is a linked worktree (its refs are
+/// the main repository's, so it is never a project of its own) or has no branch or tag that names a commit.
+fn whole_refs(root: &Path) -> Option<WholeRefs> {
+    let repo = git::open_repository(root).ok()?;
+    if repo.is_worktree() {
+        return None;
+    }
+    let mut refs = Vec::new();
+    for r in repo.references().ok()?.flatten() {
+        let Some(name) = r.name() else { continue };
+        if name.starts_with("refs/heads/") || name.starts_with("refs/tags/") {
+            let commit = r.peel(ObjectType::Commit).ok().map(|o| o.id());
+            refs.push((name.to_owned(), commit));
+        }
+    }
+    if refs.iter().all(|(_, c)| c.is_none()) {
+        return None;
+    }
+    refs.sort_by(|a, b| a.0.cmp(&b.0));
+    let branches = refs
+        .iter()
+        .filter(|(n, c)| n.starts_with("refs/heads/") && c.is_some())
+        .count();
+    let origin = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|r| r.url().map(without_credentials));
+    Some(WholeRefs {
+        refs,
+        branches,
+        origin,
+    })
+}
+
+/// A source whose `HEAD` does not resolve but has branches or tags: apply brings them with the same `mirror` step as any
+/// source, which takes them one at a time when history is missing.
+fn broken_source_item(
+    index: &Index,
+    u: &UnreadableRow,
+    whole: &WholeRefs,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    let root = u.root.as_str();
+    let org = opts.owner.clone();
+    let repo = folder_name(root).to_owned();
+    let mut item = left_out(root, Class::Recoverable, "");
+    item.key = format!("ruta:{root}");
+    item.org = Some(org.clone());
+    item.repo = Some(repo.clone());
+    item.action = Action::Create;
+    item.mirrored_branches = whole.branches;
+    if !safe_component(&org) || !safe_component(&repo) {
+        return conflict(
+            item,
+            format!("el nombre {org}/{repo} no es una carpeta segura"),
+        );
+    }
+    let key = item.key.clone();
+    // Any one commit, never all of them: a branch with missing history is never brought, so asking for all would make
+    // another `<name>-2` on every plan (BUG-10).
+    let holds_any = |existing: &Path| {
+        DestRepo::open(existing).is_ok_and(|d| {
+            whole
+                .refs
+                .iter()
+                .any(|(_, c)| c.is_some_and(|c| d.has_commit(c)))
+        })
+    };
+    let target = namer.pick(
+        &opts.root_for(dest, &org).join(&org).join(&repo),
+        |existing| {
+            unfinished_create(index, dest, &key) || is_empty_dir(existing) || holds_any(existing)
+        },
+    );
+    item.target = Some(target.to_string_lossy().into_owned());
+    let held = if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &key)
+    {
+        DestRepo::open(&target).ok()
+    } else {
+        None
+    };
+    if let Some(d) = held {
+        item.action = Action::Present;
+        item.reason = "el destino ya tiene las ramas y etiquetas completas de la fuente".to_owned();
+        for (name, commit) in &whole.refs {
+            if !commit.is_some_and(|c| d.has_commit(c)) {
+                item.notes.push(format!("{name}: no está en el destino"));
+            }
+        }
+        return item;
+    }
+    item.reason = "HEAD no resuelve; se traen sus ramas y etiquetas completas".to_owned();
+    item.notes
+        .push(format!("el árbol de trabajo de {root} no se trae"));
+    if let Some(url) = &whole.origin {
+        item.notes.push(format!(
+            "su origin {url} no se usa: el proyecto va a {org} sin origin"
+        ));
+    }
+    if refused_for_incomplete_history(index, dest, &item.key, u.seen_at) {
+        item.action = Action::Skip;
+        item.class = Class::IncompleteHistory;
+        item.target = None;
+        item.reason = format!(
+            "ninguna rama de {root} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla"
         );
     }
     item

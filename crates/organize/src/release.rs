@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::StatusOptions;
+use git2::{ObjectType, StatusOptions};
 use index::Index;
 use serde::Serialize;
 
@@ -182,6 +182,14 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ignored_total: 0,
     };
     match item.action {
+        // BUG-180: a recoverable source brought only history, so «ya está» is not «nothing to lose».
+        Action::Present if item.class == Class::Recoverable => {
+            let lost = recoverable_not_held(Path::new(root), item.target.as_deref());
+            if !lost.is_empty() {
+                r.state = RepoState::Missing;
+                r.missing = lost;
+            }
+        }
         Action::Present => {}
         Action::AddBranches => {
             let own: Vec<String> = item
@@ -253,6 +261,63 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ));
     }
     Ok(r)
+}
+
+/// What deleting a recoverable source would lose although `target` holds what apply brought from it: its working tree,
+/// and every branch, tag, stash or `HEAD` commit the target lacks or that cannot be read.
+fn recoverable_not_held(root: &Path, target: Option<&str>) -> Vec<String> {
+    let mut lost = Vec::new();
+    // a bare repository is its own gitdir: it has no working tree
+    if !git::is_bare_repository(root) {
+        match fs::read_dir(root) {
+            Ok(mut entries) => {
+                if entries.any(|e| !e.is_ok_and(|e| git::is_git_entry(&e.file_name()))) {
+                    lost.push("su árbol de trabajo no se trae".to_owned());
+                }
+            }
+            Err(e) => lost.push(format!("no se pudo leer la carpeta: {e}")),
+        }
+    }
+    let src = match git::open_repository(root) {
+        Ok(src) => src,
+        Err(e) => {
+            // a folder of objects only lacks HEAD or config and has no refs to lose
+            let dot = root.join(".git");
+            if dot.join("HEAD").is_file() && dot.join("config").is_file() {
+                lost.push(format!("no se pudieron leer sus refs: {e:#}"));
+            }
+            return lost;
+        }
+    };
+    let dst = target.and_then(|t| git::open_repository(Path::new(t)).ok());
+    let held = |oid| dst.as_ref().is_some_and(|d| d.find_commit(oid).is_ok());
+    let refs = match src.references() {
+        Ok(refs) => refs,
+        Err(e) => {
+            lost.push(format!("no se pudieron leer sus refs: {e}"));
+            return lost;
+        }
+    };
+    for r in refs {
+        let Ok(r) = r else {
+            lost.push("no se pudieron leer sus refs".to_owned());
+            continue;
+        };
+        let name = String::from_utf8_lossy(r.name_bytes()).into_owned();
+        if name == "refs/stash" {
+            lost.push("sus stashes no se traen".to_owned());
+        } else if (name.starts_with("refs/heads/") || name.starts_with("refs/tags/"))
+            && !r.peel(ObjectType::Commit).is_ok_and(|c| held(c.id()))
+        {
+            lost.push(format!("{name}: no está en el destino"));
+        }
+    }
+    if let Ok(head) = src.head().and_then(|h| h.peel_to_commit())
+        && !held(head.id())
+    {
+        lost.push("el commit de HEAD no está en el destino".to_owned());
+    }
+    lost
 }
 
 fn add_word(b: &crate::plan::BranchAdd) -> &'static str {

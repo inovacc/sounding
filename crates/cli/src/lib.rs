@@ -444,10 +444,10 @@ enum Cmd {
     /// `ya está`, `recuperable` (objects without refs: apply copies them and makes `recuperado/<oid>` branches), `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
     /// target paths, the destination; nothing is written anywhere.
     Plan {
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         under: Option<PathBuf>,
         /// Print the plan as JSON.
         #[arg(long)]
@@ -458,8 +458,9 @@ enum Cmd {
     /// commit), joined by the person. Without `--apply` it prints what would be added; with it, it writes only into
     /// `target` (never a source, never a branch the target already has).
     Join {
+        #[arg(value_parser = folder_arg)]
         target: PathBuf,
-        #[arg(required = true)]
+        #[arg(required = true, value_parser = folder_arg)]
         sources: Vec<PathBuf>,
         #[arg(long)]
         apply: bool,
@@ -471,8 +472,9 @@ enum Cmd {
     /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
     /// the index, the destination and the folder; deletes nothing.
     Release {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Print the answer as JSON.
         #[arg(long)]
@@ -484,8 +486,9 @@ enum Cmd {
     /// missing. Read from the repositories as they are now. `--delete` deletes the folders that go, after checking
     /// each again, and drops them from the index.
     Keep {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete the folders that go.
         #[arg(long)]
@@ -506,8 +509,9 @@ enum Cmd {
     /// the folder into the intake. `folder` may lie under `--dest` (a leftover of an older layout), never be `--dest`,
     /// hold it, or lie in Sounding's work area. The repositories are indexed where they land.
     Intake {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete each source whose every file is in the intake and matches.
         #[arg(long)]
@@ -519,8 +523,9 @@ enum Cmd {
     /// and HEAD reach and the content of every file it has not committed; until then it waits, named with what is
     /// missing. `--delete` deletes the folders that go, after checking each once more; without it nothing is deleted.
     Move {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete the folders that go.
         #[arg(long)]
@@ -536,8 +541,9 @@ enum Cmd {
     /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
     /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
     Map {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: Option<PathBuf>,
         /// Also list every repository that is not in its place, with where it goes.
         #[arg(long)]
@@ -550,13 +556,13 @@ enum Cmd {
     /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
     /// lacks. Resumable; sources are never written.
     Apply {
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Only this project, as `<org>/<repo>`.
         #[arg(long)]
         only: Option<String>,
         /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         under: Option<PathBuf>,
         /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
         /// destination path, so two parts never write the same target.
@@ -567,6 +573,7 @@ enum Cmd {
     /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
     States {
         /// Only what lives under this folder.
+        #[arg(value_parser = folder_arg)]
         path: Option<PathBuf>,
         /// Print the answer as JSON.
         #[arg(long)]
@@ -847,6 +854,19 @@ fn strings_after(idx: &mut Index, db: &Path, scope: strings::Scope<'_>) -> Resul
 fn repo_id(idx: &Index, repo: &Path) -> Result<i64> {
     let root = git::canonical_root(repo)?;
     Ok(idx.repository_id(&root.to_string_lossy())?)
+}
+
+/// A folder given to Organizar. The journal and the index compare folders by their text, so a relative one is made
+/// absolute (BUG-187) and an absolute one stays exactly as typed.
+fn folder_arg(s: &str) -> std::result::Result<PathBuf, String> {
+    if s.is_empty() {
+        return Err("la ruta de la carpeta está vacía".to_owned());
+    }
+    let path = Path::new(s);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    std::path::absolute(path).map_err(|e| format!("«{s}» no se puede leer como carpeta: {e}"))
 }
 
 /// `--shard I/N`: part `I` (from 0) of `N`.
@@ -3202,6 +3222,49 @@ mod tests {
         assert!(parse_shard("4/4").is_err());
         assert!(parse_shard("0/0").is_err());
         assert!(parse_shard("x").is_err());
+    }
+
+    fn parsed(args: &[&str]) -> Cmd {
+        match Cli::try_parse_from(args) {
+            Ok(cli) => cli.cmd,
+            Err(e) => panic!("{args:?}: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_relative_folder_is_read_as_its_absolute_path() {
+        let here = std::env::current_dir().expect("cwd");
+        let Cmd::Keep { folder, dest, .. } = parsed(&["sounding", "keep", "a", "--dest", "b"])
+        else {
+            panic!("keep")
+        };
+        assert_eq!((folder, dest), (here.join("a"), here.join("b")));
+        let Cmd::Plan { dest, under, .. } =
+            parsed(&["sounding", "plan", "--dest", "b", "--under", "c"])
+        else {
+            panic!("plan")
+        };
+        assert_eq!((dest, under), (here.join("b"), Some(here.join("c"))));
+    }
+
+    #[test]
+    fn an_absolute_folder_stays_as_typed() {
+        let typed = std::env::temp_dir()
+            .join("a")
+            .to_string_lossy()
+            .into_owned();
+        for text in [typed.clone(), typed.replace('\\', "/")] {
+            let Cmd::Apply { dest, .. } = parsed(&["sounding", "apply", "--dest", &text]) else {
+                panic!("apply")
+            };
+            assert_eq!(dest.as_os_str(), OsString::from(&text).as_os_str());
+        }
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused() {
+        assert!(Cli::try_parse_from(["sounding", "keep", "", "--dest", "b"]).is_err());
+        assert!(Cli::try_parse_from(["sounding", "apply", "--dest", ""]).is_err());
     }
 
     fn scratch(name: &str) -> PathBuf {
