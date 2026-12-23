@@ -1455,6 +1455,195 @@ fn a_wip_an_apply_found_without_real_changes_is_not_planned_again_until_the_copy
     );
 }
 
+/// The names of the `wip` adds of the only project of a plan.
+fn wip_adds(p: &organize::Plan) -> Vec<String> {
+    p.items[0]
+        .branches
+        .iter()
+        .filter(|a| a.kind == organize::AddKind::Wip)
+        .map(|a| a.name.clone())
+        .collect()
+}
+
+fn file_in(repo: &Repository, branch: &str, file: &str) -> String {
+    let tree = repo
+        .find_branch(branch, git2::BranchType::Local)
+        .expect("branch")
+        .get()
+        .peel_to_tree()
+        .expect("tree");
+    let blob = repo
+        .find_blob(tree.get_name(file).expect("file").id())
+        .expect("blob");
+    String::from_utf8_lossy(blob.content()).into_owned()
+}
+
+/// Two copies where `b-copy` has an untracked `dirty.txt`, applied once: the index, the sources' folder, the copy, the
+/// destination, the target and the name of its `wip` branch.
+fn applied_dirty_copy(name: &str) -> (Index, PathBuf, PathBuf, PathBuf, PathBuf, String) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let (_a, b) = two_copies(&src);
+    fs::write(b.join("dirty.txt"), "first\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let wips = wip_adds(&p);
+    assert_eq!(wips.len(), 1, "{:#?}", p.items[0]);
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    (idx, src, b, dest, target, wips[0].clone())
+}
+
+#[test]
+fn uncommitted_work_that_changed_after_its_wip_branch_is_brought_again() {
+    let (mut idx, src, b, dest, target, wip) = applied_dirty_copy("wipchanged");
+    fs::write(b.join("dirty.txt"), "second\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{:#?}", p.items[0]);
+    let newer = format!("{wip}-1");
+    assert_eq!(
+        wip_adds(&p),
+        std::slice::from_ref(&newer),
+        "{:#?}",
+        p.items[0]
+    );
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    assert_eq!(file_in(&t, &newer, "dirty.txt"), "second\n");
+    assert_eq!(file_in(&t, &wip, "dirty.txt"), "first\n");
+
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{:#?}", p.items[0]);
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+}
+
+#[test]
+fn uncommitted_work_that_did_not_change_is_not_planned_again() {
+    let (mut idx, src, _b, dest, _target, _wip) = applied_dirty_copy("wipsame");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{:#?}", p.items[0]);
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+}
+
+#[test]
+fn work_equal_to_the_second_of_two_wip_branches_is_not_planned_again() {
+    let (mut idx, src, b, dest, _target, _wip) = applied_dirty_copy("wipsecond");
+    fs::write(b.join("dirty.txt"), "second\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(wip_adds(&p).len(), 1, "{:#?}", p.items[0]);
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+
+    // the same work as the newer branch holds, which is not the one named `wip`
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+}
+
+/// The work changes between the scan and the apply, and then goes back to what the scan read: the branch written holds
+/// the other content, so its commit must not say it holds this one.
+#[test]
+fn work_that_changed_between_the_scan_and_the_apply_is_not_taken_as_brought() {
+    let (mut idx, src, b, dest, target, wip) = applied_dirty_copy("wipraced");
+    fs::write(b.join("dirty.txt"), "scanned\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    fs::write(b.join("dirty.txt"), "applied\n").expect("write");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    assert_eq!(file_in(&t, &format!("{wip}-1"), "dirty.txt"), "applied\n");
+
+    fs::write(b.join("dirty.txt"), "scanned\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(wip_adds(&p), [format!("{wip}-2")], "{:#?}", p.items[0]);
+}
+
+#[test]
+fn a_source_with_incomplete_history_is_not_brought_on_every_apply() {
+    let src = scratch("wipnoparent-src");
+    let dest = scratch("wipnoparent-dest");
+    let (_a, b) = two_copies(&src);
+    fs::write(b.join("dirty.txt"), "uncommitted\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    // after the scan, the blob of the copy's own commit disappears: its work is written without a parent
+    let rb = Repository::open(&b).expect("open");
+    let own = rb
+        .head()
+        .expect("h")
+        .peel_to_tree()
+        .expect("t")
+        .get_name("own.txt")
+        .expect("own")
+        .id();
+    drop(rb);
+    remove_object(&b, own);
+    let p = plan(&idx, &dest).expect("plan");
+    let wips = wip_adds(&p);
+    assert_eq!(wips.len(), 1, "{:#?}", p.items[0]);
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    let c = t
+        .find_branch(&wips[0], git2::BranchType::Local)
+        .expect("wip")
+        .get()
+        .peel_to_commit()
+        .expect("commit");
+    assert_eq!(c.parent_count(), 0);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+}
+
+#[test]
+fn a_wip_branch_without_a_fingerprint_is_brought_once_more() {
+    let (mut idx, src, _b, dest, target, wip) = applied_dirty_copy("wipold");
+    // the branch as an earlier version wrote it: the same commit, its message without the trailer
+    let t = Repository::open(&target).expect("open");
+    let c = t
+        .find_branch(&wip, git2::BranchType::Local)
+        .expect("wip")
+        .get()
+        .peel_to_commit()
+        .expect("commit");
+    let parents: Vec<git2::Commit<'_>> = c.parents().collect();
+    let parents: Vec<&git2::Commit<'_>> = parents.iter().collect();
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(5_000, 0)).expect("sig");
+    let old = t
+        .commit(
+            None,
+            &sig,
+            &sig,
+            "wip: cambios sin confirmar en x",
+            &c.tree().expect("tree"),
+            &parents,
+        )
+        .expect("commit");
+    t.reference(&format!("refs/heads/{wip}"), old, true, "test")
+        .expect("rewrite");
+
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(wip_adds(&p), [format!("{wip}-1")], "{:#?}", p.items[0]);
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(wip_adds(&p).is_empty(), "{:#?}", p.items[0]);
+}
+
 #[test]
 fn a_copy_whose_head_the_target_already_has_but_misses_its_tree_keeps_its_work_without_a_parent() {
     let src = scratch("headhole-src");

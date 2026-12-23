@@ -131,6 +131,25 @@ pub struct BranchAdd {
     /// For [`AddKind::Advance`]: the branch the commit gets when it does not descend from the target's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// For [`AddKind::Wip`]: the fingerprint the scan read for the uncommitted work ([`RepositoryRow::dirty_hash`]),
+    /// which apply writes in the commit ([`DIRTY_HASH_TRAILER`]); `None` when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty_hash: Option<String>,
+}
+
+/// The trailer of a wip commit that carries the fingerprint of the uncommitted work it was made for.
+pub(crate) const DIRTY_HASH_TRAILER: &str = "Sounding-Dirty-Hash: ";
+
+/// The fingerprint a commit message carries in its [`DIRTY_HASH_TRAILER`] line (the last one, if several). The subject
+/// is never read as a trailer.
+fn dirty_hash_trailer(message: &str) -> Option<&str> {
+    message
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.strip_prefix(DIRTY_HASH_TRAILER))
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .last()
 }
 
 /// A copy of the project other than the canonical one.
@@ -973,6 +992,36 @@ impl DestRepo {
         })
     }
 
+    /// The tips of the branches `copia/<slug>/wip` and `copia/<slug>/wip-<n>`.
+    fn wip_tips(&self, slug: &str) -> Vec<Oid> {
+        let wip = format!("copia/{slug}/wip");
+        self.heads
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_prefix(&wip).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest
+                            .strip_prefix('-')
+                            .is_some_and(|n| n.parse::<u64>().is_ok())
+                })
+            })
+            .map(|(_, &tip)| tip)
+            .collect()
+    }
+
+    /// The commit at `tip` carries `hash` as the fingerprint of the work it holds. A reftable target is never asked:
+    /// uncommitted work is not brought into one.
+    fn carries(&self, tip: Oid, hash: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo
+                .find_commit(tip)
+                .ok()
+                .and_then(|c| c.message().and_then(dirty_hash_trailer).map(|h| h == hash))
+                .unwrap_or(false),
+            Backend::Reftable(_) => false,
+        }
+    }
+
     fn has_commit(&self, oid: Oid) -> bool {
         match &self.backend {
             Backend::Libgit(repo) => repo.find_commit(oid).is_ok(),
@@ -1100,6 +1149,7 @@ fn copy_adds(
                 source: copy.root.clone(),
                 source_ref: Some(format!("refs/heads/{}", branch.name)),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1118,6 +1168,7 @@ fn copy_adds(
                 source: copy.root.clone(),
                 source_ref: Some(format!("refs/heads/{}", branch.name)),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1136,6 +1187,7 @@ fn copy_adds(
             source: copy.root.clone(),
             source_ref: Some(format!("refs/heads/{}", branch.name)),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
     if row.stash_count.is_some_and(|n| n > 0) {
@@ -1152,6 +1204,7 @@ fn copy_adds(
                     source: copy.root.clone(),
                     source_ref: None,
                     oid: Some(stash.oid),
+                    dirty_hash: None,
                 });
             }
         }
@@ -1162,8 +1215,9 @@ fn copy_adds(
     adds
 }
 
-/// The uncommitted work of the source `row` as `copia/<slug>/wip`, when it has some and the target lacks that ref.
-/// The canonical copy's work comes this way too: a move deletes the source, so nothing of it may stay behind.
+/// The uncommitted work of the source `row` as the first free of `copia/<slug>/wip`, `wip-1`…, when it has some and
+/// no `wip` branch of this copy in the target carries its fingerprint (R-18). The canonical copy's work comes this way
+/// too: a move deletes the source, so nothing of it may stay behind.
 fn wip_add(
     slug: &str,
     row: &RepositoryRow,
@@ -1181,6 +1235,20 @@ fn wip_add(
         ));
         return None;
     }
+    if let Some(d) = dest {
+        let tips = d.wip_tips(slug);
+        match &row.dirty_hash {
+            Some(hash) if tips.iter().any(|&tip| d.carries(tip, hash)) => return None,
+            None if !tips.is_empty() => {
+                notes.push(format!(
+                    "{}: trabajo sin confirmar: ya hay una rama wip y no se pudo comparar con él: no se trae",
+                    row.root
+                ));
+                return None;
+            }
+            _ => {}
+        }
+    }
     // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
     // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
     // every name this plan may write: an add's own name and its fallback, which apply writes when the name cannot
@@ -1197,28 +1265,26 @@ fn wip_add(
                 .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
         )
         .collect();
-    // a ref already in the target under the same name is R-18 (already brought, below); one this plan writes is taken
+    // taken: a name the target has (an older work stays where it is) or one this plan writes, equal or as a folder
     let collides = |n: &str| {
-        planned.contains(&n)
-            || existing
-                .iter()
-                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+        existing
+            .iter()
+            .any(|r| *r == n || r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
     };
     let name = (0..)
         .map(|i| match i {
             0 => format!("copia/{slug}/wip"),
             i => format!("copia/{slug}/wip-{i}"),
         })
-        .find(|n| !collides(n))
-        .unwrap_or_default();
-    let ref_exists = dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
-    (!ref_exists).then(|| BranchAdd {
+        .find(|n| !collides(n))?;
+    Some(BranchAdd {
         name,
         kind: AddKind::Wip,
         fallback: None,
         source: row.root.clone(),
         source_ref: None,
         oid: None,
+        dirty_hash: row.dirty_hash.clone(),
     })
 }
 
@@ -1307,6 +1373,7 @@ fn canonical_adds(
                 source: row.root.clone(),
                 source_ref: Some(r.name.clone()),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1321,6 +1388,7 @@ fn canonical_adds(
             source: row.root.clone(),
             source_ref: Some(r.name.clone()),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
     adds
@@ -1578,6 +1646,7 @@ fn recoverable_item(
             source: root.to_owned(),
             source_ref: None,
             oid: Some(t.oid.to_hex()),
+            dirty_hash: None,
         });
     }
     item.head_ref = rec
@@ -1912,7 +1981,26 @@ mod tests {
             source: r"D:\src".to_owned(),
             source_ref: None,
             oid: None,
+            dirty_hash: None,
         }
+    }
+
+    #[test]
+    fn the_fingerprint_is_read_from_its_trailer_line_and_never_from_the_subject() {
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\n"),
+            Some("abc")
+        );
+        assert_eq!(dirty_hash_trailer("wip: x\n"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\nSounding-Dirty-Hash: def\n"),
+            Some("def")
+        );
+        assert_eq!(dirty_hash_trailer("Sounding-Dirty-Hash: abc"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: cambios en D:\\Sounding-Dirty-Hash: abc"),
+            None
+        );
     }
 
     /// BUG-19: a branch `wip/<x>` of the person's own organization that cannot move forward is written under its
