@@ -109,19 +109,7 @@ pub fn run(action: &str, host: Option<&str>, out: Option<&Path>, json: bool) -> 
             }
             "status" => {
                 let s = aihost::status(h, &env);
-                let _ = writeln!(
-                    text,
-                    "{}: {}  {}  instalada {}  (este Sounding {})",
-                    h.display_name(),
-                    if s.detected.present {
-                        "presente"
-                    } else {
-                        "no instalado"
-                    },
-                    s.target.display(),
-                    s.installed_version.as_deref().unwrap_or("-"),
-                    s.embedded_version
-                );
+                let _ = writeln!(text, "{}", status_line(&s));
                 values.push(serde_json::to_value(&s)?);
             }
             "doctor" => {
@@ -180,4 +168,68 @@ pub fn run(action: &str, host: Option<&str>, out: Option<&Path>, json: bool) -> 
         return Ok(serde_json::to_string_pretty(&values)?);
     }
     Ok(text)
+}
+
+/// One host in `plugin status`: whether the host is on this machine, then whether Sounding's plugin is in it. The
+/// two are said apart, since a host that is present says nothing about the plugin (BUG-185).
+fn status_line(s: &aihost::Status) -> String {
+    let host = s.host.display_name();
+    if !s.detected.present {
+        return format!("{host}: no está en este equipo");
+    }
+    let folder = s.target.display();
+    let this = s.embedded_version;
+    match &s.installed_version {
+        Some(v) => {
+            format!("{host}: plugin de Sounding {v} en {folder}  (este Sounding {this})")
+        }
+        None if s.manifest_present => format!(
+            "{host}: el plugin de Sounding está en {folder} y su versión no se puede leer  (este Sounding {this})"
+        ),
+        None => format!(
+            "{host}: sin el plugin de Sounding; se instala con: sounding plugin install --host {}",
+            s.host.name()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(present: bool, manifest: bool, version: Option<&str>) -> aihost::Status {
+        aihost::Status {
+            host: Host::Claude,
+            detected: aihost::Detected {
+                present,
+                evidence: PathBuf::from("home"),
+                cli_on_path: true,
+            },
+            target: PathBuf::from("folder"),
+            manifest_present: manifest,
+            installed_version: version.map(str::to_owned),
+            embedded_version: "0.0.2",
+            plugin_id: "id".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_host_without_the_plugin_is_not_said_to_have_it() {
+        let without = status_line(&status(true, false, None));
+        assert!(without.contains("sin el plugin de Sounding"), "{without}");
+        assert!(
+            without.contains("plugin install --host claude"),
+            "{without}"
+        );
+        assert!(!without.contains("folder"), "{without}");
+        let with = status_line(&status(true, true, Some("0.0.1")));
+        assert!(
+            with.contains("plugin de Sounding 0.0.1 en folder"),
+            "{with}"
+        );
+        let unread = status_line(&status(true, true, None));
+        assert!(unread.contains("no se puede leer"), "{unread}");
+        let no_host = status_line(&status(false, false, None));
+        assert!(no_host.contains("no está en este equipo"), "{no_host}");
+    }
 }
