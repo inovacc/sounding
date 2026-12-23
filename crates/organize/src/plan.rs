@@ -972,7 +972,7 @@ impl DestRepo {
         match &self.backend {
             Backend::Libgit(repo) => repo
                 .workdir()
-                .is_some_and(|w| same(&w.to_string_lossy(), root)),
+                .is_some_and(|w| crate::release::same(&w.to_string_lossy(), root)),
             Backend::Reftable(_) => false,
         }
     }
