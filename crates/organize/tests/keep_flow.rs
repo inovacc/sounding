@@ -1332,13 +1332,13 @@ fn a_full_copy_waits_while_its_home_has_the_history_cut() {
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &src);
     scan(&mut idx, &dest);
-    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
 
     // the boundary git writes for `--depth 1`
     fs::write(home.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
     drop(h);
-    let k = organize::keep_at(&idx, &dest, &src, NOW, true).expect("keep");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
     let why = why_of(&k, &copy);
     assert!(
@@ -1350,7 +1350,7 @@ fn a_full_copy_waits_while_its_home_has_the_history_cut() {
 
     // a copy cut at the same commit has nothing the home lacks
     fs::write(copy.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
-    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
 }
 
@@ -1363,7 +1363,7 @@ fn a_copy_waits_while_its_home_is_a_partial_clone() {
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &src);
     scan(&mut idx, &dest);
-    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
 
     // what `git clone --filter=blob:none` leaves in the configuration
@@ -1372,7 +1372,7 @@ fn a_copy_waits_while_its_home_is_a_partial_clone() {
         .and_then(|mut c| c.set_bool("remote.origin.promisor", true))
         .expect("config");
     drop(home);
-    let k = organize::keep_at(&idx, &dest, &src, NOW, true).expect("keep");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
     let why = why_of(&k, &copy);
     assert!(
