@@ -337,7 +337,13 @@ mod tests {
             std::env::temp_dir().join(format!("sounding-bypath-latin1-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
-        fs::write(dir.join("go.mod"), b"// caf\xe9\nreplace x => ../b\n").expect("go.mod");
+        // the byte is in the line of the path itself: a line dropped for it would lose the path
+        fs::write(
+            dir.join("Cargo.toml"),
+            b"a = { path = \"../a\" } # caf\xe9\n",
+        )
+        .expect("Cargo.toml");
+        fs::write(dir.join("go.mod"), b"replace x => ../b // caf\xe9\n").expect("go.mod");
         fs::write(
             dir.join("package.json"),
             b"{ \"d\": \"caf\xe9\", \"c\": \"file:../c\" }",
@@ -347,6 +353,7 @@ mod tests {
         assert_eq!(
             read.paths,
             [
+                ("Cargo.toml", resolve(&dir, "../a")),
                 ("go.mod", resolve(&dir, "../b")),
                 ("package.json", resolve(&dir, "../c")),
             ]
