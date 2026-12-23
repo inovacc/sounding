@@ -970,9 +970,12 @@ impl DestRepo {
     /// The target is the repository at `root` itself.
     fn is_at(&self, root: &str) -> bool {
         match &self.backend {
-            Backend::Libgit(repo) => repo
-                .workdir()
-                .is_some_and(|w| crate::release::same(&w.to_string_lossy(), root)),
+            Backend::Libgit(repo) => repo.workdir().is_some_and(|w| {
+                // a junction gives one folder two spellings
+                crate::release::same(&w.to_string_lossy(), root)
+                    || fs::canonicalize(w)
+                        .is_ok_and(|w| fs::canonicalize(root).is_ok_and(|r| r == w))
+            }),
             Backend::Reftable(_) => false,
         }
     }
