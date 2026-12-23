@@ -23,3 +23,18 @@ was read at its line before it was taken.
 | Z12, I9: `--db` missing; tests in a crate that cannot reach git; `S` in 2.1's proof | PROPOSE FIX | `DB` defined and used; the second point went with `mend`; 2.1 |
 
 None contested, declined or escalated beyond decision 1.
+
+# Codex on the plan (`codex_plan.md`), 2026-12-23
+
+No finding on a citation, a dependency, a rule or work already built.
+
+| Finding | What was done |
+|---|---|
+| 1.1/1.3 no `keep` proof; 1.2 `keep` with unknown state not proven | both proofs added |
+| 2.1 only the wave's own delivery | the kept branches stay shown by tests, and the cell says so |
+| 2.2 the test is the proof | kept: no pull request into another base is made for it; the item ends `built`, not `proven` |
+| 3.1 the reason's text not required | required in run (i) |
+| 4.1 one pair only | the other figures are printed and must add up |
+| 5.1 absolute path | the PATH is 5.3's proof; the cell says so |
+| 5.4 the no is not proven | added |
+| Issue #1 not mapped; no roadmap; arithmetic not reconciled | issue #1 and the missing roadmap named. The arithmetic stands on the last file's count plus the rows filed since; Codex did not recount the registers |
