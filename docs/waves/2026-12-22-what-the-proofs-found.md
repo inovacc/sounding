@@ -162,7 +162,7 @@ home is made as `docs/waves/2026-12-22-bugs-not-reached.md:92-95` makes it.
 | 3.4 | no task ran `ui/test/*.test.ts`, and one test failed (`ui/test/lumiCommands.test.ts:21`) | `ui/test/lumiCommands.test.ts:21`, its expected list with `/links` and `/doctor`; yes: it failed before the list was corrected. The task itself (`ui:test` in `Taskfile.yml`) has no test | `task ui:test` → exit 0, 29 pass | proven |
 | 3.5 | an empty user folder: `plugin status` → `Claude Code: presente  <folder>  instalada -  (este Sounding 0.1.9)`, the folder does not exist | `crates/cli/src/plugin.rs:219` `a_host_without_the_plugin_is_not_said_to_have_it`; yes: fails with the old line | → `Claude Code: sin el plugin de Sounding; se instala con: sounding plugin install --host claude` and `Codex: no está en este equipo`; on this machine → `Claude Code: plugin de Sounding 0.1.0 en <folder>  (este Sounding 0.1.9)` | proven |
 
-* **Gate:** - · **Judge:** -
+* **Gate:** the session through the Quilate CLI: `task check` exit 0 at c27dc27 (689 pass, 1 ignored, 0 fail); the test of 3.1 that reads a manifest with a byte that is not UTF-8 fails with the reading changed (`crates/organize/src/bypath.rs:353`, exit 201); later commits change documents only; coverage not measured · **Judge:** Codex, read-only: no defect; without evidence it names the window of 3.0 (not opened) and the test line of 3.4 (written since)
 
 ### Wave 4: a source found broken never reaches the code that brings whole branches
 
