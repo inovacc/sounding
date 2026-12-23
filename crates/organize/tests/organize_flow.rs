@@ -1894,7 +1894,8 @@ fn a_source_found_broken_with_a_broken_branch_names_it_too() {
         "{again:#?}"
     );
     assert!(
-        second.notes.iter().any(|n| n.contains("refs/heads/broken")),
+        second.notes.iter().any(|n| n.contains("refs/heads/broken"))
+            && second.reason.contains("faltan 1"),
         "{second:#?}"
     );
 }

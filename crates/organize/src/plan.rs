@@ -1666,12 +1666,21 @@ fn broken_source_item(
     };
     if let Some(d) = held {
         item.action = Action::Present;
-        item.reason = "el destino ya tiene las ramas y etiquetas completas de la fuente".to_owned();
         for (name, commit) in &whole.refs {
             if !commit.is_some_and(|c| d.has_commit(c)) {
                 item.notes.push(format!("{name}: no está en el destino"));
             }
         }
+        // Whether a ref is absent for its missing history or because it is newer is not known here: the count says it,
+        // and `release` keeps the folder.
+        item.reason = if item.notes.is_empty() {
+            "el destino ya tiene las ramas y etiquetas de la fuente".to_owned()
+        } else {
+            format!(
+                "el destino tiene parte de las ramas y etiquetas de la fuente; faltan {}, que no se traen",
+                item.notes.len()
+            )
+        };
         return item;
     }
     item.reason = "HEAD no resuelve; se traen sus ramas y etiquetas completas".to_owned();
