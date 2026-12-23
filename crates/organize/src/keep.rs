@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::OrganizeError;
 use crate::reach::Reached;
-use crate::release::{norm, same, under};
+use crate::release::{cut_line, history_cut, norm, same, under};
 
 /// A commit of its own younger than this many days is someone working in the repository.
 pub const ACTIVE_DAYS: i64 = 90;
@@ -324,9 +324,13 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 23] = [
+    const KINDS: [(&str, &str); 24] = [
         // first: the phrase starts with another repository's folder, whose name could hold a later needle
         (" la usa por ruta (", "otro repositorio la usa por ruta"),
+        (
+            " tiene la historia recortada",
+            "al destino le falta historia anterior",
+        ),
         // next: a phrase that ends with another repository's folder, for the same reason
         ("no se pudo leer ", "ilegible"),
         (
@@ -641,15 +645,23 @@ impl Ctx<'_> {
                 Base::new(Fate::Waits, wait)
             };
         }
-        let holders = opened.unwrap_or_else(|| self.open_holders(row));
+        // BUG-189: a holder whose history was cut (`git clone --depth`) has the tip and not what comes before it
+        let (cut, holders): (Vec<_>, Vec<_>) = opened
+            .unwrap_or_else(|| self.open_holders(row))
+            .into_iter()
+            .partition(|(_, h)| history_cut(&repo, h));
+        let cut: Vec<String> = cut.iter().map(|(p, _)| cut_line(p)).collect();
         if holders.is_empty() {
             if !lost.is_empty() {
                 wait.push(lost_line(&lost));
             }
-            wait.push(format!(
-                "ningún repositorio de {} tiene su historia",
-                self.dest.display()
-            ));
+            if cut.is_empty() {
+                wait.push(format!(
+                    "ningún repositorio de {} tiene su historia",
+                    self.dest.display()
+                ));
+            }
+            wait.extend(cut);
             return Base::new(Fate::Waits, wait);
         }
         // an ignored file a holder has at the same path with the same bytes is kept there (BUG-169); a name that may
@@ -688,6 +700,7 @@ impl Ctx<'_> {
                 self.dest.display(),
                 sample(&missing)
             ));
+            wait.extend(cut);
         }
         let mut lacking: Vec<String> = Vec::new();
         for (path, oid) in &work {

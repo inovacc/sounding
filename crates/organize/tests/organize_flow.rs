@@ -2821,3 +2821,30 @@ fn a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_bro
         "{out:#?}"
     );
 }
+
+/// BUG-189: the target has the tip of the source and not what comes before it.
+#[test]
+fn a_source_is_not_releasable_while_its_target_has_the_history_cut() {
+    let src = scratch("cut189-src");
+    let dest = scratch("cut189-dest");
+    let dir = src.join("whole");
+    let (_, c) = chain(&dir);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "a whole target: {rel:#?}");
+
+    fs::write(target.join(".git").join("shallow"), format!("{}\n", c[2])).expect("shallow");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing[0].contains("tiene la historia recortada"),
+        "{rel:#?}"
+    );
+}

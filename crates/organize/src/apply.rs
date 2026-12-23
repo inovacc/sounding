@@ -779,7 +779,7 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
 }
 
 /// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
-fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
+pub(crate) fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
     fs::read_to_string(repo.commondir().join("shallow"))
         .map(|s| {
             s.lines()

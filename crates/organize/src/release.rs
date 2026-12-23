@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::{ObjectType, StatusOptions};
+use git2::{ObjectType, Repository, StatusOptions};
 use index::Index;
 use serde::Serialize;
 
@@ -252,6 +252,16 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
             }
         },
     }
+    // BUG-189: the target has every tip, but its history was cut and this copy has what comes before
+    if r.state == RepoState::Kept
+        && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
+        && let Ok(holder) = git::open_repository(Path::new(target))
+        && holder.is_shallow()
+        && git::open_repository(Path::new(root)).is_ok_and(|copy| history_cut(&copy, &holder))
+    {
+        r.state = RepoState::Missing;
+        r.missing.push(cut_line(Path::new(target)));
+    }
     // branches of this copy an apply could not bring for their incomplete history: deleting it would lose them
     for add in item.unbringable.iter().filter(|a| same(&a.source, root)) {
         r.state = RepoState::Unknown;
@@ -261,6 +271,29 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ));
     }
     Ok(r)
+}
+
+/// Whether `holder` lacks history that `copy` has although it holds the copy's tips (BUG-189): a shallow repository
+/// ends at its boundary commits, and the copy has what comes before one of them. A boundary that cannot be read counts
+/// as cut.
+pub(crate) fn history_cut(copy: &Repository, holder: &Repository) -> bool {
+    if !holder.is_shallow() {
+        return false;
+    }
+    let boundary = crate::apply::shallow_boundary(holder);
+    boundary.is_empty()
+        || boundary.iter().any(|b| {
+            copy.find_commit(*b)
+                .is_ok_and(|c| c.parent_ids().any(|p| copy.find_commit(p).is_ok()))
+        })
+}
+
+/// The line that names a holder [`history_cut`] refused, with what completes it.
+pub(crate) fn cut_line(holder: &Path) -> String {
+    format!(
+        "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `git fetch --unshallow` allí la trae de su origin",
+        holder.display()
+    )
 }
 
 /// What deleting a recoverable source would lose although `target` holds what apply brought from it: its working tree,

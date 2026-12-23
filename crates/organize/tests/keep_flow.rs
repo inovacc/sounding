@@ -691,6 +691,7 @@ fn every_reason_keep_writes_has_a_kind() {
         r"su trabajo sin commit es el árbol de 1a2b3c4 (copia/x/wip) en B:\x",
         r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)",
         r"no se pudo leer Cargo.toml de D:\repos\dentro de \A",
+        r"D:\repos\dentro de \A tiene la historia recortada y le falta la anterior",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
@@ -1313,4 +1314,41 @@ fn a_file_the_copy_ignores_now_counts_only_with_the_same_bytes() {
     for p in [same.0, same.1, other.0, other.1] {
         let _ = fs::remove_dir_all(p);
     }
+}
+
+/// BUG-189: a home with only the last commit holds the tip of a copy that has them all.
+#[test]
+fn a_full_copy_waits_while_its_home_has_the_history_cut() {
+    let src = scratch("keep-cut-src");
+    let dest = scratch("keep-cut-dest");
+    let copy = src.join("cut");
+    let r = repo_at(&copy, 400);
+    commit(&r, &copy, "second.txt", NOW - 380 * DAY);
+    let tip = r.head().expect("head").target().expect("tip");
+    drop(r);
+    let home = dest.join("o").join("cut");
+    let h = Repository::clone(&url(&copy), &home).expect("clone");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    // the boundary git writes for `--depth 1`
+    fs::write(home.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
+    drop(h);
+    let k = organize::keep_at(&idx, &dest, &src, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let why = why_of(&k, &copy);
+    assert!(
+        why.iter()
+            .any(|w| w.contains("tiene la historia recortada")),
+        "{why:?}"
+    );
+    assert!(copy.join(".git").exists(), "nothing was deleted");
+
+    // a copy cut at the same commit has nothing the home lacks
+    fs::write(copy.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
+    let k = organize::keep_at(&idx, &dest, &src, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
 }
