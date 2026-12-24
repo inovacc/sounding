@@ -137,6 +137,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.15 | BUG-210 | added by amendment. `may_create`, `unpublished` (`crates/cli/src/newproject.rs`) | `crates/cli`: no terminal and no `--yes` is refused | in a scratch home, no terminal: `S new x … --no-github` → refused, no folder; with `--yes` → made |
 | 2.16 | BUG-211 | added by amendment. the skill's text (`crates/aihost/src/assets.rs`) | none: text | `S projects <org> --json` answers; the text read |
 | 2.17 | BUG-213 | added by amendment. `remove_checkout`, `delete_ended` (`crates/project/src/worktree.rs`), `locked_by_other` (`crates/project/src/janitor.rs`) | `crates/project`: a locked worktree stays whole; Sounding's own lock does not hold it; the branch's tip is in the log | scratch repository, worktree locked: `S feature locked --repo <scratch> --done` → `está bloqueado (agente en marcha): el worktree se queda`, folder there |
+| 2.18 | BUG-214 | added by amendment. `conflicts_with` on the pairs (`crates/cli/src/lib.rs`) | `crates/cli`: each pair refused, each alone taken | `S janitor --all --repo <x>` → refused by the parser, exit 2 |
 
 **Ledger**
 
@@ -159,6 +160,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.15 | read in the code | - | - | - |
 | 2.16 | read in the code | - | - | - |
 | 2.17 | installed 9926569: folder gone, `error: not pruning locked working tree`, exit 1 | - | - | - |
+| 2.18 | read in the code | - | - | - |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
@@ -247,4 +249,5 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | BUG-212 joins item 2.1 | the first run of the gate (caaca15, exit 201: 1 test of `cli` fails, 333 pass) showed that a squashed branch pushed without `-u` was kept with a false line |
 | 2026-12-24 | 2.11 to 2.16 added | BUG-206 to BUG-211, from the same audit, written while the second run of the gate waits for its turn |
 | 2026-12-24 | 2.17 added | BUG-213, found while comparing the ways to remove a worktree for `/project:taxonomy:apply`; it deletes a folder in use, so it does not wait |
+| 2026-12-24 | 2.18 added | BUG-214, same reading: a sweep of one repository would sweep them all |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |

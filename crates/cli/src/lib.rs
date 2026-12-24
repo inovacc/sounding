@@ -219,7 +219,7 @@ enum Cmd {
     /// one repository, or of all with `--all`); an open one is never touched and the branches stay. A worktree
     /// exists only while its feature is worked on: `sounding feature` refuses a new one while a finished one stays.
     Worktrees {
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         repo: Option<String>,
         #[arg(long)]
         all: bool,
@@ -253,7 +253,7 @@ enum Cmd {
     /// when it refuses.
     Janitor {
         /// A repository (path, `<org>/<repo>` or name); repeatable.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         repo: Vec<String>,
         #[arg(long)]
         all: bool,
@@ -644,7 +644,7 @@ enum SessionsCmd {
     Open {
         names: Vec<String>,
         /// Every saved session.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "names")]
         all: bool,
         /// Also one that is already open.
         #[arg(long)]
@@ -3569,6 +3569,19 @@ mod tests {
             Some("aviso: --from, --owner no se usa con --done")
         );
         assert!(unused_with("--done", &[("--from", false)]).is_none());
+    }
+
+    /// BUG-214: a repository named beside `--all` was ignored, and the command acted on every one.
+    #[test]
+    fn a_named_repository_and_all_are_not_taken_together() {
+        let bad = |a: &[&str]| Cli::try_parse_from(a).is_err();
+        for cmd in ["janitor", "worktrees", "land"] {
+            assert!(bad(&["sounding", cmd, "--all", "--repo", "o/x"]), "{cmd}");
+            assert!(!bad(&["sounding", cmd, "--all"]), "{cmd}");
+            assert!(!bad(&["sounding", cmd, "--repo", "o/x"]), "{cmd}");
+        }
+        assert!(bad(&["sounding", "sessions", "open", "one", "--all"]));
+        assert!(!bad(&["sounding", "sessions", "open", "--all"]));
     }
 
     /// BUG-202: `--check` makes nothing, so it cannot be asked together with the end of a feature.
