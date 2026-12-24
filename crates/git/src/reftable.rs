@@ -450,7 +450,7 @@ mod tests {
         );
         assert_eq!(snap.commits[0].author_name, "Ana María");
         assert_eq!(snap.commits[0].author_email, "ana@example.invalid");
-        assert_eq!(snap.commits[0].parents, [first.clone()]);
+        assert_eq!(snap.commits[0].parents, std::slice::from_ref(&first));
         assert!(snap.commits[0].author_time > 0);
         assert_eq!(snap.root_commit.as_deref(), Some(first.as_str()));
         assert!(!snap.commits_truncated);
