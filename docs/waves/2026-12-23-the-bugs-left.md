@@ -135,8 +135,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.2 | - | - | - | - |
 | 2.3 | built from d87977d: `keep` → `[se va] sin cambios, sin stashes; su commit reciente ya está en el destino; 1 refs en el destino`; `release` → `se puede liberar`; the commit in the target → `could not get object info` | - | - | - |
 | 2.4 | the test held it: `find_feature(&only, "other", "feat")` gave `fix/other` | - | - | - |
-| 2.5 | installed 9926569, scratch repository with `docs/login`, `fix/login`, `feat/sso-token`: `feature login --done` removed the folder of `docs/login`, no question asked | - | - | - |
-| 2.6 | installed 9926569, the same command: not ended after 8 minutes, 17,058 other operations at 30 a second | - | - | - |
+| 2.5 | installed 9926569, scratch repository with `docs/login`, `fix/login`, `feat/sso-token`: `feature login --done` `o_app_login: carpeta quitada, rama docs/login borrada`; `feature token --done`: `o_app_sso-token: carpeta quitada, rama feat/sso-token borrada` | - | - | - |
+| 2.6 | installed 9926569, those two commands: 6 min 44 s between them; the first at 17,058 other operations, 30 a second | - | - | - |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
