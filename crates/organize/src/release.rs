@@ -12,7 +12,7 @@ use index::Index;
 use serde::Serialize;
 
 use crate::OrganizeError;
-use crate::keep::{own_orgs, reachable_tips, sample, stash_oids};
+use crate::keep::{own_orgs, reachable_tips, sample, stash_oids, uncommitted_files};
 use crate::plan::{Action, Class, Item, Plan};
 use crate::reach::Door;
 
@@ -293,12 +293,11 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
             .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
             .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
         let own = own_orgs(&index.homes()?, &owner);
-        match not_held(Path::new(root), Path::new(target), &own) {
-            Ok(names) if names.is_empty() => {}
-            Ok(names) => {
+        match not_held(index, Path::new(root), Path::new(target), &own) {
+            Ok(None) => {}
+            Ok(Some(line)) => {
                 r.state = RepoState::Missing;
-                r.missing
-                    .push(format!("{target} no tiene: {}", sample(&names)));
+                r.missing.push(line);
             }
             Err(why) => {
                 r.state = RepoState::Unknown;
@@ -328,30 +327,73 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
     Ok(r)
 }
 
-/// The names of the branches, tags, stashes and detached `HEAD` of the repository at `copy` that the one at `target`
-/// does not hold, by the check `keep` makes ([`reachable_tips`] against [`Door::reached`]): `own` says whose
-/// remote-tracking branches count.
+/// What the repository at `target` lacks of the one at `copy`, as one line, by the check `keep` makes: the branches,
+/// tags, stashes and detached `HEAD` ([`reachable_tips`] against [`Door::reached`], `own` saying whose
+/// remote-tracking branches count) or, for a copy with no commit, the files of its working tree (BUG-195).
 ///
 /// # Errors
-/// Why the copy or the target could not be read.
-fn not_held(copy: &Path, target: &Path, own: &HashSet<String>) -> Result<Vec<String>, String> {
+/// Why the copy or the target could not be read or compared.
+fn not_held(
+    index: &Index,
+    copy: &Path,
+    target: &Path,
+    own: &HashSet<String>,
+) -> Result<Option<String>, String> {
     let repo =
         git::open_repository(copy).map_err(|e| format!("no se pudo abrir la copia: {e:#}"))?;
     let stashes = stash_oids(&repo)
         .map_err(|e| format!("no se pudieron leer sus stashes: {}", e.message()))?;
     let wanted = reachable_tips(&repo, &stashes, own)
         .map_err(|e| format!("no se pudieron leer sus refs: {}", e.message()))?;
-    if wanted.is_empty() {
-        return Ok(Vec::new());
+    let unborn = matches!(repo.head(), Err(e) if e.code() == git2::ErrorCode::UnbornBranch);
+    let files = if wanted.is_empty() && unborn && !repo.is_bare() {
+        // every indexed repository: one nested in this folder is judged on its own, and an unindexed one shows to
+        // git as a folder, never as a file
+        let known: HashSet<String> = index
+            .repositories()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|row| norm(&row.root))
+            .collect();
+        uncommitted_files(&repo, copy, &known)
+            .map_err(|e| format!("no se pudo leer su estado: {}", e.message()))?
+    } else {
+        Vec::new()
+    };
+    if wanted.is_empty() && files.is_empty() {
+        return Ok(None);
     }
-    let held = Door::open(target)
-        .and_then(|door| door.reached())
-        .map_err(|e| format!("no se pudo leer {}: {e}", target.display()))?;
-    Ok(wanted
+    let unread = |e: String| format!("no se pudo leer {}: {e}", target.display());
+    let door = Door::open(target).map_err(unread)?;
+    let held = door.reached().map_err(unread)?;
+    if !files.is_empty() {
+        // a file is looked for in the commits' trees, which only libgit2 reads here
+        let Door::Git(holder) = &door else {
+            return Err(format!(
+                "{} guarda sus referencias como reftable: no se pudo comparar el trabajo sin commit",
+                target.display()
+            ));
+        };
+        let lacking: Vec<String> = files
+            .into_iter()
+            .filter(|(path, oid)| !held.holds_file(holder, path, *oid))
+            .map(|(path, _)| path)
+            .collect();
+        return Ok((!lacking.is_empty()).then(|| {
+            format!(
+                "{} no tiene su trabajo sin commit: {}",
+                target.display(),
+                sample(&lacking)
+            )
+        }));
+    }
+    let missing: Vec<String> = wanted
         .into_iter()
         .filter(|(_, oid)| !held.holds(*oid))
         .map(|(name, _)| name)
-        .collect())
+        .collect();
+    Ok((!missing.is_empty())
+        .then(|| format!("{} no tiene: {}", target.display(), sample(&missing))))
 }
 
 /// The commit of the detached `HEAD` of the repository at `root`; `None` when `HEAD` is on a branch.

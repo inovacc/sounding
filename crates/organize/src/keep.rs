@@ -1134,7 +1134,7 @@ fn tree_state(repo: &Repository) -> Result<TreeState, git2::Error> {
 /// Every file of the working tree not committed as it is (changed or untracked, untracked folders walked), with the id
 /// its content has as a blob; a deleted file holds nothing and is left out, and so is what lies in a repository nested
 /// in this one (`known`, normalized roots), which is judged on its own.
-fn uncommitted_files(
+pub(crate) fn uncommitted_files(
     repo: &Repository,
     root: &Path,
     known: &HashSet<String>,

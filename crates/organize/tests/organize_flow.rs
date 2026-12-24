@@ -3498,3 +3498,39 @@ fn an_annotated_tag_is_held_when_the_target_reaches_its_commit_as_keep_says() {
         "{rel:#?}"
     );
 }
+
+// ---- BUG-195: a repository with no commit is held only when the target has its files ----
+
+#[test]
+fn a_repository_with_no_commit_is_releasable_only_while_the_target_has_its_files() {
+    let src = scratch("unborn195-src");
+    let dest = scratch("unborn195-dest");
+    let loose = src.join("loose");
+    fs::create_dir_all(&loose).expect("mkdir");
+    Repository::init(&loose).expect("init");
+    fs::write(loose.join("a.txt"), "1\n").expect("write");
+    fs::write(loose.join(".gitignore"), "*.log\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    // an ignored file is named apart and does not block
+    fs::write(loose.join("build.log"), "x\n").expect("write");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+
+    fs::write(loose.join("a.txt"), "2\n").expect("write");
+    fs::write(loose.join("new.txt"), "new\n").expect("write");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene su trabajo sin commit: a.txt, new.txt")),
+        "{rel:#?}"
+    );
+}
