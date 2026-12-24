@@ -1400,6 +1400,12 @@ fn a_full_copy_waits_while_its_home_is_cut_without_a_mark() {
     fs::remove_file(object).expect("remove object");
     let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
     assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let says = |needle: &str| {
+        k.repos
+            .iter()
+            .any(|r| r.why.iter().any(|w| w.contains(needle)))
+    };
+    assert!(says("tiene la historia recortada"), "{k:#?}");
     assert!(copy.join(".git").exists(), "nothing was deleted");
 }
 

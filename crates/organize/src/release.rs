@@ -430,8 +430,12 @@ pub(crate) fn cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Opt
 
 /// [`cut_line`] for a history that stops without git's mark: a commit under a reference or `HEAD` of `holder` names a
 /// parent that is not there, and the copy has it. A holder that cannot be walked for another reason counts as cut.
-/// Not asked by `keep`, whose walk of such a holder fails, so the copy waits.
-fn unmarked_cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Option<String> {
+/// `keep` holds the copy without it, because its own walk of such a holder fails, and asks it to say why.
+pub(crate) fn unmarked_cut_line(
+    copy: &Repository,
+    holder: &Repository,
+    at: &Path,
+) -> Option<String> {
     let cut = lacks_what_copy_has(copy, holder).unwrap_or(true);
     // `--unshallow` is refused on a repository without the mark
     cut.then(|| history_cut(at, "git fetch --refetch origin"))

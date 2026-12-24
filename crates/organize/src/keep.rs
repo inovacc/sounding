@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::OrganizeError;
 use crate::reach::Reached;
-use crate::release::{cut_line, norm, same, under};
+use crate::release::{cut_line, norm, same, under, unmarked_cut_line};
 
 /// A commit of its own younger than this many days is someone working in the repository.
 pub const ACTIVE_DAYS: i64 = 90;
@@ -698,6 +698,14 @@ impl Ctx<'_> {
             }
         }
         if !missing.is_empty() {
+            // a holder that could not be walked may be cut without git's mark: that is why it holds nothing
+            let unwalked = holders
+                .iter()
+                .zip(&reached)
+                .filter(|(_, slot)| matches!(slot, Walked::Unreadable));
+            cut.extend(
+                unwalked.filter_map(|((at, holder), _)| unmarked_cut_line(&repo, holder, at)),
+            );
             wait.push(format!(
                 "{} no tiene: {}",
                 self.dest.display(),
