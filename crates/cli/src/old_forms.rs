@@ -33,7 +33,7 @@ pub const OLD_FORMS: &[OldForm] = &[
     slash("/repo status <nombre>", "status <ruta>"),
     slash("/repo history <nombre>", "log <ruta>"),
     slash("/repo files <nombre>", "files <ruta>"),
-    slash("/repo diff <nombre>", "diff <ruta> <commit>"),
+    slash("/repo diff <nombre>", "diff <ruta> <commit más reciente>"),
     slash("/repo search <texto…>", "search <texto>"),
     slash("/organize duplicates", "duplicates"),
     slash("/organize status", "states --json"),
@@ -47,7 +47,8 @@ pub const OLD_FORMS: &[OldForm] = &[
 ];
 
 impl OldForm {
-    /// Whether `words`, what was typed after `sounding`, is this form.
+    /// Whether `words`, what was typed after `sounding`, begins with this form. Words after it do not count: the program
+    /// refuses the ones it does not take, and takes any after `/repo index destination`.
     fn matches(&self, words: &[String]) -> bool {
         let mut typed = words.iter();
         for want in self.old.split(' ') {
@@ -61,7 +62,7 @@ impl OldForm {
                 return false;
             }
         }
-        typed.next().is_none()
+        true
     }
 
     /// The line that goes to stderr when the form is used.
@@ -130,7 +131,11 @@ mod tests {
         assert_eq!(new("/repo refresh foo"), Some("rescan --repo <nombre>"));
         assert_eq!(new("/repo search una frase larga"), Some("search <texto>"));
         assert_eq!(new("/worktrees foo"), Some("worktrees --repo <repo>"));
-        for no in ["/repos foo", "/repo search", "/repo status", "repos", "/x"] {
+        assert_eq!(
+            new("/repo index destination now"),
+            Some("scan <destino> --depth 2")
+        );
+        for no in ["/repo search", "/repo status", "repos", "/x"] {
             assert_eq!(new(no), None, "{no}");
         }
     }

@@ -20,7 +20,7 @@ How the commands of `sounding` are named, and the old names that still work.
 The slash forms were a second way to write commands that already exist. The Lumi chat of the window has its own slash
 commands ([`README.md`](../README.md)), and they do not change.
 
-`<ruta>` is the whole path of the repository's folder.
+`<ruta>` is the whole path of the repository's folder; the newest commit is the first line of `sounding log <ruta>`.
 
 | Old | Now | Old since | Not removed before |
 |---|---|---|---|
@@ -31,7 +31,7 @@ commands ([`README.md`](../README.md)), and they do not change.
 | `sounding /repo status <nombre>` | `sounding status <ruta>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo history <nombre>` | `sounding log <ruta>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo files <nombre>` | `sounding files <ruta>` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo diff <nombre>` | `sounding diff <ruta> <commit>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo diff <nombre>` | `sounding diff <ruta> <commit más reciente>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo search <texto…>` | `sounding search <texto>` | 2026-12-24 | 2027-01-24 |
 | `sounding /organize duplicates` | `sounding duplicates` | 2026-12-24 | 2027-01-24 |
 | `sounding /organize status` | `sounding states --json` | 2026-12-24 | 2027-01-24 |
