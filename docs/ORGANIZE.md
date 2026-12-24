@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:018 (RFC 3339) 2026-12-23T14:31:47Z -->
+<!-- rev:019 (RFC 3339) 2026-12-24T00:13:37Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -138,6 +138,9 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   branch of the canonical enters under its own name; if another history holds that name, as
   `copia/<canonical-slug>/<branch>`.
 - R-15 Each stash enters as `copia/<slug>/stash-<n>`, pointing at the stash commit.
+- R-15a A commit only a detached `HEAD` of a copy reaches enters as `copia/<slug>/head` (or the next free `head-<n>`),
+  for the canonical copy too, into a new destination as into an existing one; a repository already in its place gets none
+  (BUG-192).
 - R-16 If the copy has uncommitted changes, a commit `wip: cambios sin confirmar en <ruta>` ("uncommitted changes in
   <path>") is built. Its tree is the copy's working tree (modified tracked files and untracked files that are not
   ignored), its parent is the copy's HEAD, its author and committer are `Sounding Organizar <organizar@sounding.local>`,

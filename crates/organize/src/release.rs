@@ -427,6 +427,7 @@ fn add_word(b: &crate::plan::BranchAdd) -> &'static str {
     match b.kind {
         crate::plan::AddKind::Branch => "rama",
         crate::plan::AddKind::Stash => "stash",
+        crate::plan::AddKind::Head => "HEAD suelta",
         crate::plan::AddKind::Wip => "cambios sin commit",
         crate::plan::AddKind::Recovered => "historia recuperada",
         crate::plan::AddKind::Advance => "avance de rama",

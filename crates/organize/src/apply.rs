@@ -1142,7 +1142,20 @@ fn copy_files(source: &Path, target: &Path) -> Result<Stats, Stop> {
     })
 }
 
-/// Branches and stashes of one source as refs of the target.
+/// The commit an [`AddKind::Head`] brings. The source is read again, as for a branch: a `HEAD` still detached that
+/// moved on from the planned commit gives the newer one; anywhere else, the planned commit, as a stash does.
+fn head_commit(src: &Repository, planned: Oid) -> Result<Oid, git2::Error> {
+    src.find_commit(planned)?;
+    if src.head_detached()?
+        && let Ok(now) = src.head().and_then(|h| h.peel_to_commit())
+        && src.graph_descendant_of(now.id(), planned).unwrap_or(false)
+    {
+        return Ok(now.id());
+    }
+    Ok(planned)
+}
+
+/// Branches, stashes and a detached `HEAD` of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = match git::open_repository(target) {
@@ -1186,6 +1199,18 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(&src, Oid::from_str(oid)?) {
+                Ok(oid) => {
+                    source_of.push((oid, r.clone()));
+                    oid
+                }
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",
@@ -1396,6 +1421,15 @@ fn import_refs_reftable(
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(src, Oid::from_str(oid)?) {
+                Ok(oid) => oid,
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",
