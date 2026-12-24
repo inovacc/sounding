@@ -116,7 +116,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 * **Done-signal:** in tests with the forge replaced, a delivery without a folder leaves no local branch the base holds, and a pull request into another base is refused before any merge.
 * **Real data:** the tests' repositories, staged with git and a bare origin (no pull request is merged on GitHub for a proof). This wave's own delivery is made without its folder, which shows 2.1 on GitHub.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` run by the session at b55c2cb, through Quilate: exit 0, 758 passed, 0 failed, 1 ignored; only this document changed after it · **Judge:** -
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -143,24 +143,24 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | - |
-| 2.2 | - | - | - | - |
-| 2.3 | built from d87977d: `keep` → `[se va] sin cambios, sin stashes; su commit reciente ya está en el destino; 1 refs en el destino`; `release` → `se puede liberar`; the commit in the target → `could not get object info` | - | - | - |
-| 2.4 | the test held it: `find_feature(&only, "other", "feat")` gave `fix/other` | - | - | - |
-| 2.5 | installed 9926569, scratch repository with `docs/login`, `fix/login`, `feat/sso-token`: `feature login --done` `o_app_login: carpeta quitada, rama docs/login borrada`; `feature token --done`: `o_app_sso-token: carpeta quitada, rama feat/sso-token borrada` | - | - | - |
-| 2.6 | installed 9926569, those two commands: 6 min 44 s between them; the first at 17,058 other operations, 30 a second | - | - | - |
-| 2.7 | installed 9926569: `o_app_x_login: carpeta quitada, rama fix/login borrada` | - | - | - |
-| 2.8 | installed 9926569: `error: comando slash desconocido: /api`, exit 1 | - | - | - |
-| 2.9 | installed 9926569: `object not found - no match for id (137fbbe345000…)`, exit 1 | - | - | - |
-| 2.10 | installed 9926569: `0 repositorios coinciden con «…/p200/app»; usa la ruta completa para identificar uno` | - | - | - |
-| 2.11 | installed 9926569: `search app`, with a repository `app`: nothing, exit 0 | - | - | - |
-| 2.12 | installed 9926569: `--db does not apply`, with no `--db` typed | - | - | - |
-| 2.13 | read in the code | - | - | - |
-| 2.14 | read in the code | - | - | - |
-| 2.15 | read in the code | - | - | - |
-| 2.16 | read in the code | - | - | - |
-| 2.17 | installed 9926569: folder gone, `error: not pruning locked working tree`, exit 1 | - | - | - |
-| 2.18 | read in the code | - | - | - |
+| 2.1 | - | `crates/cli/src/workspace.rs:4999`, `:5029`, `:5050`, `:5083`; the squash case of `:4999` seen failing at caaca15 (BUG-212), the rest not seen failing: the wave had one compile turn for its code | owed: this wave's own delivery, after this file is merged; its line goes in the pull request's `Live:` comment | built |
+| 2.2 | - | `crates/cli/src/workspace.rs:5135`; not seen failing: the wave had one compile turn for its code | none on GitHub, as the item says | built |
+| 2.3 | built from d87977d: `keep` → `[se va] sin cambios, sin stashes; su commit reciente ya está en el destino; 1 refs en el destino`; `release` → `se puede liberar`; the commit in the target → `could not get object info` | `crates/organize/tests/organize_flow.rs:3622`, `:3642`, `:3648`, `:3655`; not seen failing: the wave had one compile turn for its code | `keep` → `[se queda] …/dest no tiene: HEAD del worktree wt; commit propio hace 0 días`; `release` → `no se puede liberar`, `[falta] … no tiene: HEAD del worktree wt`. The word is `se queda` and not the `espera` the item wrote: the commit is recent; the same with the worktree's folder gone | proven |
+| 2.4 | the test held it: `find_feature(&only, "other", "feat")` gave `fix/other` | `crates/cli/src/workspace.rs:5108`; the old test that held the wrong answer was corrected | none on GitHub, as the item says | built |
+| 2.5 | installed 9926569, scratch repository with `docs/login`, `fix/login`, `feat/sso-token`: `feature login --done` `o_app_login: carpeta quitada, rama docs/login borrada`; `feature token --done`: `o_app_sso-token: carpeta quitada, rama feat/sso-token borrada` | `crates/project/src/worktree.rs:2001`; not seen failing: the wave had one compile turn for its code | `error: hay varios worktrees «login»: o_app_docs-login, o_app_login; ninguno se tocó: usa el nombre entero de la carpeta`, exit 1, both folders and branches there; then `feature o_app_login --done` → `o_app_login: carpeta quitada, rama fix/login borrada`, and `docs/login` there | proven |
+| 2.6 | installed 9926569, those two commands: 6 min 44 s between them; the first at 17,058 other operations, 30 a second | none, as the item says | `feature o_app_login --repo <scratch> --done` against the live index: 50 s, the folder and the branch gone. Its count of other operations was not read | proven |
+| 2.7 | installed 9926569: `o_app_x_login: carpeta quitada, rama fix/login borrada` | `crates/cli/src/lib.rs:3589`; not seen failing: the wave had one compile turn for its code | `error: the argument '--done' cannot be used with '--check'`, exit 2, the folder there | proven |
+| 2.8 | installed 9926569: `error: comando slash desconocido: /api`, exit 1 | `crates/cli/src/lib.rs:3457`; not seen failing: the wave had one compile turn for its code | `search /api` → no line, exit 0, and no `comando slash desconocido`; on the scratch index, not on a copy of the live one | proven |
+| 2.9 | installed 9926569: `object not found - no match for id (137fbbe345000…)`, exit 1 | the ten-character case in `crates/git/src/diff.rs`; not seen failing: the wave had one compile turn for its code | `diff app 137fbbe345` → `Added a.txt +1 -0`, exit 0 | proven |
+| 2.10 | installed 9926569: `0 repositorios coinciden con «…/p200/app»; usa la ruta completa para identificar uno` | `crates/cli/src/lib.rs:3483`; not seen failing: the wave had one compile turn for its code | `rescan --repo <whole path>` → `[1/1] ok … commits=1 files=1`, exit 0 | proven |
+| 2.11 | installed 9926569: `search app`, with a repository `app`: nothing, exit 0 | `crates/cli/src/lib.rs:3505`; not seen failing: the wave had one compile turn for its code | `search app` → `repo    <the folder of app>` | proven |
+| 2.12 | installed 9926569: `--db does not apply`, with no `--db` typed | `crates/cli/src/lib.rs:3533`; not seen failing: the wave had one compile turn for its code | `error: the setup path must be an existing .exe file: …/nohay.exe` | proven |
+| 2.13 | read in the code | `crates/cli/src/lib.rs:3543`; not seen failing: the wave had one compile turn for its code | installed 9926569: `janitor --remote --sweep` runs, `--sweep` ignored. Now: `error: the argument '--remote' cannot be used with '--sweep'`, exit 2; `keep … --delete --fate espera` → `usa uno de los dos (…); no se tocó nada`, exit 1, the repository there | proven |
+| 2.14 | read in the code | none, as the item says | installed 9926569: `errores 1` and exit 0. Now: `error: 1 errores; cada uno está en su repositorio`, exit 1 | proven |
+| 2.15 | read in the code | `crates/cli/src/newproject.rs:500`; not seen failing: the wave had one compile turn for its code | installed 9926569: `creado …/prueba-y`. Now: `error: no hay una terminal para preguntar si lo creo: añade --yes; no se creó nada`, exit 1, no folder; with `--yes` → `creado …` | proven |
+| 2.16 | read in the code | none: text | `projects o --json` → the organization `o` with `prueba-x`; the text read at `crates/aihost/src/assets.rs:21-22` | proven |
+| 2.17 | installed 9926569: folder gone, `error: not pruning locked working tree`, exit 1 | `crates/project/src/worktree.rs:2318`; not seen failing: the wave had one compile turn for its code | `o_app_locked: carpeta se queda, rama se queda`, `está bloqueado (agente en marcha): el worktree se queda`, both there | proven |
+| 2.18 | read in the code | `crates/cli/src/lib.rs:3576`; not seen failing: the wave had one compile turn for its code | installed 9926569: the pair is taken (it goes on to ask for the projects folder). Now: `error: the argument '--all' cannot be used with '--repo <REPO>'`, exit 2 | proven |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
