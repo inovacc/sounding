@@ -104,11 +104,11 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | installed 27c6a66 (same code in these crates): `skip … tre  broken_refs  objects exist but HEAD, or the history under it, cannot be read`; `0 indexed, 1 unreadable` | - | - | - |
-| 1.2 | the same line for `operation`; `0 indexed, 1 unreadable` | - | - | - |
-| 1.3 | home `git clone --depth 2` of the copy with `.git\shallow` taken away: `release` → `se puede liberar`, `en el destino: 1`; `keep` → `[espera] … no tiene: main` | - | - | - |
-| 1.4 | installed 27c6a66: `apply` → `refs 1 creadas`; the commit in the target → `Not a valid object name`; `release` → `se puede liberar` | - | - | - |
-| 1.5 | installed 27c6a66: (a) the stash in the target → `could not get object info`, `release` → `se puede liberar`; (b) `release` → `se puede liberar`, `en el destino: 2` | - | - | - |
+| 1.1 | installed 27c6a66 (same code in these crates): `skip … tre  broken_refs  objects exist but HEAD, or the history under it, cannot be read`; `0 indexed, 1 unreadable` | `crates/git/src/lib.rs:1237`, `:1262`, `:1298`, `crates/cli/src/lib.rs:3713`; no: the defect was seen on the installed program | - | - |
+| 1.2 | the same line for `operation`; `0 indexed, 1 unreadable` | `crates/git/src/reftable.rs:392`, `:469`, `:484`, `crates/organize/tests/keep_flow.rs:1460`, `crates/organize/tests/organize_flow.rs:3246`; no | - | - |
+| 1.3 | home `git clone --depth 2` of the copy with `.git\shallow` taken away: `release` → `se puede liberar`, `en el destino: 1`; `keep` → `[espera] … no tiene: main` | `crates/organize/tests/organize_flow.rs:2868`, `:2903`, `crates/organize/tests/keep_flow.rs:1372`; no | - | - |
+| 1.4 | installed 27c6a66: `apply` → `refs 1 creadas`; the commit in the target → `Not a valid object name`; `release` → `se puede liberar` | `crates/organize/tests/organize_flow.rs:3049`, `:3072`, `:3083`, `:3107`, `:3136`, `:3174`, `:3207`; no | - | - |
+| 1.5 | installed 27c6a66: (a) the stash in the target → `could not get object info`, `release` → `se puede liberar`; (b) `release` → `se puede liberar`, `en el destino: 2` | `crates/organize/tests/organize_flow.rs:3303`, `:3314`, `:3336`, `:3373`, `:3400`, `:3415`, `:3452`, `:3478`, `:3506`; no | - | - |
 
 ### Wave 2: a delivery without a folder trusts what it did not read
 
@@ -203,3 +203,6 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-23 | 1.5 takes BUG-194 (a): `release` makes the check of `keep` | four cases of one cause in one evening: `release` trusts the plan. BUG-194 (b) stays open: how a tag's commit is named in an existing target is not decided |
 | 2026-12-23 | 1.5 takes BUG-195 (a) | the same check: a copy with no commit has files and no reference to look for. (b) stays open |
 | 2026-12-24 | proof 4.2: `sounding map B:\` was started once on 2026-12-23 22:48 with the installed 51781a4 and stopped by the session at 00:21, with no output yet | the machine was at 100 % of its processor (a Microsoft Defender scan) and the read of the whole disk added to it; it is run again when the machine is free |
+| 2026-12-24 | `keep` asks for the unmarked cut too, only for a home it could not walk and when something is missing | its proof answered `no tiene: main`, which names a branch the home has; the item asks for the line of BUG-189 in both |
+| 2026-12-24 | `plan` says «le falta parte de su historia: las ramas cortadas no se traen» for a new target whose source is cut | item 1.1 takes such a source off the path of BUG-180, which said it: the test `a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_broken_head` failed on the first run of the wave. The line that test asks for stays; only its premise, that the source is unreadable, changed |
+| 2026-12-24 | BUG-196 filed, not in this wave | the index of words does not read a reftable repository; nothing is lost by it |
