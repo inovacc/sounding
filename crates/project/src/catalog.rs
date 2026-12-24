@@ -148,7 +148,8 @@ fn stacks_of(repo: &Path) -> Vec<Stack> {
 const STOP: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "into", "una", "uno", "los", "las", "del",
     "que", "con", "para", "por", "sus", "como", "una", "este", "esta", "eso", "todo", "app",
-    "tool", "project", "proyecto", "repo", "rust", "go", "cli", "lib",
+    "tool", "project", "proyecto", "repo", "rust", "go", "cli", "lib", "one", "its", "own", "each",
+    "every",
 ];
 
 /// The words of `text` that can tell two projects apart: lowercase, three letters or more, no stop words.
