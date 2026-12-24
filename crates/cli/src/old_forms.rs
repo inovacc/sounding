@@ -3,16 +3,16 @@
 //! `docs/COMMAND-TAXONOMY.md`. An old form does what it always did.
 
 /// One old form that still works.
-pub struct OldForm {
+pub(crate) struct OldForm {
     /// How it was written, after `sounding`: a word in `<…>` stands for one of the person's own, `<texto…>` for one or
     /// more.
-    pub old: &'static str,
+    pub(crate) old: &'static str,
     /// How it is written now, after `sounding`.
-    pub new: &'static str,
+    pub(crate) new: &'static str,
     /// The day it became old, `YYYY-MM-DD`.
-    pub since: &'static str,
+    pub(crate) since: &'static str,
     /// The day before which it is not removed, at least 30 days after `since`.
-    pub removed_not_before: &'static str,
+    pub(crate) removed_not_before: &'static str,
 }
 
 const fn slash(old: &'static str, new: &'static str) -> OldForm {
@@ -25,7 +25,7 @@ const fn slash(old: &'static str, new: &'static str) -> OldForm {
 }
 
 /// Every old form. The first that matches is the one named, so a literal word goes before a `<…>`.
-pub const OLD_FORMS: &[OldForm] = &[
+pub(crate) const OLD_FORMS: &[OldForm] = &[
     slash("/repos", "repos"),
     slash("/repo index destination", "scan <destino> --depth 2"),
     slash("/repo refresh all", "rescan"),
@@ -66,7 +66,7 @@ impl OldForm {
     }
 
     /// The line that goes to stderr when the form is used.
-    pub fn notice(&self) -> String {
+    pub(crate) fn notice(&self) -> String {
         format!(
             "aviso: «sounding {}» es una forma antigua desde {}; ahora es «sounding {}». Sigue funcionando y no se quita antes de {}",
             self.old, self.since, self.new, self.removed_not_before
@@ -75,7 +75,7 @@ impl OldForm {
 }
 
 /// The old form that `words` is, if it is one.
-pub fn find(words: &[String]) -> Option<&'static OldForm> {
+pub(crate) fn find(words: &[String]) -> Option<&'static OldForm> {
     OLD_FORMS.iter().find(|f| f.matches(words))
 }
 
