@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:027 (RFC 3339) 2026-11-25T12:53:39Z -->
+<!-- rev:028 (RFC 3339) 2026-12-24T13:02:29Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -110,7 +110,7 @@ section 26.4. Sounding's separate Lumi chat has not yet connected this catalogue
 
 ## Slash commands
 
-Enter app commands in the Lumi chat composer; the global search field remains for searching commits and files. The CLI accepts the corresponding command syntax (`sounding /repo status foo`):
+Enter app commands in the Lumi chat composer; the global search field remains for searching commits and files. The terminal still accepts them (`sounding /repo status foo`), as old forms: each one says on stderr which command to use, and none is removed before 2027-01-24 ([`docs/COMMAND-TAXONOMY.md`](docs/COMMAND-TAXONOMY.md)).
 
 - `/repos`
 - `/repo index destination`, `/repo refresh <nombre|all>`, `/repo status <nombre>`, `/repo history <nombre>`, `/repo files <nombre>`, `/repo diff <nombre>`, `/repo search <texto>`

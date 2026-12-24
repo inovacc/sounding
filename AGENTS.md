@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:025 (RFC 3339) 2026-12-18T02:03:30Z -->
+<!-- rev:026 (RFC 3339) 2026-12-24T13:02:29Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -141,5 +141,6 @@ the existing signing key has a password. The release assets are public with the 
 ## Records
 
 Defects to fix: [`docs/BUGS.md`](docs/BUGS.md). Future work: [`docs/BACKLOG.md`](docs/BACKLOG.md). Limitations
-accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). Living Markdown carries a `rev` tag under its H1, bumped on
+accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). How commands are named, and the old names with their dates:
+[`docs/COMMAND-TAXONOMY.md`](docs/COMMAND-TAXONOMY.md). Living Markdown carries a `rev` tag under its H1, bumped on
 every edit.

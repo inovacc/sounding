@@ -7,6 +7,7 @@ pub mod almanac;
 mod app_install;
 pub mod ask;
 pub mod newproject;
+mod old_forms;
 pub mod plugin;
 pub mod remote;
 pub mod repocmd;
@@ -1415,6 +1416,7 @@ where
     T: Into<OsString> + Clone,
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let old = slash_start(&args).and_then(|start| old_forms::find(&slash_words(&args, start)));
     let args = match expand_slash_command(args) {
         Ok(a) => a,
         Err(e) => {
@@ -1422,6 +1424,9 @@ where
             return 1;
         }
     };
+    if let Some(form) = old {
+        eprintln!("{}", form.notice());
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
@@ -1453,39 +1458,52 @@ fn slash_start(args: &[OsString]) -> Option<usize> {
     None
 }
 
-/// Translate the documented slash grammar to the existing CLI operations. The slash form is also accepted in a
+/// The index typed with `--db <x>` or `--db=<x>`, wherever it stands (BUG-215).
+fn typed_db(args: &[OsString]) -> Option<PathBuf> {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--db" {
+            return rest.next().map(PathBuf::from);
+        }
+        if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--db=")) {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+/// The words of the slash form that begins at `start`, without `--db` and its value.
+fn slash_words(args: &[OsString], start: usize) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut skip = false;
+    for arg in args.iter().skip(start) {
+        if skip {
+            skip = false;
+        } else if arg == "--db" {
+            skip = true;
+        } else if let Some(word) = arg.to_str().filter(|w| !w.starts_with("--db=")) {
+            words.push(word.to_owned());
+        }
+    }
+    words
+}
+
+/// Translate the slash forms ([`old_forms`]) to the operations they stand for. The slash form is also accepted in a
 /// terminal; repository names are resolved from this same local index before Clap sees the command.
 fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     let Some(start) = slash_start(&args) else {
         return Ok(args);
     };
-    let mut parts = Vec::new();
-    let mut skip = false;
-    for arg in args.iter().skip(start) {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if arg == "--db" {
-            skip = true;
-            continue;
-        }
-        if let Some(value) = arg.to_str() {
-            parts.push(value.to_owned());
-        }
-    }
-    let db = args
-        .windows(2)
-        .find(|w| w[0] == "--db")
-        .map(|w| PathBuf::from(&w[1]))
+    let parts = slash_words(&args, start);
+    let typed = typed_db(&args);
+    let db = typed
+        .clone()
         .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from))
         .unwrap_or_else(index::default_path);
     let mut out: Vec<OsString> = vec![args[0].clone()];
     if parts == ["/repos"] {
         out.push("repos".into());
-        return Ok(out);
-    }
-    if parts.len() >= 2 && parts[0] == "/repo" {
+    } else if parts.len() >= 2 && parts[0] == "/repo" {
         match parts[1].as_str() {
             "index" if parts.get(2).is_some_and(|s| s == "destination") => {
                 let idx = open_index(&db)?;
@@ -1556,7 +1574,7 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
         anyhow::bail!("comando slash desconocido: {}", parts.join(" "))
     }
     // Preserve the selected database for the translated invocation.
-    if args.iter().any(|a| a == "--db") {
+    if typed.is_some() {
         out.extend(["--db".into(), db.into_os_string()]);
     }
     Ok(out)
@@ -3451,6 +3469,68 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Every slash form of the table is one the program takes, and it runs the command the table names.
+    #[test]
+    fn every_slash_form_runs_the_command_its_notice_names() {
+        let dir = scratch("slash-old-forms");
+        let root = dir.join("repo-one");
+        fs::create_dir_all(&root).expect("repo folder");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "README.md", "fixture\n", 1_000);
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save snapshot");
+        idx.set_setting("destination", "D:/dest").expect("setting");
+        let mut seen = 0;
+        for form in old_forms::OLD_FORMS
+            .iter()
+            .filter(|f| f.old.starts_with('/'))
+        {
+            let mut args: Vec<OsString> =
+                vec!["sounding".into(), "--db".into(), db.as_os_str().to_owned()];
+            args.extend(form.old.split(' ').map(|w| {
+                if w.starts_with('<') {
+                    "repo-one".into()
+                } else {
+                    w.into()
+                }
+            }));
+            let start = slash_start(&args).expect("a slash form");
+            let found = old_forms::find(&slash_words(&args, start)).expect("in the table");
+            assert_eq!(found.old, form.old);
+            let out = expand_slash_command(args).unwrap_or_else(|e| panic!("{}: {e:#}", form.old));
+            let command = form.new.split(' ').next().expect("a command");
+            assert_eq!(out[1], command, "{}", form.old);
+            let cli = Cli::try_parse_from(out);
+            assert!(cli.is_ok(), "{}: {}", form.old, cli.err().expect("error"));
+            seen += 1;
+        }
+        assert!(seen > 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_slash_form_keeps_the_index_that_was_typed() {
+        let args = |a: &[&str]| -> Vec<OsString> { a.iter().map(|s| OsString::from(*s)).collect() };
+        for typed in [
+            args(&["sounding", "--db", "x", "/repos"]),
+            args(&["sounding", "--db=x", "/repos"]),
+            args(&["sounding", "/repos", "--db", "x"]),
+            args(&["sounding", "/repos", "--db=x"]),
+        ] {
+            assert_eq!(
+                expand_slash_command(typed.clone()).expect("expand"),
+                args(&["sounding", "repos", "--db", "x"]),
+                "{typed:?}"
+            );
+        }
+        assert_eq!(
+            expand_slash_command(args(&["sounding", "/repos"])).expect("expand"),
+            args(&["sounding", "repos"])
+        );
     }
 
     #[test]
