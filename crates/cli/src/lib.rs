@@ -160,7 +160,7 @@ enum Cmd {
         kind: Option<String>,
         /// Only ask: says whether the branch may be made now and what would be made, and makes nothing. Exit code 1
         /// when it may not.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "done")]
         check: bool,
         /// How long you estimate this workstream will take: `<n>m`, `<n>h` or `<n>d`. Asked when absent.
         #[arg(long)]
@@ -1438,16 +1438,25 @@ where
     }
 }
 
+/// Where the slash form begins: the first argument that is not `--db` with its value, when it starts with `/`. A `/`
+/// further on is an argument of the command before it (`search /api`), not a command (BUG-203).
+fn slash_start(args: &[OsString]) -> Option<usize> {
+    let mut rest = args.iter().enumerate().skip(1);
+    while let Some((i, arg)) = rest.next() {
+        let arg = arg.to_str()?;
+        if arg == "--db" {
+            rest.next();
+        } else if !arg.starts_with("--db=") {
+            return arg.starts_with('/').then_some(i);
+        }
+    }
+    None
+}
+
 /// Translate the documented slash grammar to the existing CLI operations. The slash form is also accepted in a
 /// terminal; repository names are resolved from this same local index before Clap sees the command.
 fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
-    let Some(start) = args
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, s)| s.to_str().is_some_and(|value| value.starts_with('/')))
-        .map(|(index, _)| index)
-    else {
+    let Some(start) = slash_start(&args) else {
         return Ok(args);
     };
     let mut parts = Vec::new();
@@ -3357,6 +3366,40 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_slash_in_an_argument_is_not_a_command() {
+        let args = |a: &[&str]| -> Vec<OsString> { a.iter().map(|s| OsString::from(*s)).collect() };
+        for plain in [
+            args(&["sounding", "search", "/api"]),
+            args(&["sounding", "--db", "x", "ask", "/login"]),
+            args(&["sounding", "--db", "/x", "repos"]),
+            args(&["sounding"]),
+            args(&["sounding", "--db"]),
+        ] {
+            assert_eq!(
+                expand_slash_command(plain.clone()).expect("as given"),
+                plain
+            );
+        }
+        assert_eq!(slash_start(&args(&["sounding", "/repos"])), Some(1));
+        assert_eq!(
+            slash_start(&args(&["sounding", "--db", "x", "/repos"])),
+            Some(3)
+        );
+        assert_eq!(
+            slash_start(&args(&["sounding", "--db=x", "/repos"])),
+            Some(2)
+        );
+    }
+
+    /// BUG-202: `--check` makes nothing, so it cannot be asked together with the end of a feature.
+    #[test]
+    fn feature_refuses_check_with_done() {
+        assert!(Cli::try_parse_from(["sounding", "feature", "x", "--done", "--check"]).is_err());
+        assert!(Cli::try_parse_from(["sounding", "feature", "x", "--done"]).is_ok());
+        assert!(Cli::try_parse_from(["sounding", "feature", "x", "--check"]).is_ok());
     }
 
     #[test]

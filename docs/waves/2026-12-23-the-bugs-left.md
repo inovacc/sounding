@@ -126,6 +126,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.4 | BUG-199 | added by amendment. `find_feature` (`crates/cli/src/workspace.rs`) gives only the worktree whose branch is `<kind>/<name>` | in `workspace.rs`: one folder of another kind is not found; the delivery of `feat/login` with a folder `docs/login` leaves that folder and branch | the tests are the proof: no merge is made on GitHub for it |
 | 2.5 | BUG-200 | added by amendment. One function, `named` (`crates/project/src/worktree.rs`), answers which worktree a name means, for `--done`, `remove-worktree` and what the latter reads before: the whole name first, else the only one that answers, else an error that lists them. `matches_name` refuses the end of a longer name. The delivery ends the folder it delivered by its whole name | `crates/project`: two folders of one name, none ended, and the whole name ends that one; `token` does not end `sso-token`. `crates/cli`: the delivery of `feat/login` beside a folder of `docs/login` listed first | on a scratch repository with `docs/login` and `fix/login` open: `S feature login --repo <scratch> --done` → `hay varios worktrees «login»`, both folders there |
 | 2.6 | BUG-201 | added by amendment. `locate` (`crates/cli/src/workspace.rs`) compares the origin of a row before it asks the disk about its folder | none new: the answer does not change, and the tests of `locate` hold it | `S feature <name> --repo <scratch repository> --done` against the live index: its other operations and its time, beside the installed program's |
+| 2.7 | BUG-202 | added by amendment. `--check` of `feature` conflicts with `--done` in the parser (`crates/cli/src/lib.rs`) | `crates/cli`: the pair is refused, each alone is taken | on a scratch repository: `S feature login --done --check` → refused, the folder there |
+| 2.8 | BUG-203 | added by amendment. The slash form begins only at the first argument that is not `--db` (`slash_start`, `crates/cli/src/lib.rs`) | `crates/cli`: `search /api`, `ask /login` and `--db /x repos` pass as given; `/repos` is found after `--db x` and `--db=x` | `S --db <live index copy> search /api` → results or none, no `comando slash desconocido` |
 
 **Ledger**
 
@@ -137,6 +139,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.4 | the test held it: `find_feature(&only, "other", "feat")` gave `fix/other` | - | - | - |
 | 2.5 | installed 9926569, scratch repository with `docs/login`, `fix/login`, `feat/sso-token`: `feature login --done` `o_app_login: carpeta quitada, rama docs/login borrada`; `feature token --done`: `o_app_sso-token: carpeta quitada, rama feat/sso-token borrada` | - | - | - |
 | 2.6 | installed 9926569, those two commands: 6 min 44 s between them; the first at 17,058 other operations, 30 a second | - | - | - |
+| 2.7 | installed 9926569: `o_app_x_login: carpeta quitada, rama fix/login borrada` | - | - | - |
+| 2.8 | installed 9926569: `error: comando slash desconocido: /api`, exit 1 | - | - | - |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
@@ -220,4 +224,5 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | 2.4 added to wave 2 | BUG-199: the same delivery, merging a branch that was not asked for |
 | 2026-12-24 | 2.5 added to wave 2 | BUG-200: found by Codex in the last step of the delivery this wave changes |
 | 2026-12-24 | 2.6 added to wave 2 | BUG-201: met while 2.5 was reproduced; two lines in a file this wave changes |
+| 2026-12-24 | 2.7 and 2.8 added to wave 2 | BUG-202 and BUG-203, found by the command-line audit before the wave was compiled; 2.7 deletes when it was asked not to |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |
