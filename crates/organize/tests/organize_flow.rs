@@ -3564,3 +3564,110 @@ fn a_repository_with_no_commit_is_releasable_only_while_the_target_has_its_files
         "{rel:#?}"
     );
 }
+
+// ---- BUG-198: the HEAD of every worktree record is a tip the target must hold ----
+
+/// `src/tool`, applied to `dest/Acme/Widget`, with a linked worktree `wt` whose folder is then moved out of `src`.
+/// With `lose`, the worktree first gets a commit that only its detached `HEAD` holds, which is returned.
+fn moved_worktree(
+    name: &str,
+    lose: bool,
+) -> (PathBuf, PathBuf, Index, organize::Plan, Option<git2::Oid>) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let away = scratch(&format!("{name}-away"));
+    let r = widget(&src.join("tool"));
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let wt = src.join("wt");
+    r.worktree("wt", &wt, None).expect("worktree");
+    let lost = lose.then(|| {
+        let w = Repository::open(&wt).expect("open");
+        detach_and_commit(&w, &wt, "loose.txt", 2_000)
+    });
+    fs::rename(&wt, away.join("wt")).expect("move");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+    (src, dest, idx, p, lost)
+}
+
+/// Asserts that neither `keep` nor `release` lets `src` go, and that both say `words`.
+fn assert_both_hold(idx: &Index, p: &organize::Plan, src: &Path, dest: &Path, words: &str) {
+    let k = organize::keep(idx, src, dest, 1_800_000_000, false).expect("keep");
+    assert_eq!(k.repos[0].verdict, organize::Fate::Waits, "{:#?}", k.repos);
+    assert!(
+        k.repos[0].why.iter().any(|w| w.contains(words)),
+        "{:#?}",
+        k.repos
+    );
+    let rel = organize::release(idx, p, src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing.iter().any(|m| m.contains(words)),
+        "{rel:#?}"
+    );
+}
+
+/// Asserts that both `keep` and `release` let `src` go.
+fn assert_both_let_go(idx: &Index, p: &organize::Plan, src: &Path, dest: &Path) {
+    let k = organize::keep(idx, src, dest, 1_800_000_000, false).expect("keep");
+    assert_eq!(k.repos[0].verdict, organize::Fate::Goes, "{:#?}", k.repos);
+    let rel = organize::release(idx, p, src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+#[test]
+fn a_moved_worktrees_own_commit_holds_its_repository_until_a_branch_of_the_target_has_it() {
+    let (src, dest, idx, p, lost) = moved_worktree("wt198-lost", true);
+    assert_both_hold(&idx, &p, &src, &dest, "no tiene: HEAD del worktree wt");
+
+    let tool = src.join("tool");
+    let r = Repository::open(&tool).expect("open");
+    let mut saved = r
+        .reference("refs/heads/saved", lost.expect("commit"), false, "t")
+        .expect("branch");
+    Repository::open(dest.join("Acme").join("Widget"))
+        .expect("target")
+        .remote_anonymous(tool.to_str().expect("path"))
+        .expect("remote")
+        .fetch(&["refs/heads/saved:refs/heads/saved"], None, None)
+        .expect("fetch");
+    saved.delete().expect("delete");
+    assert_both_let_go(&idx, &p, &src, &dest);
+}
+
+#[test]
+fn a_moved_worktree_on_a_branch_does_not_hold_its_repository() {
+    let (src, dest, idx, p, _) = moved_worktree("wt198-branch", false);
+    assert_both_let_go(&idx, &p, &src, &dest);
+}
+
+#[test]
+fn a_worktree_record_git_does_not_list_still_holds_its_commit() {
+    let (src, dest, idx, p, _) = moved_worktree("wt198-unlisted", true);
+    fs::remove_file(src.join("tool/.git/worktrees/wt/commondir")).expect("remove");
+    assert_both_hold(&idx, &p, &src, &dest, "no tiene: HEAD del worktree wt");
+}
+
+#[test]
+fn a_worktree_record_whose_head_cannot_be_read_holds_its_repository() {
+    let (src, dest, idx, p, _) = moved_worktree("wt198-unread", false);
+    assert_both_let_go(&idx, &p, &src, &dest);
+    let head = src.join("tool/.git/worktrees/wt/HEAD");
+    fs::remove_file(&head).expect("remove");
+    fs::create_dir(&head).expect("a folder where the file was");
+    assert_both_hold(&idx, &p, &src, &dest, "el HEAD del worktree wt es ilegible");
+
+    // a short id is not a commit: nothing is guessed from it
+    fs::remove_dir(&head).expect("remove");
+    fs::write(&head, "abc123\n").expect("write");
+    assert_both_hold(
+        &idx,
+        &p,
+        &src,
+        &dest,
+        "el HEAD del worktree wt no es una rama ni un commit",
+    );
+}

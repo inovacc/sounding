@@ -318,13 +318,20 @@ pub(crate) fn judge(
         && let Ok(repo) = git::open_repository(Path::new(root))
         && !repo.is_worktree()
     {
-        let outside = worktrees_outside(&repo, folder);
-        if !outside.is_empty() {
-            r.state = RepoState::Missing;
-            r.missing.push(format!(
-                "tiene worktrees fuera de su carpeta: {}",
-                sample(&outside)
-            ));
+        match worktrees_outside(&repo, folder) {
+            Ok(outside) if outside.is_empty() => {}
+            Ok(outside) => {
+                r.state = RepoState::Missing;
+                r.missing.push(format!(
+                    "tiene worktrees fuera de su carpeta: {}",
+                    sample(&outside)
+                ));
+            }
+            Err(e) => {
+                r.state = RepoState::Unknown;
+                r.missing
+                    .push(format!("no se pudieron leer sus worktrees: {e}"));
+            }
         }
     }
     // stashes nobody read (a reftable repository, whose working tree is not read either) are not "no stashes": the

@@ -1653,8 +1653,7 @@ pub fn done_against(
 
 /// `done` when no worktree answers to `name` (wave 4 item 4.2, BUG-127 b): an earlier `--done` removed the folder and
 /// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
-/// ends in `/<name>`) is deleted when the base holds it, and kept with its line when it does not; two or more are
-/// listed and none is ended.
+/// ends in `/<name>`) is ended by [`done_branch`]; two or more are listed and none is ended.
 fn done_branch_only(
     repo: &Repository,
     name: &str,
@@ -1684,6 +1683,21 @@ fn done_branch_only(
             .into());
         }
     };
+    let mut out = done_branch(repo, &branch, earlier)?;
+    out.worktree = name.to_owned();
+    Ok(out)
+}
+
+/// Ends the local branch `branch`, named whole, that has no folder of its own to remove: it is deleted when the base
+/// holds it, and kept with its line when it does not or when a worktree has it checked out.
+///
+/// # Errors
+/// `branch` is the one the main checkout is on or the base, which are never deleted, or git fails.
+pub fn done_branch(
+    repo: &Repository,
+    branch: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     // the checked-out branch of the main checkout is never deleted
     if repo
         .head()
@@ -1703,24 +1717,33 @@ fn done_branch_only(
             git2::Error::from_str(&format!("la rama {branch} es la base: no se borra")).into(),
         );
     }
-    let (merged, ahead) = against_base(repo, &branch, &base);
     let mut out = Done {
-        worktree: name.to_owned(),
+        worktree: branch.to_owned(),
         removed_folder: false,
         cleared_leftover: false,
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: true,
         held: false,
-        branch: Some(branch.clone()),
+        branch: Some(branch.to_owned()),
     };
-    let by_content =
-        !merged && held_by_content(repo, &branch, &base_resolved(repo, &base), earlier);
-    if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
-        repo.find_branch(&branch, BranchType::Local)?.delete()?;
-        out.deleted_branch = Some(branch);
+    // a worktree of another name may have it: deleting it would leave that folder on no branch
+    if crate::janitor::checked_out(repo)
+        .iter()
+        .any(|b| b == branch)
+    {
+        out.kept.push(format!(
+            "la rama {branch} está puesta en un worktree: se queda"
+        ));
+        return Ok(out);
+    }
+    let (merged, ahead) = against_base(repo, branch, &base);
+    let by_content = !merged && held_by_content(repo, branch, &base_resolved(repo, &base), earlier);
+    if merged || (by_content && crate::janitor::on_remote(repo, branch).0) {
+        repo.find_branch(branch, BranchType::Local)?.delete()?;
+        out.deleted_branch = Some(branch.to_owned());
     } else if by_content {
-        out.kept.push(content_kept_line(repo, &branch, &base));
+        out.kept.push(content_kept_line(repo, branch, &base));
     } else {
         out.kept.push(format!(
             "la rama {branch} tiene {ahead} commits que {} no tiene: se queda",

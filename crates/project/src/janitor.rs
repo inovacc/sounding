@@ -112,7 +112,7 @@ fn worktree_records(common: &Path) -> Vec<String> {
 
 /// The branches checked out in the main checkout or a worktree: what git lists, plus what every worktree record's
 /// `HEAD` file names (a worktree git cannot open still holds its branch).
-fn checked_out(repo: &Repository) -> Vec<String> {
+pub(crate) fn checked_out(repo: &Repository) -> Vec<String> {
     let mut out: Vec<String> = head_branch(repo).into_iter().collect();
     out.extend(linked_checked_out(repo));
     out

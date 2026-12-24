@@ -320,7 +320,7 @@ fn judge(
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
 /// writes (the details, numbers and paths, vary); `otro` for none, which the tests refuse.
 pub fn reason_kind(why: &str) -> &'static str {
-    const KINDS: [(&str, &str); 25] = [
+    const KINDS: [(&str, &str); 26] = [
         // first: the phrase starts with another repository's folder, whose name could hold a later needle
         (" la usa por ruta (", "otro repositorio la usa por ruta"),
         (
@@ -360,6 +360,7 @@ pub fn reason_kind(why: &str) -> &'static str {
         ),
         ("tiene worktrees fuera", "worktrees fuera de su carpeta"),
         ("no se pudieron leer sus refs", "refs ilegibles"),
+        ("no se pudieron leer sus worktrees", "worktrees ilegibles"),
         ("tiene su historia", "su historia no está en el destino"),
         ("no tiene historia ni archivos", "vacío"),
         (" no tiene: ", "al destino le faltan refs"),
@@ -598,12 +599,13 @@ impl Ctx<'_> {
             )
         };
         if !repo.is_worktree() {
-            let outside = worktrees_outside(&repo, &row.root);
-            if !outside.is_empty() {
-                wait.push(format!(
+            match worktrees_outside(&repo, &row.root) {
+                Ok(outside) if outside.is_empty() => {}
+                Ok(outside) => wait.push(format!(
                     "tiene worktrees fuera de su carpeta: {}",
                     sample(&outside)
-                ));
+                )),
+                Err(e) => wait.push(format!("no se pudieron leer sus worktrees: {e}")),
             }
         }
         let unindexed = self.unindexed_inside(root);
@@ -1198,9 +1200,13 @@ pub(crate) fn own_orgs(homes: &[(String, String)], owner: &str) -> HashSet<Strin
         .collect()
 }
 
-/// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only
-/// when its remote is one of the person's own organizations (`own`, lowercase): another's remote holds its own branches,
-/// and those are not the person's to lose.
+/// Every ref's commit (or object), the detached HEAD, each stash and, for a repository that is not itself a linked
+/// worktree, the detached HEAD of every worktree record ([`worktree_heads`]), named for the answer. A remote branch
+/// counts only when its remote is one of the person's own organizations (`own`, lowercase): another's remote holds its
+/// own branches, and those are not the person's to lose.
+///
+/// # Errors
+/// The references or a worktree record cannot be read: what the repository holds is not known.
 pub(crate) fn reachable_tips(
     repo: &Repository,
     stashes: &[Oid],
@@ -1239,9 +1245,64 @@ pub(crate) fn reachable_tips(
     {
         out.push(("HEAD".to_owned(), oid));
     }
+    if !repo.is_worktree() {
+        out.extend(worktree_heads(repo)?);
+    }
     for (i, oid) in stashes.iter().enumerate() {
         out.push((format!("stash@{{{i}}}"), *oid));
     }
+    Ok(out)
+}
+
+/// The commit of the detached `HEAD` of every linked worktree record of `repo`, read from `<common>/worktrees` and not
+/// from [`Repository::worktrees`], which leaves out a record git finds incomplete. A worktree whose folder was moved,
+/// deleted or is on a drive that is not there takes nothing of its commit with it: only `repo` holds it, and it goes
+/// with `repo` (BUG-198). A `HEAD` on a branch adds nothing, and neither does a commit the repository no longer has.
+///
+/// # Errors
+/// The records, or the `HEAD` of one, cannot be read: what they hold is not known.
+fn worktree_heads(repo: &Repository) -> Result<Vec<(String, Oid)>, git2::Error> {
+    let records = repo.commondir().join("worktrees");
+    let unread = |e: std::io::Error| {
+        git2::Error::from_str(&format!(
+            "los registros de worktrees en {} son ilegibles: {e}",
+            records.display()
+        ))
+    };
+    let entries = match fs::read_dir(&records) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unread(e)),
+    };
+    let odb = repo.odb()?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unread)?;
+        if !entry.file_type().map_err(unread)?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let head = fs::read_to_string(entry.path().join("HEAD")).map_err(|e| {
+            git2::Error::from_str(&format!("el HEAD del worktree {name} es ilegible: {e}"))
+        })?;
+        let head = head.trim_end();
+        if head.starts_with("ref: ") {
+            continue;
+        }
+        // the whole id: `Oid::from_str` also takes a prefix of one and fills the rest with zeros
+        let oid = Some(head)
+            .filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| Oid::from_str(h).ok())
+            .ok_or_else(|| {
+                git2::Error::from_str(&format!(
+                    "el HEAD del worktree {name} no es una rama ni un commit"
+                ))
+            })?;
+        if odb.exists(oid) {
+            out.push((format!("HEAD del worktree {name}"), oid));
+        }
+    }
+    out.sort();
     Ok(out)
 }
 
@@ -1299,18 +1360,31 @@ fn holder_of(
 
 /// The folders of the linked worktrees of `repo` that are on disk and not under `folder`: their index, their detached
 /// `HEAD` and every commit they made live in `repo`, and go with it.
-pub(crate) fn worktrees_outside(repo: &Repository, folder: &str) -> Vec<String> {
-    repo.worktrees()
-        .map(|names| {
-            names
-                .iter()
-                .flatten()
-                .filter_map(|n| repo.find_worktree(n).ok())
-                .map(|w| w.path().to_string_lossy().into_owned())
-                .filter(|p| Path::new(p).exists() && !under(p, folder))
-                .collect()
-        })
-        .unwrap_or_default()
+///
+/// # Errors
+/// The worktrees cannot be listed or one cannot be opened: an empty list would let `repo` go with them.
+pub(crate) fn worktrees_outside(
+    repo: &Repository,
+    folder: &str,
+) -> Result<Vec<String>, git2::Error> {
+    let names = repo.worktrees()?;
+    let mut out = Vec::new();
+    for name in names.iter() {
+        let Some(name) = name else {
+            return Err(git2::Error::from_str(
+                "un worktree tiene un nombre ilegible",
+            ));
+        };
+        let path = repo
+            .find_worktree(name)?
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        if Path::new(&path).exists() && !under(&path, folder) {
+            out.push(path);
+        }
+    }
+    Ok(out)
 }
 
 /// The author time of the newest commit, on any local branch or the HEAD, not written by Organizar.
