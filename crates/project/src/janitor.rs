@@ -221,6 +221,14 @@ pub(crate) fn on_remote(repo: &Repository, name: &str) -> (bool, bool) {
     (pushed, gone)
 }
 
+/// Whether the remote holds the tip of the local branch `name`: by its upstream, or by `origin/<name>` for a branch
+/// pushed without `-u`, which has none (BUG-212).
+pub(crate) fn origin_holds(repo: &Repository, name: &str) -> bool {
+    on_remote(repo, name).0
+        || tip_of(repo, name)
+            .is_some_and(|tip| remote_holds(repo, &format!("refs/remotes/origin/{name}"), tip))
+}
+
 /// Folders of `<commondir>/worktrees` without a `gitdir` file.
 fn broken_worktree_records(common: &Path) -> Vec<String> {
     let mut out: Vec<String> = fs::read_dir(common.join("worktrees"))

@@ -230,4 +230,5 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | 2.6 added to wave 2 | BUG-201: met while 2.5 was reproduced; two lines in a file this wave changes |
 | 2026-12-24 | 2.7 and 2.8 added to wave 2 | BUG-202 and BUG-203, found by the command-line audit before the wave was compiled; 2.7 deletes when it was asked not to |
 | 2026-12-24 | 2.9 and 2.10 added to wave 2 | BUG-204 and BUG-205, seen with the installed program during the same audit, the wave still waiting for its compile turn |
+| 2026-12-24 | BUG-212 joins item 2.1 | the first run of the gate (caaca15, exit 201: 1 test of `cli` fails, 333 pass) showed that a squashed branch pushed without `-u` was kept with a false line |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |

@@ -1663,7 +1663,7 @@ pub fn done_against(
     if let Some(b) = &f.branch {
         let base_at = base_resolved(repo, &base_branch(repo));
         let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
-        if f.merged || (by_content && f.pushed) {
+        if f.merged || (by_content && crate::janitor::origin_holds(repo, b)) {
             repo.find_branch(b, BranchType::Local)?.delete()?;
             out.deleted_branch = Some(b.clone());
         } else if by_content {
@@ -1768,7 +1768,7 @@ pub fn done_branch(
     }
     let (merged, ahead) = against_base(repo, branch, &base);
     let by_content = !merged && held_by_content(repo, branch, &base_resolved(repo, &base), earlier);
-    if merged || (by_content && crate::janitor::on_remote(repo, branch).0) {
+    if merged || (by_content && crate::janitor::origin_holds(repo, branch)) {
         repo.find_branch(branch, BranchType::Local)?.delete()?;
         out.deleted_branch = Some(branch.to_owned());
     } else if by_content {
