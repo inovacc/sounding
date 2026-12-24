@@ -192,11 +192,7 @@ fn judge(
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
     let homes_rows = index.homes()?;
-    let mut own: HashSet<String> = homes_rows
-        .iter()
-        .map(|(org, _)| org.to_lowercase())
-        .collect();
-    own.insert(owner.to_lowercase());
+    let own = own_orgs(&homes_rows, &owner);
     // `<root>\<org>` of each organization with a home of its own: a repository directly in one is in its place
     // (operator, 2026-11-14: «B:\platform, se quedan»).
     let homes: HashSet<String> = homes_rows
@@ -1178,7 +1174,7 @@ fn uncommitted_files(
 /// # Errors
 /// `refs/stash` is there and it, or its reflog, cannot be read: the stashes are not known, and a copy judged without
 /// them could go with the only copy of them.
-fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
+pub(crate) fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     // reading the reflog of a ref that does not exist makes its empty log file: judging writes nothing
     let newest = match repo.find_reference("refs/stash") {
         Ok(reference) => reference.peel(git2::ObjectType::Any)?.id(),
@@ -1195,10 +1191,20 @@ fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     Ok(out)
 }
 
+/// The person's own organizations, lowercase: those with a home of their own, and the owner of the repositories with
+/// no `origin`.
+pub(crate) fn own_orgs(homes: &[(String, String)], owner: &str) -> HashSet<String> {
+    homes
+        .iter()
+        .map(|(org, _)| org.to_lowercase())
+        .chain(std::iter::once(owner.to_lowercase()))
+        .collect()
+}
+
 /// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only
 /// when its remote is one of the person's own organizations (`own`, lowercase): another's remote holds its own branches,
 /// and those are not the person's to lose.
-fn reachable_tips(
+pub(crate) fn reachable_tips(
     repo: &Repository,
     stashes: &[Oid],
     own: &HashSet<String>,
@@ -1395,7 +1401,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> bool {
     true
 }
 
-fn sample(names: &[String]) -> String {
+pub(crate) fn sample(names: &[String]) -> String {
     let mut s = names
         .iter()
         .take(SAMPLE)

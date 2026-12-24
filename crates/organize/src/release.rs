@@ -12,7 +12,9 @@ use index::Index;
 use serde::Serialize;
 
 use crate::OrganizeError;
+use crate::keep::{own_orgs, reachable_tips, sample, stash_oids};
 use crate::plan::{Action, Class, Item, Plan};
+use crate::reach::Door;
 
 /// Paths of files outside every repository, and ignored entries per repository, listed before the answer says it
 /// was cut.
@@ -281,6 +283,29 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         r.state = RepoState::Missing;
         r.missing.push(line);
     }
+    // BUG-194: the plan says what it would write; only git says what the target holds. A recovered source has its own
+    // check above, and a linked worktree has no references of its own.
+    if r.state == RepoState::Kept
+        && !matches!(item.class, Class::Recoverable | Class::LinkedWorktree)
+        && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
+    {
+        let owner = index
+            .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
+            .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
+        let own = own_orgs(&index.homes()?, &owner);
+        match not_held(Path::new(root), Path::new(target), &own) {
+            Ok(names) if names.is_empty() => {}
+            Ok(names) => {
+                r.state = RepoState::Missing;
+                r.missing
+                    .push(format!("{target} no tiene: {}", sample(&names)));
+            }
+            Err(why) => {
+                r.state = RepoState::Unknown;
+                r.missing.push(why);
+            }
+        }
+    }
     // stashes nobody read (a reftable repository, whose working tree is not read either) are not "no stashes": the
     // copy is never called held, nor empty
     if matches!(r.state, RepoState::Kept | RepoState::NothingToKeep)
@@ -301,6 +326,32 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ));
     }
     Ok(r)
+}
+
+/// The names of the branches, tags, stashes and detached `HEAD` of the repository at `copy` that the one at `target`
+/// does not hold, by the check `keep` makes ([`reachable_tips`] against [`Door::reached`]): `own` says whose
+/// remote-tracking branches count.
+///
+/// # Errors
+/// Why the copy or the target could not be read.
+fn not_held(copy: &Path, target: &Path, own: &HashSet<String>) -> Result<Vec<String>, String> {
+    let repo =
+        git::open_repository(copy).map_err(|e| format!("no se pudo abrir la copia: {e:#}"))?;
+    let stashes = stash_oids(&repo)
+        .map_err(|e| format!("no se pudieron leer sus stashes: {}", e.message()))?;
+    let wanted = reachable_tips(&repo, &stashes, own)
+        .map_err(|e| format!("no se pudieron leer sus refs: {}", e.message()))?;
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let held = Door::open(target)
+        .and_then(|door| door.reached())
+        .map_err(|e| format!("no se pudo leer {}: {e}", target.display()))?;
+    Ok(wanted
+        .into_iter()
+        .filter(|(_, oid)| !held.holds(*oid))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The commit of the detached `HEAD` of the repository at `root`; `None` when `HEAD` is on a branch.

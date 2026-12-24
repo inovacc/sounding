@@ -1512,7 +1512,7 @@ fn a_reftable_copy_whose_home_holds_its_commits_is_not_let_go() {
         rel.repos[0]
             .missing
             .iter()
-            .any(|m| m.starts_with("no se sabe si tiene stashes")),
+            .any(|m| m.contains("son un reftable")),
         "{rel:#?}"
     );
 }

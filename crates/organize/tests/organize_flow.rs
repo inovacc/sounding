@@ -3418,3 +3418,83 @@ fn a_linked_worktree_detached_at_a_commit_of_a_branch_stays_releasable() {
     });
     assert!(rel.releasable, "{rel:#?}");
 }
+
+// ---- BUG-194 (a): `release` asks git what the target holds, as `keep` does ----
+
+/// A commit on top of `HEAD` that no branch reaches; `HEAD` stays where it is.
+fn loose_commit(repo: &Repository) -> git2::Oid {
+    let base = repo.head().expect("head").peel_to_commit().expect("c");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let tree = base.tree().expect("tree");
+    repo.commit(None, &sig, &sig, "tagged", &tree, &[&base])
+        .expect("commit")
+}
+
+/// `src/tool` and, at `dest/Acme/Widget`, a target made before any tag, both with the same one commit.
+fn tool_and_target(name: &str) -> (PathBuf, PathBuf, Repository, Index) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let r = widget(&src.join("tool"));
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    (src, dest, r, idx)
+}
+
+fn release_of(idx: &Index, src: &Path, dest: &Path) -> organize::Release {
+    let p = plan(idx, dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    organize::release(idx, &p, src).expect("release")
+}
+
+#[test]
+fn a_commit_only_a_tag_reaches_is_missing_and_the_tag_is_named() {
+    let (src, dest, r, idx) = tool_and_target("tag194");
+    let tagged = loose_commit(&r);
+    r.reference("refs/tags/v1", tagged, false, "t")
+        .expect("tag");
+
+    let rel = release_of(&idx, &src, &dest);
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene: v1")),
+        "{rel:#?}"
+    );
+
+    r.find_reference("refs/tags/v1")
+        .expect("v1")
+        .delete()
+        .expect("delete");
+    let rel = release_of(&idx, &src, &dest);
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+#[test]
+fn an_annotated_tag_is_held_when_the_target_reaches_its_commit_as_keep_says() {
+    let (src, dest, r, idx) = tool_and_target("annotated194");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let base = r.head().expect("head").target().expect("tip");
+    let tag = |name: &str, at: git2::Oid| {
+        let object = r.find_object(at, None).expect("object");
+        r.tag(name, &object, &sig, "a release", false).expect("tag");
+    };
+    // the target has the commit and not the tag's own object: held, the reference is peeled to the commit
+    tag("v2", base);
+    let rel = release_of(&idx, &src, &dest);
+    assert!(rel.releasable, "{rel:#?}");
+
+    tag("v3", loose_commit(&r));
+    let rel = release_of(&idx, &src, &dest);
+    assert!(!rel.releasable, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene: v3")),
+        "{rel:#?}"
+    );
+}
