@@ -83,7 +83,7 @@ pub fn locate(idx: &index::Index, home: Option<&Path>, given: &str) -> Result<St
     };
     let found: Vec<String> = rows
         .into_iter()
-        .filter(|r| r.linked_worktree != Some(true) && Path::new(&r.root).is_dir())
+        .filter(|r| r.linked_worktree != Some(true))
         .filter(|r| {
             r.origin
                 .as_deref()
@@ -94,6 +94,8 @@ pub fn locate(idx: &index::Index, home: Option<&Path>, given: &str) -> Result<St
                         && k.repo.eq_ignore_ascii_case(repo)
                 })
         })
+        // the disk last: asked about every row of the index, a slow disk holds the command for minutes (BUG-201)
+        .filter(|r| Path::new(&r.root).is_dir())
         .map(|r| r.root)
         .collect();
     match found.len() {
@@ -638,8 +640,8 @@ fn close_workstream(idx: &mut index::Index, label: &str, kind: &str, name: &str,
     }
 }
 
-/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: `--done` takes no `--kind`
-/// (its default `feat` is not the branch's kind), and it ends the feature by its name, as `worktree::done` does.
+/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: for a `--done` that ended a
+/// worktree whose branch could not be read.
 fn close_workstreams_named(idx: &mut index::Index, label: &str, name: &str, how: &str) {
     let leaf = project::slug(name);
     let open = match idx.open_workstreams(Some(label)) {
@@ -718,7 +720,15 @@ fn done_said(
     }
     // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
     if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
-        close_workstreams_named(idx, label, name, "done");
+        // the branch that ended, not every kind of that name (BUG-200)
+        match &ended.branch {
+            Some(b) => {
+                if let Err(e) = idx.close_workstreams(label, b, now(), "done") {
+                    eprintln!("workstream: no se pudo cerrar {b}: {e}");
+                }
+            }
+            None => close_workstreams_named(idx, label, name, "done"),
+        }
     }
     Ok(said)
 }
@@ -1956,7 +1966,8 @@ pub fn deliver(
     }
     // the worktree ends first: judged while `origin/<branch>` still holds the tip, a branch the base holds only by
     // content (a squash) is deleted; once the remote branch is gone it would stay (BUG-109)
-    let ended = worktree::done(&main, name)?;
+    // by its whole name: a folder of the same name and another kind is another feature's (BUG-200)
+    let ended = worktree::done(&main, &f.name)?;
     if merge {
         lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
@@ -2106,10 +2117,8 @@ pub fn removed_branch(
     name: &str,
 ) -> Option<RemovedBranch> {
     let main = worktree::main_repository(main_dir).ok()?;
-    let feature = worktree::list(&main)
-        .ok()?
-        .into_iter()
-        .find(|f| worktree::matches_name(f, name))?;
+    let all = worktree::list(&main).ok()?;
+    let feature = worktree::named(&all, name).ok()??.clone();
     let branch = feature.branch?;
     let tracking = main.find_reference(&format!("refs/remotes/origin/{branch}"));
     Some(RemovedBranch {
@@ -5090,6 +5099,33 @@ mod tests {
         let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
         let main = git2::Repository::open(&dir).expect("open");
         assert!(!has_login(&dir), "{said}");
+        assert!(docs.exists() && has(&main, "docs/login"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-200: the delivery ends the folder it delivered, not the first one whose name ends the same.
+    #[test]
+    fn deliver_ends_its_own_folder_and_not_one_of_the_same_name_and_another_kind() {
+        let (base, dir, wt, remote) = delivery("own-folder");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        // git lists it before the folder of `feat/login`
+        let docs = base.join("wts").join("a-login");
+        git_in(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                &docs.to_string_lossy(),
+                "-b",
+                "docs/login",
+            ],
+        )
+        .expect("add");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(!wt.exists() && !has_login(&dir), "{said}");
+        let main = git2::Repository::open(&dir).expect("open");
         assert!(docs.exists() && has(&main, "docs/login"), "{said}");
         let _ = fs::remove_dir_all(base);
     }

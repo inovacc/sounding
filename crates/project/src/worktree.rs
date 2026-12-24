@@ -196,16 +196,49 @@ pub struct Feature {
     pub leftover: bool,
 }
 
-/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature.
+/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature. A folder
+/// whose branch says a longer name that only ends in this one (`feat/sso-login` for `login`) is another feature's.
 #[must_use]
 pub fn matches_name(feature: &Feature, name: &str) -> bool {
+    if whole_name(feature, name) {
+        return true;
+    }
+    let (new, old) = (format!("_{name}"), format!("-{name}"));
+    let longer = feature
+        .branch
+        .as_deref()
+        .and_then(|b| b.rsplit('/').next())
+        .is_some_and(|leaf| leaf.ends_with(&new) || leaf.ends_with(&old));
+    !longer && (feature.name.ends_with(&new) || feature.name.ends_with(&old))
+}
+
+/// Whether `name` is the whole name of this worktree: its git id or its folder.
+fn whole_name(feature: &Feature, name: &str) -> bool {
     feature.name == name
         || feature
             .path
             .file_name()
             .is_some_and(|n| n.to_string_lossy() == name)
-        || feature.name.ends_with(&format!("_{name}"))
-        || feature.name.ends_with(&format!("-{name}"))
+}
+
+/// The one worktree of `all` that `name` means, to end or remove it: the one with that whole name, else the only one
+/// [`matches_name`] accepts. `None` with none.
+///
+/// # Errors
+/// Two or more answer to `name` (`feat/login` and `docs/login`): they are listed and none is chosen (BUG-200).
+pub fn named<'a>(all: &'a [Feature], name: &str) -> Result<Option<&'a Feature>, ProjectError> {
+    if let Some(whole) = all.iter().find(|f| whole_name(f, name)) {
+        return Ok(Some(whole));
+    }
+    let hits: Vec<&Feature> = all.iter().filter(|f| matches_name(f, name)).collect();
+    if hits.len() > 1 {
+        let names: Vec<&str> = hits.iter().map(|f| f.name.as_str()).collect();
+        return Err(ProjectError::WorktreeRule(format!(
+            "hay varios worktrees «{name}»: {}; ninguno se tocó: usa el nombre entero de la carpeta",
+            names.join(", ")
+        )));
+    }
+    Ok(hits.first().copied())
 }
 
 impl Feature {
@@ -1555,7 +1588,7 @@ pub struct Done {
 /// held elsewhere is removed: an uncommitted file keeps the folder, an unmerged commit keeps the branch.
 ///
 /// # Errors
-/// Fails when no such worktree exists or git fails.
+/// Fails when no such worktree exists, when two or more answer to `name`, or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
     done_against(repo, name, None)
 }
@@ -1572,11 +1605,7 @@ pub fn done_against(
     earlier: Option<Oid>,
 ) -> Result<Done, ProjectError> {
     let all = list(repo)?;
-    let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
-    let Some(f) = all
-        .iter()
-        .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
-    else {
+    let Some(f) = named(&all, name)? else {
         return done_branch_only(repo, name, earlier);
     };
     let mut out = Done {
@@ -1925,6 +1954,48 @@ mod tests {
         assert!(matches_name(&feature, "team-a_repo-one_motus-fixture"));
         assert!(matches_name(&feature, &feature.name));
         assert!(!matches_name(&feature, "another-feature"));
+        // the end of a longer name is another feature (BUG-200)
+        assert!(!matches_name(&feature, "fixture"));
+    }
+
+    /// BUG-200: two worktrees answer to one name, or one only ends in it: `--done` ends none of them, and the whole
+    /// name of a folder ends that one.
+    #[test]
+    fn done_never_picks_among_worktrees_of_one_name_nor_a_longer_name() {
+        let base = scratch("same-name");
+        let (dir, repo) = main_repo(&base);
+        let at = repo.head().expect("head").peel_to_commit().expect("commit");
+        for (folder, branch) in [
+            ("o_app_login", "docs/login"),
+            ("o_app_x_login", "fix/login"),
+            ("o_app_sso-token", "feat/sso-token"),
+        ] {
+            let b = repo
+                .branch(branch, &at, false)
+                .expect("branch")
+                .into_reference();
+            let mut opts = git2::WorktreeAddOptions::new();
+            opts.reference(Some(&b));
+            repo.worktree(folder, &base.join(folder), Some(&opts))
+                .expect("worktree");
+        }
+        let e = done(&repo, "login").expect_err("two answer").to_string();
+        assert!(
+            e.contains("o_app_login") && e.contains("o_app_x_login"),
+            "{e}"
+        );
+        assert!(done(&repo, "token").is_err());
+        for folder in ["o_app_login", "o_app_x_login", "o_app_sso-token"] {
+            assert!(base.join(folder).exists(), "{folder}");
+        }
+
+        let d = done(&repo, "o_app_x_login").expect("done");
+        assert!(
+            d.removed_folder && !base.join("o_app_x_login").exists(),
+            "{d:#?}"
+        );
+        assert!(base.join("o_app_login").exists() && dir.exists(), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]

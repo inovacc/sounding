@@ -1429,10 +1429,8 @@ pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectEr
     if repo.is_bare() {
         return Ok(Acts::default());
     }
-    let Some(f) = list(&repo)?
-        .into_iter()
-        .find(|f| crate::worktree::matches_name(f, name))
-    else {
+    let all = list(&repo)?;
+    let Some(f) = crate::worktree::named(&all, name)?.cloned() else {
         return Err(ProjectError::WorktreeRule(format!(
             "no existe un worktree llamado «{name}» en {}",
             path.display()
