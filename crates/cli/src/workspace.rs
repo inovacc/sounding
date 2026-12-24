@@ -133,7 +133,7 @@ pub fn resolve_repo_known(
 }
 
 /// Whether `a` and `b` name the same folder: compared without case, separator or trailing separator.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 

@@ -128,6 +128,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.6 | BUG-201 | added by amendment. `locate` (`crates/cli/src/workspace.rs`) compares the origin of a row before it asks the disk about its folder | none new: the answer does not change, and the tests of `locate` hold it | `S feature <name> --repo <scratch repository> --done` against the live index: its other operations and its time, beside the installed program's |
 | 2.7 | BUG-202 | added by amendment. `--check` of `feature` conflicts with `--done` in the parser (`crates/cli/src/lib.rs`) | `crates/cli`: the pair is refused, each alone is taken | on a scratch repository: `S feature login --done --check` → refused, the folder there |
 | 2.8 | BUG-203 | added by amendment. The slash form begins only at the first argument that is not `--db` (`slash_start`, `crates/cli/src/lib.rs`) | `crates/cli`: `search /api`, `ask /login` and `--db /x repos` pass as given; `/repos` is found after `--db x` and `--db=x` | `S --db <live index copy> search /api` → results or none, no `comando slash desconocido` |
+| 2.9 | BUG-204 | added by amendment. `range_diff` finds a commit by the start of its id (`crates/git/src/diff.rs`) | `crates/git`: ten characters give the same commit; an empty id is refused | on a scratch repository: `S diff <repo> <the id S log prints>` → its files |
+| 2.10 | BUG-205 | added by amendment. `resolve_repo_name` takes the whole path first (`crates/cli/src/lib.rs`) | `crates/cli`: two repositories of one folder name: the name is refused, each path is found | on a scratch index: `S rescan --repo <whole path>` → `ok` for that repository |
 
 **Ledger**
 
@@ -141,6 +143,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.6 | installed 9926569, those two commands: 6 min 44 s between them; the first at 17,058 other operations, 30 a second | - | - | - |
 | 2.7 | installed 9926569: `o_app_x_login: carpeta quitada, rama fix/login borrada` | - | - | - |
 | 2.8 | installed 9926569: `error: comando slash desconocido: /api`, exit 1 | - | - | - |
+| 2.9 | installed 9926569: `object not found - no match for id (137fbbe345000…)`, exit 1 | - | - | - |
+| 2.10 | installed 9926569: `0 repositorios coinciden con «…/p200/app»; usa la ruta completa para identificar uno` | - | - | - |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
@@ -225,4 +229,5 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | 2.5 added to wave 2 | BUG-200: found by Codex in the last step of the delivery this wave changes |
 | 2026-12-24 | 2.6 added to wave 2 | BUG-201: met while 2.5 was reproduced; two lines in a file this wave changes |
 | 2026-12-24 | 2.7 and 2.8 added to wave 2 | BUG-202 and BUG-203, found by the command-line audit before the wave was compiled; 2.7 deletes when it was asked not to |
+| 2026-12-24 | 2.9 and 2.10 added to wave 2 | BUG-204 and BUG-205, seen with the installed program during the same audit, the wave still waiting for its compile turn |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |

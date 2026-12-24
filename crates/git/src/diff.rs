@@ -53,8 +53,8 @@ fn trim_eol(bytes: &[u8]) -> String {
     s.trim_end_matches(['\n', '\r']).to_owned()
 }
 
-/// Diff of `commit` against its first parent (the empty tree for a root
-/// commit), with renames detected.
+/// Diff of `commit` (its id, or the start of it that names one commit) against its first parent (the empty tree for a
+/// root commit), with renames detected.
 ///
 /// # Errors
 /// Fails when `path` is not a repository, `commit` is not a valid id, or an
@@ -67,7 +67,7 @@ pub fn commit_diff(path: &Path, commit: &str, limits: DiffLimits) -> Result<Comm
 /// (none for a root commit).
 ///
 /// # Errors
-/// Fails when `path` is not a repository or either id is not a commit in it.
+/// Fails when `path` is not a repository, either id is not a commit in it, or a short one names several.
 pub fn range_diff(
     path: &Path,
     base: Option<&str>,
@@ -75,9 +75,9 @@ pub fn range_diff(
     limits: DiffLimits,
 ) -> Result<CommitDiff, GitError> {
     let repo = open(path)?;
-    let c = repo.find_commit(Oid::from_str(commit)?)?;
+    let c = repo.find_commit_by_prefix(commit)?;
     let parent = match base {
-        Some(b) => Some(repo.find_commit(Oid::from_str(b)?)?),
+        Some(b) => Some(repo.find_commit_by_prefix(b)?),
         None => c.parents().next(),
     };
     let new_tree = c.tree()?;
@@ -384,6 +384,10 @@ mod tests {
         ]);
         let one = commit_diff(&dir, &ids[2], DiffLimits::default()).expect("commit");
         assert_eq!(one.parent.as_deref(), Some(ids[1].as_str()));
+        // the ten characters `sounding log` prints (BUG-204)
+        let short = commit_diff(&dir, &ids[2][..10], DiffLimits::default()).expect("short id");
+        assert_eq!(short.commit, ids[2]);
+        assert!(commit_diff(&dir, "", DiffLimits::default()).is_err());
         assert_eq!(
             one.files
                 .iter()

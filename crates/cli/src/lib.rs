@@ -1562,10 +1562,17 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     Ok(out)
 }
 
+/// The indexed repository `name` means: its whole path, or the name of its folder when only one has it (BUG-205).
 fn resolve_repo_name(idx: &Index, name: &str) -> Result<String> {
     let needle = name.to_lowercase();
-    let mut matches: Vec<_> = idx
-        .repositories()?
+    let mut rows = idx.repositories()?;
+    if let Some(at) = rows
+        .iter()
+        .position(|r| workspace::same_folder(Path::new(&r.root), Path::new(name)))
+    {
+        return Ok(rows.swap_remove(at).root);
+    }
+    let mut matches: Vec<_> = rows
         .into_iter()
         .filter(|r| {
             Path::new(&r.root)
@@ -3392,6 +3399,28 @@ mod tests {
             slash_start(&args(&["sounding", "--db=x", "/repos"])),
             Some(2)
         );
+    }
+
+    #[test]
+    fn a_repository_is_named_by_its_folder_or_by_its_whole_path() {
+        let dir = scratch("resolve-name");
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        let roots = [dir.join("one").join("same"), dir.join("two").join("same")];
+        for root in &roots {
+            fs::create_dir_all(root).expect("repo folder");
+            let repo = Repository::init(root).expect("init");
+            commit(&repo, root, "README.md", "fixture\n", 1_000);
+            idx.save_snapshot(&git::snapshot(root, git::ScanLimits::default()).expect("snapshot"))
+                .expect("save snapshot");
+        }
+        let two = resolve_repo_name(&idx, "same").expect_err("two of that name");
+        assert!(format!("{two:#}").contains("2 repositorios"), "{two:#}");
+        for root in &roots {
+            let found = resolve_repo_name(&idx, &root.to_string_lossy()).expect("by its path");
+            assert!(workspace::same_folder(Path::new(&found), root), "{found}");
+        }
+        assert!(resolve_repo_name(&idx, "none").is_err());
     }
 
     /// BUG-202: `--check` makes nothing, so it cannot be asked together with the end of a feature.
