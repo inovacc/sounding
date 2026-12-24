@@ -631,11 +631,11 @@ pub fn apply_repo(repo: &str) -> Applied {
     out
 }
 
-/// `--apply` over `repos` and `orgs`.
+/// `--apply` over `repos` and `orgs`: the report, and how many errors it names (BUG-209).
 ///
 /// # Errors
 /// When an organization cannot be listed.
-pub fn apply(repos: &[String], orgs: &[String], json: bool) -> Result<String, String> {
+pub fn apply(repos: &[String], orgs: &[String], json: bool) -> Result<(String, usize), String> {
     let mut names: Vec<String> = remote_names(repos)?;
     for org in orgs {
         names.extend(org_repos(org)?);
@@ -656,14 +656,21 @@ pub fn apply(repos: &[String], orgs: &[String], json: bool) -> Result<String, St
         }
         all.push(a);
     }
+    let errors = all.iter().map(|a: &Applied| a.errors.len()).sum();
     if json {
-        return serde_json::to_string_pretty(&all).map_err(|e| e.to_string());
+        return Ok((
+            serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?,
+            errors,
+        ));
     }
-    Ok(format!(
-        "{} repositorios (cada punta se escribe antes de cada cambio en {})\n\n{}",
-        names.len(),
-        log_path().display(),
-        lines.join("\n")
+    Ok((
+        format!(
+            "{} repositorios (cada punta se escribe antes de cada cambio en {})\n\n{}",
+            names.len(),
+            log_path().display(),
+            lines.join("\n")
+        ),
+        errors,
     ))
 }
 

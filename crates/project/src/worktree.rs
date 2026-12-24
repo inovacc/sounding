@@ -196,16 +196,49 @@ pub struct Feature {
     pub leftover: bool,
 }
 
-/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature.
+/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature. A folder
+/// whose branch says a longer name that only ends in this one (`feat/sso-login` for `login`) is another feature's.
 #[must_use]
 pub fn matches_name(feature: &Feature, name: &str) -> bool {
+    if whole_name(feature, name) {
+        return true;
+    }
+    let (new, old) = (format!("_{name}"), format!("-{name}"));
+    let longer = feature
+        .branch
+        .as_deref()
+        .and_then(|b| b.rsplit('/').next())
+        .is_some_and(|leaf| leaf.ends_with(&new) || leaf.ends_with(&old));
+    !longer && (feature.name.ends_with(&new) || feature.name.ends_with(&old))
+}
+
+/// Whether `name` is the whole name of this worktree: its git id or its folder.
+fn whole_name(feature: &Feature, name: &str) -> bool {
     feature.name == name
         || feature
             .path
             .file_name()
             .is_some_and(|n| n.to_string_lossy() == name)
-        || feature.name.ends_with(&format!("_{name}"))
-        || feature.name.ends_with(&format!("-{name}"))
+}
+
+/// The one worktree of `all` that `name` means, to end or remove it: the one with that whole name, else the only one
+/// [`matches_name`] accepts. `None` with none.
+///
+/// # Errors
+/// Two or more answer to `name` (`feat/login` and `docs/login`): they are listed and none is chosen (BUG-200).
+pub fn named<'a>(all: &'a [Feature], name: &str) -> Result<Option<&'a Feature>, ProjectError> {
+    if let Some(whole) = all.iter().find(|f| whole_name(f, name)) {
+        return Ok(Some(whole));
+    }
+    let hits: Vec<&Feature> = all.iter().filter(|f| matches_name(f, name)).collect();
+    if hits.len() > 1 {
+        let names: Vec<&str> = hits.iter().map(|f| f.name.as_str()).collect();
+        return Err(ProjectError::WorktreeRule(format!(
+            "hay varios worktrees «{name}»: {}; ninguno se tocó: usa el nombre entero de la carpeta",
+            names.join(", ")
+        )));
+    }
+    Ok(hits.first().copied())
 }
 
 impl Feature {
@@ -1398,6 +1431,18 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 /// Fails when the folder is not provably this worktree's, holds something to keep, cannot be removed, or git cannot
 /// prune the record. In the first two cases nothing was removed.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    // git refuses to prune a locked worktree, but only after its folder would be gone (BUG-213)
+    if let Some(why) = crate::janitor::locked_by_other(repo, &f.name) {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} está bloqueado{}: el worktree se queda",
+            f.path.display(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({why})")
+            }
+        )));
+    }
     if f.leftover {
         return clear_leftover(repo, f);
     }
@@ -1427,7 +1472,32 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         }
     }
     let wt = repo.find_worktree(&f.name)?;
+    // only Sounding's own lock can still be there
+    if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+        wt.unlock()?;
+    }
     wt.prune(None)?;
+    Ok(())
+}
+
+/// Deletes the local branch `name` of a feature that ended, its tip written first to the janitor's log (class
+/// `done`): `git branch <name> <tip>` brings it back.
+///
+/// # Errors
+/// The branch cannot be read or deleted, or the line cannot be written; then it stays.
+fn delete_ended(repo: &Repository, name: &str) -> Result<(), ProjectError> {
+    let mut branch = repo.find_branch(name, BranchType::Local)?;
+    let tip = branch.get().peel_to_commit()?.id().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    crate::janitor::write_log(repo.commondir(), now, &tip, "done", name).map_err(|source| {
+        ProjectError::Io {
+            path: repo.commondir().join("sounding-janitor.log"),
+            source,
+        }
+    })?;
+    branch.delete()?;
     Ok(())
 }
 
@@ -1555,7 +1625,7 @@ pub struct Done {
 /// held elsewhere is removed: an uncommitted file keeps the folder, an unmerged commit keeps the branch.
 ///
 /// # Errors
-/// Fails when no such worktree exists or git fails.
+/// Fails when no such worktree exists, when two or more answer to `name`, or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
     done_against(repo, name, None)
 }
@@ -1572,11 +1642,7 @@ pub fn done_against(
     earlier: Option<Oid>,
 ) -> Result<Done, ProjectError> {
     let all = list(repo)?;
-    let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
-    let Some(f) = all
-        .iter()
-        .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
-    else {
+    let Some(f) = named(&all, name)? else {
         return done_branch_only(repo, name, earlier);
     };
     let mut out = Done {
@@ -1634,8 +1700,8 @@ pub fn done_against(
     if let Some(b) = &f.branch {
         let base_at = base_resolved(repo, &base_branch(repo));
         let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
-        if f.merged || (by_content && f.pushed) {
-            repo.find_branch(b, BranchType::Local)?.delete()?;
+        if f.merged || (by_content && crate::janitor::origin_holds(repo, b)) {
+            delete_ended(repo, b)?;
             out.deleted_branch = Some(b.clone());
         } else if by_content {
             out.kept
@@ -1653,8 +1719,7 @@ pub fn done_against(
 
 /// `done` when no worktree answers to `name` (wave 4 item 4.2, BUG-127 b): an earlier `--done` removed the folder and
 /// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
-/// ends in `/<name>`) is deleted when the base holds it, and kept with its line when it does not; two or more are
-/// listed and none is ended.
+/// ends in `/<name>`) is ended by [`done_branch`]; two or more are listed and none is ended.
 fn done_branch_only(
     repo: &Repository,
     name: &str,
@@ -1684,6 +1749,21 @@ fn done_branch_only(
             .into());
         }
     };
+    let mut out = done_branch(repo, &branch, earlier)?;
+    out.worktree = name.to_owned();
+    Ok(out)
+}
+
+/// Ends the local branch `branch`, named whole, that has no folder of its own to remove: it is deleted when the base
+/// holds it, and kept with its line when it does not or when a worktree has it checked out.
+///
+/// # Errors
+/// `branch` is the one the main checkout is on or the base, which are never deleted, or git fails.
+pub fn done_branch(
+    repo: &Repository,
+    branch: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     // the checked-out branch of the main checkout is never deleted
     if repo
         .head()
@@ -1703,24 +1783,33 @@ fn done_branch_only(
             git2::Error::from_str(&format!("la rama {branch} es la base: no se borra")).into(),
         );
     }
-    let (merged, ahead) = against_base(repo, &branch, &base);
     let mut out = Done {
-        worktree: name.to_owned(),
+        worktree: branch.to_owned(),
         removed_folder: false,
         cleared_leftover: false,
         deleted_branch: None,
         kept: Vec::new(),
         branch_only: true,
         held: false,
-        branch: Some(branch.clone()),
+        branch: Some(branch.to_owned()),
     };
-    let by_content =
-        !merged && held_by_content(repo, &branch, &base_resolved(repo, &base), earlier);
-    if merged || (by_content && crate::janitor::on_remote(repo, &branch).0) {
-        repo.find_branch(&branch, BranchType::Local)?.delete()?;
-        out.deleted_branch = Some(branch);
+    // a worktree of another name may have it: deleting it would leave that folder on no branch
+    if crate::janitor::checked_out(repo)
+        .iter()
+        .any(|b| b == branch)
+    {
+        out.kept.push(format!(
+            "la rama {branch} está puesta en un worktree: se queda"
+        ));
+        return Ok(out);
+    }
+    let (merged, ahead) = against_base(repo, branch, &base);
+    let by_content = !merged && held_by_content(repo, branch, &base_resolved(repo, &base), earlier);
+    if merged || (by_content && crate::janitor::origin_holds(repo, branch)) {
+        delete_ended(repo, branch)?;
+        out.deleted_branch = Some(branch.to_owned());
     } else if by_content {
-        out.kept.push(content_kept_line(repo, &branch, &base));
+        out.kept.push(content_kept_line(repo, branch, &base));
     } else {
         out.kept.push(format!(
             "la rama {branch} tiene {ahead} commits que {} no tiene: se queda",
@@ -1902,6 +1991,48 @@ mod tests {
         assert!(matches_name(&feature, "team-a_repo-one_motus-fixture"));
         assert!(matches_name(&feature, &feature.name));
         assert!(!matches_name(&feature, "another-feature"));
+        // the end of a longer name is another feature (BUG-200)
+        assert!(!matches_name(&feature, "fixture"));
+    }
+
+    /// BUG-200: two worktrees answer to one name, or one only ends in it: `--done` ends none of them, and the whole
+    /// name of a folder ends that one.
+    #[test]
+    fn done_never_picks_among_worktrees_of_one_name_nor_a_longer_name() {
+        let base = scratch("same-name");
+        let (dir, repo) = main_repo(&base);
+        let at = repo.head().expect("head").peel_to_commit().expect("commit");
+        for (folder, branch) in [
+            ("o_app_login", "docs/login"),
+            ("o_app_x_login", "fix/login"),
+            ("o_app_sso-token", "feat/sso-token"),
+        ] {
+            let b = repo
+                .branch(branch, &at, false)
+                .expect("branch")
+                .into_reference();
+            let mut opts = git2::WorktreeAddOptions::new();
+            opts.reference(Some(&b));
+            repo.worktree(folder, &base.join(folder), Some(&opts))
+                .expect("worktree");
+        }
+        let e = done(&repo, "login").expect_err("two answer").to_string();
+        assert!(
+            e.contains("o_app_login") && e.contains("o_app_x_login"),
+            "{e}"
+        );
+        assert!(done(&repo, "token").is_err());
+        for folder in ["o_app_login", "o_app_x_login", "o_app_sso-token"] {
+            assert!(base.join(folder).exists(), "{folder}");
+        }
+
+        let d = done(&repo, "o_app_x_login").expect("done");
+        assert!(
+            d.removed_folder && !base.join("o_app_x_login").exists(),
+            "{d:#?}"
+        );
+        assert!(base.join("o_app_login").exists() && dir.exists(), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -2180,6 +2311,42 @@ mod tests {
         let acts = crate::janitor::finish(&dir, 0).expect("finish");
         assert!(acts.done.iter().any(|a| a.class == "worktree"), "{acts:#?}");
         assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_locked_worktree_is_not_ended_and_a_deleted_branch_is_in_the_log() {
+        // BUG-213: `--done` deleted the folder of a locked worktree, and only then git refused to prune its record
+        let base = scratch("done-locked");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let tip = repo
+            .find_branch("feat/one", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id()
+            .to_string();
+        let wt = repo.find_worktree(&f.name).expect("wt");
+        wt.lock(Some("agente en marcha")).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(!ended.removed_folder && ended.deleted_branch.is_none());
+        assert!(
+            ended.kept.iter().any(|k| k.contains("agente en marcha")),
+            "{ended:#?}"
+        );
+        assert!(f.path.join("a.txt").is_file(), "the folder is whole");
+
+        // Sounding's own lock does not hold it
+        wt.unlock().expect("unlock");
+        wt.lock(Some(crate::janitor::HELD_LOCK)).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(ended.removed_folder && !f.path.exists(), "{ended:#?}");
+        assert_eq!(ended.deleted_branch.as_deref(), Some("feat/one"));
+        let log = fs::read_to_string(repo.commondir().join("sounding-janitor.log")).expect("log");
+        assert!(log.contains(&format!("{tip}\tdone\tfeat/one")), "{log}");
         let _ = fs::remove_dir_all(base);
     }
 

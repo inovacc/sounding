@@ -112,7 +112,7 @@ fn worktree_records(common: &Path) -> Vec<String> {
 
 /// The branches checked out in the main checkout or a worktree: what git lists, plus what every worktree record's
 /// `HEAD` file names (a worktree git cannot open still holds its branch).
-fn checked_out(repo: &Repository) -> Vec<String> {
+pub(crate) fn checked_out(repo: &Repository) -> Vec<String> {
     let mut out: Vec<String> = head_branch(repo).into_iter().collect();
     out.extend(linked_checked_out(repo));
     out
@@ -219,6 +219,14 @@ pub(crate) fn on_remote(repo: &Repository, name: &str) -> (bool, bool) {
     let gone = repo.find_reference(&upstream).is_err();
     let pushed = tip_of(repo, name).is_some_and(|tip| remote_holds(repo, &upstream, tip));
     (pushed, gone)
+}
+
+/// Whether the remote holds the tip of the local branch `name`: by its upstream, or by `origin/<name>` for a branch
+/// pushed without `-u`, which has none (BUG-212).
+pub(crate) fn origin_holds(repo: &Repository, name: &str) -> bool {
+    on_remote(repo, name).0
+        || tip_of(repo, name)
+            .is_some_and(|tip| remote_holds(repo, &format!("refs/remotes/origin/{name}"), tip))
 }
 
 /// Folders of `<commondir>/worktrees` without a `gitdir` file.
@@ -700,7 +708,13 @@ fn forget_branch_config(repo: &Repository, name: &str) -> Option<String> {
 /// Appends `{now}\t{sha}\t{class}\t{field}` to `<commondir>/sounding-janitor.log`. Every act of the janitor calls this
 /// first, and an act whose line cannot be written does not happen. The one class written after an act's own line is
 /// `worktree-refused`: the removal that `worktree` line announced was refused at the last check and did not happen.
-fn write_log(common: &Path, now: i64, sha: &str, class: &str, field: &str) -> std::io::Result<()> {
+pub(crate) fn write_log(
+    common: &Path,
+    now: i64,
+    sha: &str,
+    class: &str,
+    field: &str,
+) -> std::io::Result<()> {
     let line = format!("{now}\t{sha}\t{class}\t{field}\n");
     fs::OpenOptions::new()
         .create(true)
@@ -1429,10 +1443,8 @@ pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectEr
     if repo.is_bare() {
         return Ok(Acts::default());
     }
-    let Some(f) = list(&repo)?
-        .into_iter()
-        .find(|f| crate::worktree::matches_name(f, name))
-    else {
+    let all = list(&repo)?;
+    let Some(f) = crate::worktree::named(&all, name)?.cloned() else {
         return Err(ProjectError::WorktreeRule(format!(
             "no existe un worktree llamado «{name}» en {}",
             path.display()
@@ -1545,6 +1557,17 @@ fn removal(
 /// [`finish`] tries its removal again each time, unlocking it once the folder is free (BUG-121).
 pub const HELD_LOCK: &str =
     "sounding: otro proceso tiene la carpeta; se quita en el próximo --finish cuando se libere";
+
+/// Why the worktree `name` is locked by someone other than Sounding, when it is (BUG-213); an empty reason when git
+/// holds none.
+pub(crate) fn locked_by_other(repo: &Repository, name: &str) -> Option<String> {
+    match repo.find_worktree(name).and_then(|w| w.is_locked()) {
+        Ok(git2::WorktreeLockStatus::Locked(r)) if r.as_deref() != Some(HELD_LOCK) => {
+            Some(r.unwrap_or_default().trim().to_owned())
+        }
+        _ => None,
+    }
+}
 
 /// Whether the worktree `name` may be taken by `finish`: unlocked, or locked by Sounding itself with [`HELD_LOCK`].
 /// `false` for any other lock. Nothing is changed.

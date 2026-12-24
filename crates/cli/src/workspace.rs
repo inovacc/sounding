@@ -83,7 +83,7 @@ pub fn locate(idx: &index::Index, home: Option<&Path>, given: &str) -> Result<St
     };
     let found: Vec<String> = rows
         .into_iter()
-        .filter(|r| r.linked_worktree != Some(true) && Path::new(&r.root).is_dir())
+        .filter(|r| r.linked_worktree != Some(true))
         .filter(|r| {
             r.origin
                 .as_deref()
@@ -94,6 +94,8 @@ pub fn locate(idx: &index::Index, home: Option<&Path>, given: &str) -> Result<St
                         && k.repo.eq_ignore_ascii_case(repo)
                 })
         })
+        // the disk last: asked about every row of the index, a slow disk holds the command for minutes (BUG-201)
+        .filter(|r| Path::new(&r.root).is_dir())
         .map(|r| r.root)
         .collect();
     match found.len() {
@@ -131,7 +133,7 @@ pub fn resolve_repo_known(
 }
 
 /// Whether `a` and `b` name the same folder: compared without case, separator or trailing separator.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
@@ -638,8 +640,8 @@ fn close_workstream(idx: &mut index::Index, label: &str, kind: &str, name: &str,
     }
 }
 
-/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: `--done` takes no `--kind`
-/// (its default `feat` is not the branch's kind), and it ends the feature by its name, as `worktree::done` does.
+/// Closes every open workstream of the repository whose branch is `<any kind>/<name>`: for a `--done` that ended a
+/// worktree whose branch could not be read.
 fn close_workstreams_named(idx: &mut index::Index, label: &str, name: &str, how: &str) {
     let leaf = project::slug(name);
     let open = match idx.open_workstreams(Some(label)) {
@@ -718,7 +720,15 @@ fn done_said(
     }
     // the record says the feature ended only when its worktree really went; a held or kept folder leaves it open
     if ended.removed_folder || ended.branch_only || ended.cleared_leftover {
-        close_workstreams_named(idx, label, name, "done");
+        // the branch that ended, not every kind of that name (BUG-200)
+        match &ended.branch {
+            Some(b) => {
+                if let Err(e) = idx.close_workstreams(label, b, now(), "done") {
+                    eprintln!("workstream: no se pudo cerrar {b}: {e}");
+                }
+            }
+            None => close_workstreams_named(idx, label, name, "done"),
+        }
     }
     Ok(said)
 }
@@ -777,6 +787,8 @@ pub struct OpenPr {
     pub head_owner: Option<String>,
     /// The head is in another repository (a fork).
     pub cross_repository: bool,
+    /// The branch it would be merged into.
+    pub base_ref: String,
 }
 
 /// A branch or base name git could read as an option, or that is empty.
@@ -970,7 +982,7 @@ impl Forge for GithubForge {
     /// request opened seconds before (by `gh pr create`) was missed, `--deliver` tried to open a second one and
     /// failed with «already exists», and nothing was merged (BUG-149).
     fn open_prs(&self, branch: &str) -> Result<Vec<OpenPr>> {
-        const Q: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[OPEN],first:100){nodes{number url isCrossRepository headRefName headRepositoryOwner{login}}}}}";
+        const Q: &str = "query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){pullRequests(headRefName:$branch,states:[OPEN],first:100){nodes{number url isCrossRepository headRefName baseRefName headRepositoryOwner{login}}}}}";
         let mut vars = serde_json::Map::new();
         vars.insert("owner".into(), serde_json::json!(self.repo.owner()));
         vars.insert("name".into(), serde_json::json!(self.repo.name()));
@@ -1000,7 +1012,11 @@ impl Forge for GithubForge {
             ) else {
                 bail!("GitHub devolvió un pull request de {branch} sin número o sin URL");
             };
+            let Some(base_ref) = n.get("baseRefName").and_then(serde_json::Value::as_str) else {
+                bail!("GitHub devolvió un pull request de {branch} sin su base");
+            };
             out.push(OpenPr {
+                base_ref: base_ref.to_owned(),
                 head_owner: n
                     .pointer("/headRepositoryOwner/login")
                     .and_then(serde_json::Value::as_str)
@@ -1800,34 +1816,19 @@ fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<V
     Ok(out)
 }
 
-/// The worktree `--deliver` means by `name`: among the folders ending in `_<name>` (or the older `-<name>`), the one
-/// whose branch is `<kind>/<name>`. With none of that kind, the only one whose branch ends in `/<name>`; when two or
-/// more do, none: the kind has to be given.
+/// The worktree `--deliver` means by `name` and `kind`: among the folders ending in `_<name>` (or the older `-<name>`),
+/// the one whose branch is `<kind>/<name>`. One of another kind is another feature, and is never delivered in its place
+/// (BUG-199).
 fn find_feature<'a>(
     all: &'a [worktree::Feature],
     name: &str,
     kind: &str,
 ) -> Option<&'a worktree::Feature> {
     let (new, old) = (format!("_{name}"), format!("-{name}"));
-    let hits: Vec<&worktree::Feature> = all
-        .iter()
-        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
-        .collect();
     let wanted = format!("{kind}/{name}");
-    if let Some(exact) = hits
-        .iter()
+    all.iter()
+        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
         .find(|f| f.branch.as_deref() == Some(wanted.as_str()))
-    {
-        return Some(exact);
-    }
-    let tail = format!("/{name}");
-    let mut same_name = hits
-        .into_iter()
-        .filter(|f| f.branch.as_deref().is_some_and(|b| b.ends_with(&tail)));
-    match (same_name.next(), same_name.next()) {
-        (Some(one), None) => Some(one),
-        _ => None,
-    }
 }
 
 /// The kind `--deliver` works with: the one given; else the kind of the branch of the worktree that answers to `name`
@@ -1937,9 +1938,9 @@ pub fn deliver(
                 .as_deref()
                 .is_some_and(|o| o.eq_ignore_ascii_case(forge.owner()))
     });
-    let pr = if let Some(p) = own.map(|p| p.info) {
-        lines.push(format!("pull request: ya hay uno abierto, {}", p.url));
-        p
+    let pr = if let Some(p) = own {
+        lines.push(open_pr_line(&p, &base, merge)?);
+        p.info
     } else {
         let subjects = subjects_ahead(&main, &branch, &base)?;
         let title = main
@@ -1965,7 +1966,8 @@ pub fn deliver(
     }
     // the worktree ends first: judged while `origin/<branch>` still holds the tip, a branch the base holds only by
     // content (a squash) is deleted; once the remote branch is gone it would stay (BUG-109)
-    let ended = worktree::done(&main, name)?;
+    // by its whole name: a folder of the same name and another kind is another feature's (BUG-200)
+    let ended = worktree::done(&main, &f.name)?;
     if merge {
         lines.push(delete_remote_branch(&main_dir, &branch, &base));
     }
@@ -1989,9 +1991,47 @@ pub fn deliver(
     Ok(lines.join("\n"))
 }
 
+/// The line that names the open pull request `p` of a delivery into `base`, with its own base when that is another.
+///
+/// # Errors
+/// With `merge`, `p` goes into another branch: merging it would not put the work in `base`, against which the delivery
+/// then counts the branch (BUG-178).
+fn open_pr_line(p: &OpenPr, base: &str, merge: bool) -> Result<String> {
+    let line = format!("pull request: ya hay uno abierto, {}", p.info.url);
+    if p.base_ref == base {
+        return Ok(line);
+    }
+    if merge {
+        bail!(
+            "{} apunta a {}, no a {base}: no se fusionó nada",
+            p.info.url,
+            p.base_ref
+        );
+    }
+    Ok(format!("{line} (contra {})", p.base_ref))
+}
+
+/// Ends the local branch `branch` of a delivery without a folder, once merged: the `--done` that removed the folder
+/// kept it (BUG-178). `None` with no such branch. Never an error: the pull request is merged and the delivery goes on.
+fn end_local_branch(main: &git2::Repository, branch: &str) -> Option<String> {
+    let kept = |why: String| format!("rama local {branch} sin borrar: {why}");
+    match main.find_branch(branch, git2::BranchType::Local) {
+        Ok(_) => {}
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return None,
+        Err(e) => return Some(kept(e.to_string())),
+    }
+    Some(match worktree::done_branch(main, branch, None) {
+        Ok(done) => done
+            .deleted_branch
+            .map_or_else(|| done.kept.join("\n"), |b| format!("rama {b} borrada")),
+        Err(e) => kept(e.to_string()),
+    })
+}
+
 /// `--deliver` of a feature whose folder is gone and whose branch `<kind>/<name>` is on origin: its open pull request
-/// is named and, with `merge`, merged; then the base checkout is brought up to date and the remote branch, now in the
-/// base, is deleted. Nothing is opened here: a branch with no pull request is reopened with `sounding feature`.
+/// is named and, with `merge`, merged; then the base checkout is brought up to date, the local branch is ended when
+/// the base holds it, and the remote branch, now in the base, is deleted. Nothing is opened here: a branch with no pull
+/// request is reopened with `sounding feature`.
 fn deliver_without_worktree(
     home: Option<&Path>,
     main: &git2::Repository,
@@ -2021,25 +2061,28 @@ fn deliver_without_worktree(
                 .as_deref()
                 .is_some_and(|o| o.eq_ignore_ascii_case(forge.owner()))
     });
-    let Some(pr) = own.map(|p| p.info) else {
+    let Some(own) = own else {
         bail!(
             "la rama {branch} está en origin sin worktree y sin pull request abierto: ábrela de nuevo con `sounding feature {name} --kind {kind}`"
         );
     };
+    let base = worktree::base_branch(main);
+    check_ref("la base", &base)?;
     let mut lines = vec![
         format!("rama: {branch} en origin, sin worktree"),
-        format!("pull request: ya hay uno abierto, {}", pr.url),
+        open_pr_line(&own, &base, merge)?,
     ];
     if !merge {
         return Ok(lines.join("\n"));
     }
-    let base = worktree::base_branch(main);
-    check_ref("la base", &base)?;
+    let pr = own.info;
     let method = forge
         .merge(pr.number)
         .map_err(|e| anyhow::anyhow!("GitHub no fusionó {}: {e:#}", pr.url))?;
     lines.push(format!("fusión: {} fusionado ({method})", pr.url));
     lines.push(update_base(main, &main_dir, &base)?);
+    // judged before the remote branch goes: a squashed branch is deleted only while origin holds its tip (BUG-109)
+    lines.extend(end_local_branch(main, &branch));
     lines.push(delete_remote_branch(&main_dir, &branch, &base));
     if let Ok(label) = workstream_repo(home, main) {
         close_workstream(idx, &label, kind, name, "merged");
@@ -2074,10 +2117,8 @@ pub fn removed_branch(
     name: &str,
 ) -> Option<RemovedBranch> {
     let main = worktree::main_repository(main_dir).ok()?;
-    let feature = worktree::list(&main)
-        .ok()?
-        .into_iter()
-        .find(|f| worktree::matches_name(f, name))?;
+    let all = worktree::list(&main).ok()?;
+    let feature = worktree::named(&all, name).ok()??.clone();
     let branch = feature.branch?;
     let tracking = main.find_reference(&format!("refs/remotes/origin/{branch}"));
     Some(RemovedBranch {
@@ -3939,6 +3980,7 @@ mod tests {
                         info,
                         head_owner: Some("Acme".into()),
                         cross_repository: false,
+                        base_ref: "main".into(),
                     })
                     .into_iter()
                     .collect(),
@@ -3963,12 +4005,21 @@ mod tests {
             self
         }
 
+        /// The open pull request goes into `base`.
+        fn into_base(mut self, base: &str) -> Self {
+            for p in &mut self.open {
+                base.clone_into(&mut p.base_ref);
+            }
+            self
+        }
+
         /// An open pull request of the same branch name from somebody's fork.
         fn with_fork_pr(mut self, info: PrInfo) -> Self {
             self.open.push(OpenPr {
                 info,
                 head_owner: Some("stranger".into()),
                 cross_repository: true,
+                base_ref: "main".into(),
             });
             self
         }
@@ -4264,13 +4315,18 @@ mod tests {
         assert_eq!(fix.branch.as_deref(), Some("fix/login"));
         let feat = find_feature(&all, "login", "feat").expect("found");
         assert_eq!(feat.branch.as_deref(), Some("feat/login"));
+        // the one folder of that name is of another kind: it is another feature (BUG-199)
         let only = [feature_at("o_app_other", "fix/other")];
-        assert_eq!(
-            find_feature(&only, "other", "feat").and_then(|f| f.branch.as_deref()),
-            Some("fix/other")
-        );
+        assert!(find_feature(&only, "other", "feat").is_none());
         assert!(find_feature(&only, "missing", "fix").is_none());
-        // two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
+        let two = [
+            feature_at("o_app_login", "docs/login"),
+            feature_at("o_app_x_login", "fix/login"),
+        ];
+        assert!(find_feature(&two, "login", "feat").is_none());
+        // a folder that only ends in the name belongs to another feature
+        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];
+        assert!(find_feature(&longer, "login", "feat").is_none());
     }
 
     /// The branch is merged into `main` on the remote by another clone and this clone has not fetched: `--done` brings
@@ -4924,6 +4980,183 @@ mod tests {
         let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
         assert!(left.trim().is_empty(), "{left}");
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// `delivery` with `feat/login` pushed and its folder removed, as `--done` leaves it while a review waits.
+    fn delivery_without_folder(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let (base, dir, wt, remote) = delivery(name);
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        git_in(&dir, &["worktree", "remove", &wt.to_string_lossy()]).expect("remove wt");
+        (base, dir, remote)
+    }
+
+    fn has_login(dir: &Path) -> bool {
+        has(&git2::Repository::open(dir).expect("open"), "feat/login")
+    }
+
+    /// Wave 2 item 2.1 (BUG-178): merged or squashed, the local branch goes with the delivery; with none, no line.
+    #[test]
+    fn deliver_without_a_worktree_deletes_the_local_branch_the_base_holds() {
+        for squash in [false, true] {
+            let (base, dir, remote) = delivery_without_folder(&format!("local-gone-{squash}"));
+            let mut forge = FakeForge::new(&remote, Some(pr_five()), false);
+            if squash {
+                forge = forge.squashing();
+            }
+            let mut idx = index::Index::open_in_memory().expect("index");
+            let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+            assert!(
+                said.lines().any(|l| l == "rama feat/login borrada"),
+                "{said}"
+            );
+            assert!(!has_login(&dir), "{said}");
+            let _ = fs::remove_dir_all(base);
+        }
+
+        let (base, dir, remote) = delivery_without_folder("local-none");
+        git_in(&dir, &["branch", "-D", "feat/login"]).expect("delete");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(
+            !said.contains("rama local") && !said.lines().any(|l| l == "rama feat/login borrada"),
+            "{said}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_without_a_worktree_keeps_and_names_a_branch_with_a_commit_not_pushed() {
+        let (base, dir, wt, remote) = delivery("local-ahead");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        commit(
+            &git2::Repository::open(&wt).expect("open wt"),
+            &wt,
+            "later.txt",
+        );
+        git_in(&dir, &["worktree", "remove", &wt.to_string_lossy()]).expect("remove wt");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(
+            said.contains("la rama feat/login tiene 1 commits que origin/main no tiene: se queda"),
+            "{said}"
+        );
+        assert!(has_login(&dir), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_without_a_worktree_keeps_a_branch_checked_out_somewhere_and_goes_on() {
+        let (base, dir, remote) = delivery_without_folder("local-in-main");
+        git_in(&dir, &["checkout", "feat/login"]).expect("checkout");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(
+            said.contains("la rama feat/login es la del checkout principal"),
+            "{said}"
+        );
+        assert!(said.contains("borrada en origin"), "{said}");
+        assert!(has_login(&dir), "{said}");
+        let _ = fs::remove_dir_all(base);
+
+        // a worktree whose folder does not end in the name
+        let (base, dir, remote) = delivery_without_folder("local-elsewhere");
+        let other = base.join("wts").join("elsewhere");
+        git_in(
+            &dir,
+            &["worktree", "add", &other.to_string_lossy(), "feat/login"],
+        )
+        .expect("add");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(
+            said.contains("la rama feat/login está puesta en un worktree: se queda"),
+            "{said}"
+        );
+        assert!(has_login(&dir) && other.exists(), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn deliver_without_a_worktree_leaves_a_folder_of_the_same_name_and_another_kind() {
+        let (base, dir, remote) = delivery_without_folder("local-other-kind");
+        let docs = base.join("wts").join("other_login");
+        git_in(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                &docs.to_string_lossy(),
+                "-b",
+                "docs/login",
+            ],
+        )
+        .expect("add");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        let main = git2::Repository::open(&dir).expect("open");
+        assert!(!has_login(&dir), "{said}");
+        assert!(docs.exists() && has(&main, "docs/login"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-200: the delivery ends the folder it delivered, not the first one whose name ends the same.
+    #[test]
+    fn deliver_ends_its_own_folder_and_not_one_of_the_same_name_and_another_kind() {
+        let (base, dir, wt, remote) = delivery("own-folder");
+        git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+        // git lists it before the folder of `feat/login`
+        let docs = base.join("wts").join("a-login");
+        git_in(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                &docs.to_string_lossy(),
+                "-b",
+                "docs/login",
+            ],
+        )
+        .expect("add");
+        let forge = FakeForge::new(&remote, Some(pr_five()), false);
+        let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
+        assert!(!wt.exists() && !has_login(&dir), "{said}");
+        let main = git2::Repository::open(&dir).expect("open");
+        assert!(docs.exists() && has(&main, "docs/login"), "{said}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-178): a pull request into another base is not merged, with or without a folder.
+    #[test]
+    fn deliver_refuses_a_pull_request_into_another_base_before_any_merge() {
+        for with_folder in [true, false] {
+            let (base, dir, wt, remote) = delivery(&format!("other-base-{with_folder}"));
+            git_in(&wt, &["push", "origin", "feat/login"]).expect("push");
+            if !with_folder {
+                git_in(&dir, &["worktree", "remove", &wt.to_string_lossy()]).expect("remove wt");
+            }
+            let forge = FakeForge::new(&remote, Some(pr_five()), false).into_base("release");
+            let mut idx = index::Index::open_in_memory().expect("index");
+            let err = deliver_in(&dir, true, &forge, &mut idx).expect_err("other base");
+            assert!(
+                format!("{err}").contains("apunta a release, no a main"),
+                "{err}"
+            );
+            assert_eq!(forge.merges.get(), 0);
+            assert_eq!(wt.exists(), with_folder);
+            assert!(has_login(&dir));
+            let left = git_in(&dir, &["ls-remote", "origin", "refs/heads/feat/login"]).expect("ls");
+            assert!(!left.trim().is_empty(), "{left}");
+
+            let said = deliver_in(&dir, false, &forge, &mut idx).expect("without --merge");
+            assert!(said.contains("(contra release)"), "{said}");
+            assert_eq!(forge.merges.get(), 0);
+            let _ = fs::remove_dir_all(base);
+        }
     }
 
     #[test]

@@ -679,6 +679,7 @@ fn every_reason_keep_writes_has_a_kind() {
         "archivos que git ignora y ningún repositorio guarda: .env",
         r"tiene worktrees fuera de su carpeta: C:\w",
         "no se pudieron leer sus refs: x",
+        "no se pudieron leer sus worktrees: x",
         r"ningún repositorio de D:\repos tiene su historia",
         "no tiene historia ni archivos",
         r"D:\repos no tiene: main",
