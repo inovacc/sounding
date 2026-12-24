@@ -1806,34 +1806,19 @@ fn subjects_ahead(repo: &git2::Repository, branch: &str, base: &str) -> Result<V
     Ok(out)
 }
 
-/// The worktree `--deliver` means by `name`: among the folders ending in `_<name>` (or the older `-<name>`), the one
-/// whose branch is `<kind>/<name>`. With none of that kind, the only one whose branch ends in `/<name>`; when two or
-/// more do, none: the kind has to be given.
+/// The worktree `--deliver` means by `name` and `kind`: among the folders ending in `_<name>` (or the older `-<name>`),
+/// the one whose branch is `<kind>/<name>`. One of another kind is another feature, and is never delivered in its place
+/// (BUG-199).
 fn find_feature<'a>(
     all: &'a [worktree::Feature],
     name: &str,
     kind: &str,
 ) -> Option<&'a worktree::Feature> {
     let (new, old) = (format!("_{name}"), format!("-{name}"));
-    let hits: Vec<&worktree::Feature> = all
-        .iter()
-        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
-        .collect();
     let wanted = format!("{kind}/{name}");
-    if let Some(exact) = hits
-        .iter()
+    all.iter()
+        .filter(|f| f.name == name || f.name.ends_with(&new) || f.name.ends_with(&old))
         .find(|f| f.branch.as_deref() == Some(wanted.as_str()))
-    {
-        return Some(exact);
-    }
-    let tail = format!("/{name}");
-    let mut same_name = hits
-        .into_iter()
-        .filter(|f| f.branch.as_deref().is_some_and(|b| b.ends_with(&tail)));
-    match (same_name.next(), same_name.next()) {
-        (Some(one), None) => Some(one),
-        _ => None,
-    }
 }
 
 /// The kind `--deliver` works with: the one given; else the kind of the branch of the worktree that answers to `name`
@@ -4321,13 +4306,18 @@ mod tests {
         assert_eq!(fix.branch.as_deref(), Some("fix/login"));
         let feat = find_feature(&all, "login", "feat").expect("found");
         assert_eq!(feat.branch.as_deref(), Some("feat/login"));
+        // the one folder of that name is of another kind: it is another feature (BUG-199)
         let only = [feature_at("o_app_other", "fix/other")];
-        assert_eq!(
-            find_feature(&only, "other", "feat").and_then(|f| f.branch.as_deref()),
-            Some("fix/other")
-        );
+        assert!(find_feature(&only, "other", "feat").is_none());
         assert!(find_feature(&only, "missing", "fix").is_none());
-        // two kinds of one name and none asked for: no guess        let two = [            feature_at("o_app_login", "docs/login"),            feature_at("o_app_x_login", "fix/login"),        ];        assert!(find_feature(&two, "login", "feat").is_none());        // a folder that only ends in the name belongs to another feature        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];        assert!(find_feature(&longer, "login", "feat").is_none());
+        let two = [
+            feature_at("o_app_login", "docs/login"),
+            feature_at("o_app_x_login", "fix/login"),
+        ];
+        assert!(find_feature(&two, "login", "feat").is_none());
+        // a folder that only ends in the name belongs to another feature
+        let longer = [feature_at("o_app_sso-login", "feat/sso-login")];
+        assert!(find_feature(&longer, "login", "feat").is_none());
     }
 
     /// The branch is merged into `main` on the remote by another clone and this clone has not fetched: `--done` brings
@@ -5097,10 +5087,8 @@ mod tests {
         .expect("add");
         let forge = FakeForge::new(&remote, Some(pr_five()), false);
         let mut idx = index::Index::open_in_memory().expect("index");
+        let said = deliver_in(&dir, true, &forge, &mut idx).expect("delivered");
         let main = git2::Repository::open(&dir).expect("open");
-        // called directly: `deliver` takes the only folder of that name for the delivery, whatever its kind
-        let said = deliver_without_worktree(None, &main, "login", "feat", true, &forge, &mut idx)
-            .expect("delivered");
         assert!(!has_login(&dir), "{said}");
         assert!(docs.exists() && has(&main, "docs/login"), "{said}");
         let _ = fs::remove_dir_all(base);
