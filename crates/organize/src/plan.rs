@@ -1121,6 +1121,16 @@ fn branch_tip(row_refs: &[domain::RefInfo], row: &RepositoryRow, name: &str) -> 
         })
 }
 
+/// Whether the history under the `HEAD` of the source stops without git's mark (BUG-188): `mirror` then leaves out
+/// every branch that passes the cut. Only a truncated row can be cut, so the history of the others is not walked.
+fn head_is_cut(row: &RepositoryRow) -> bool {
+    row.commits_truncated
+        && row.head.as_deref().and_then(parse_oid).is_some_and(|head| {
+            git::open_repository(Path::new(&row.root))
+                .is_ok_and(|repo| git::cut_points(&repo, &[head]).is_ok_and(|c| !c.is_empty()))
+        })
+}
+
 /// Whether a branch of the repository at `root` (with `tags`, a tag too) reaches `oid`. When it cannot be known the
 /// answer is no: one ref more loses nothing.
 pub(crate) fn head_reached(root: &str, oid: Oid, tags: bool) -> bool {
@@ -1736,6 +1746,10 @@ fn project_item(
             format!("el destino existe: se añaden {n} refs que le faltan, sin tocar lo demás")
         }
     };
+    if existing.is_none() && head_is_cut(row) {
+        item.reason
+            .push_str("; le falta parte de su historia: las ramas cortadas no se traen");
+    }
     item.action = match (&existing, adds.is_empty()) {
         (None, _) => Action::Create,
         (Some(_), true) => Action::Present,

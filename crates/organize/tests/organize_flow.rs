@@ -2797,7 +2797,8 @@ fn a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_bro
     remove_object(&dir, c[0]);
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &src);
-    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+    // it is indexed since BUG-188: the plan still says that part of its history is missing
+    assert!(idx.unreadable().expect("unreadable").is_empty());
 
     let p = plan(&idx, &dest).expect("plan");
     let item = &p.items[0];
