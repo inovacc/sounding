@@ -12,7 +12,9 @@ use index::Index;
 use serde::Serialize;
 
 use crate::OrganizeError;
-use crate::keep::{own_orgs, reachable_tips, sample, stash_oids, uncommitted_files};
+use crate::keep::{
+    own_orgs, reachable_tips, sample, stash_oids, uncommitted_files, worktrees_outside,
+};
 use crate::plan::{Action, Class, Item, Plan};
 use crate::reach::Door;
 
@@ -96,7 +98,7 @@ pub fn release(index: &Index, plan: &Plan, folder: &Path) -> Result<Release, Org
     for item in &plan.items {
         for root in roots_of(item) {
             if under(&root, &folder_s) {
-                let r = judge(index, item, &root)?;
+                let r = judge(index, item, &root, &folder_s)?;
                 repos.entry(norm(&root)).or_insert(r);
             }
         }
@@ -172,8 +174,13 @@ pub(crate) fn roots_of(item: &Item) -> Vec<String> {
     out
 }
 
-/// What the destination holds of `root`, one repository of `item`.
-pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, OrganizeError> {
+/// What the destination holds of `root`, one repository of `item`, when `folder` is what would be let go.
+pub(crate) fn judge(
+    index: &Index,
+    item: &Item,
+    root: &str,
+    folder: &str,
+) -> Result<RepoRelease, OrganizeError> {
     let mut r = RepoRelease {
         root: root.to_owned(),
         project: Some(item.key.clone()),
@@ -303,6 +310,21 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
                 r.state = RepoState::Unknown;
                 r.missing.push(why);
             }
+        }
+    }
+    // BUG-197: a worktree elsewhere keeps its commits here, one its detached HEAD alone holds too; a worktree under
+    // `folder` is judged on its own
+    if r.state == RepoState::Kept
+        && let Ok(repo) = git::open_repository(Path::new(root))
+        && !repo.is_worktree()
+    {
+        let outside = worktrees_outside(&repo, folder);
+        if !outside.is_empty() {
+            r.state = RepoState::Missing;
+            r.missing.push(format!(
+                "tiene worktrees fuera de su carpeta: {}",
+                sample(&outside)
+            ));
         }
     }
     // stashes nobody read (a reftable repository, whose working tree is not read either) are not "no stashes": the

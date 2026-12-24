@@ -598,18 +598,7 @@ impl Ctx<'_> {
             )
         };
         if !repo.is_worktree() {
-            let outside: Vec<String> = repo
-                .worktrees()
-                .map(|names| {
-                    names
-                        .iter()
-                        .flatten()
-                        .filter_map(|n| repo.find_worktree(n).ok())
-                        .map(|w| w.path().to_string_lossy().into_owned())
-                        .filter(|p| Path::new(p).exists() && !under(p, &row.root))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let outside = worktrees_outside(&repo, &row.root);
             if !outside.is_empty() {
                 wait.push(format!(
                     "tiene worktrees fuera de su carpeta: {}",
@@ -1306,6 +1295,22 @@ fn holder_of(
         }
     }
     None
+}
+
+/// The folders of the linked worktrees of `repo` that are on disk and not under `folder`: their index, their detached
+/// `HEAD` and every commit they made live in `repo`, and go with it.
+pub(crate) fn worktrees_outside(repo: &Repository, folder: &str) -> Vec<String> {
+    repo.worktrees()
+        .map(|names| {
+            names
+                .iter()
+                .flatten()
+                .filter_map(|n| repo.find_worktree(n).ok())
+                .map(|w| w.path().to_string_lossy().into_owned())
+                .filter(|p| Path::new(p).exists() && !under(p, folder))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The author time of the newest commit, on any local branch or the HEAD, not written by Organizar.

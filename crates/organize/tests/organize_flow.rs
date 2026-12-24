@@ -3420,6 +3420,35 @@ fn a_linked_worktree_detached_at_a_commit_of_a_branch_stays_releasable() {
     assert!(rel.releasable, "{rel:#?}");
 }
 
+/// BUG-197: the commits of a linked worktree live in its main repository.
+#[test]
+fn a_repository_whose_linked_worktree_is_elsewhere_is_not_releasable_without_it() {
+    let src = scratch("wt197-src");
+    let dest = scratch("wt197-dest");
+    let main = src.join("main");
+    let r = widget(&main);
+    let wt = src.join("wt");
+    r.worktree("wt", &wt, None).expect("worktree");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+
+    let alone = organize::release(&idx, &p, &main).expect("release");
+    assert!(!alone.releasable, "{alone:#?}");
+    assert!(
+        alone.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.contains("tiene worktrees fuera de su carpeta")),
+        "{alone:#?}"
+    );
+    // both go at once: the worktree is judged on its own, and has nothing of its own
+    let both = organize::release(&idx, &p, &src).expect("release");
+    assert!(both.releasable, "{both:#?}");
+}
+
 // ---- BUG-194 (a): `release` asks git what the target holds, as `keep` does ----
 
 /// A commit on top of `HEAD` that no branch reaches; `HEAD` stays where it is.
