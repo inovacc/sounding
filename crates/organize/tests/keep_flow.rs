@@ -444,11 +444,233 @@ fn a_move_brings_each_repository_with_its_work_and_deletes_it_from_where_it_was(
     );
 }
 
+/// A copy `src\<name>` whose branch `feat/solo` holds one commit of its own, 200 days old, and the repository
+/// `dest\o\<name>` that got that commit the way a real one does: the branch was fetched, then its reference and its
+/// reflog were removed, and nothing pruned the object. With `other`, a branch of that name in the destination still
+/// points at the commit. Returns the copy's folder and the commit.
+fn copy_with_a_branch_the_destination_fetched_and_dropped(
+    src: &Path,
+    dest: &Path,
+    name: &str,
+    other: Option<&str>,
+) -> (PathBuf, git2::Oid) {
+    let copy = src.join(name);
+    let r = repo_at(&copy, 300);
+    let home = dest.join("o").join(name);
+    let holder = Repository::clone(&url(&copy), &home).expect("clone");
+    let head = r.head().expect("head").peel_to_commit().expect("c");
+    r.branch("feat/solo", &head, false).expect("branch");
+    r.set_head("refs/heads/feat/solo").expect("set");
+    commit(&r, &copy, "solo.txt", NOW - 200 * DAY);
+    let tip = r.head().expect("head").target().expect("oid");
+
+    holder
+        .remote_anonymous(&url(&copy))
+        .expect("remote")
+        .fetch(&["refs/heads/feat/solo:refs/heads/feat/solo"], None, None)
+        .expect("fetch");
+    if let Some(branch) = other {
+        let c = holder.find_commit(tip).expect("fetched commit");
+        holder.branch(branch, &c, false).expect("other branch");
+    }
+    holder
+        .find_reference("refs/heads/feat/solo")
+        .expect("fetched ref")
+        .delete()
+        .expect("delete ref");
+    // the reflog entries go too (`git reflog expire --expire=now`), and no prune runs: the object stays
+    let _ = holder.reflog_delete("refs/heads/feat/solo");
+    assert!(
+        holder.odb().expect("odb").exists(tip),
+        "the fixture needs the object still in the destination"
+    );
+    let pointing = holder
+        .references()
+        .expect("refs")
+        .flatten()
+        .filter(|held| held.target() == Some(tip))
+        .count();
+    assert_eq!(
+        pointing,
+        usize::from(other.is_some()),
+        "the fixture needs the commit held by the other branch only"
+    );
+    (copy, tip)
+}
+
+#[test]
+fn a_commit_the_destination_has_as_an_object_no_reference_reaches_keeps_the_copy_waiting() {
+    // BUG-173: the object goes at git's next clean-up, after the copy is gone
+    let src = scratch("unreach-src");
+    let dest = scratch("unreach-dest");
+    let (copy, _) = copy_with_a_branch_the_destination_fetched_and_dropped(&src, &dest, "r", None);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    let missing = format!("{} no tiene: feat/solo", dest.display());
+    assert!(
+        k.repos.iter().any(|r| r.why.contains(&missing)),
+        "the branch is named: {:?}",
+        k.repos
+    );
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    assert!(
+        copy.join("solo.txt").exists(),
+        "a copy whose commit nothing holds is not deleted"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_commit_another_branch_of_the_destination_reaches_lets_the_copy_go() {
+    // the guard of BUG-173: held under another name is held
+    let src = scratch("reach-src");
+    let dest = scratch("reach-dest");
+    let (copy, _) =
+        copy_with_a_branch_the_destination_fetched_and_dropped(&src, &dest, "r", Some("otra"));
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+/// A copy `src\<name>`, idle for 300 days and held whole in `dest\o\<name>` but for one stash made after the clone.
+/// With `drop_reflog`, the file `.git\logs\refs\stash` is then removed: `refs/stash` still names the stash, and its
+/// reflog reads empty.
+fn copy_with_a_stash(src: &Path, dest: &Path, name: &str, drop_reflog: bool) -> PathBuf {
+    let copy = src.join(name);
+    let mut r = repo_at(&copy, 300);
+    Repository::clone(&url(&copy), dest.join("o").join(name)).expect("clone");
+    fs::write(copy.join(format!("{name}.txt")), "changed").expect("write");
+    let when = Time::new(NOW - 200 * DAY, 0);
+    let sig = Signature::new("t", "t@example.invalid", &when).expect("sig");
+    r.stash_save(&sig, "wip", None).expect("stash");
+    if drop_reflog {
+        fs::remove_file(copy.join(".git").join("logs").join("refs").join("stash"))
+            .expect("remove the stash reflog");
+    }
+    assert!(
+        r.find_reference("refs/stash").is_ok(),
+        "the fixture needs refs/stash"
+    );
+    copy
+}
+
+/// What `keep` and a move say of the one copy with a stash: it stays for its stash and is not deleted; in a move,
+/// where nothing stays, it waits for the destination to hold the stash, named.
+fn assert_the_stash_keeps_the_copy(src: &Path, dest: &Path, copy: &Path) {
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, src);
+    scan(&mut idx, dest);
+
+    let k = keep(&idx, src, dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, copy), Fate::Stays, "{:?}", k.repos);
+    assert!(
+        k.repos
+            .iter()
+            .any(|r| r.why.iter().any(|w| w == "1 stashes")),
+        "{:?}",
+        k.repos
+    );
+
+    let m = organize::moving_out(&idx, src, dest, NOW, false).expect("move");
+    assert_eq!(fate_of(&m, copy), Fate::Waits, "{:?}", m.repos);
+    let missing = format!("{} no tiene: stash@{{0}}", dest.display());
+    assert!(
+        m.repos.iter().any(|r| r.why.contains(&missing)),
+        "the stash is named: {:?}",
+        m.repos
+    );
+
+    let k = keep(&idx, src, dest, NOW, true).expect("keep --delete");
+    assert_eq!(fate_of(&k, copy), Fate::Stays, "{:?}", k.repos);
+    assert!(
+        copy.join(".git").exists(),
+        "a copy with the only copy of a stash is not deleted"
+    );
+}
+
+#[test]
+fn a_stash_whose_reflog_is_gone_still_keeps_the_copy() {
+    // the reflog was the only place the stashes were read from: without it the copy read «se va»
+    let src = scratch("stash-nolog-src");
+    let dest = scratch("stash-nolog-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", true);
+    assert_the_stash_keeps_the_copy(&src, &dest, &copy);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_stash_whose_reflog_cannot_be_read_makes_the_copy_wait() {
+    // BUG-176: stashes that cannot be read are not "no stashes". The copy is indexed first, as it was when its
+    // reflog was whole; then the file `.git\logs\refs\stash` becomes a folder, which libgit2 answers with an error
+    // («requested file is a directory»), not with an empty log. Its last commit is 300 days old, so the stash
+    // reason is the only one judged.
+    let src = scratch("stash-badlog-src");
+    let dest = scratch("stash-badlog-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", false);
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+
+    let log = copy.join(".git").join("logs").join("refs").join("stash");
+    assert!(log.is_file(), "the fixture needs the stash reflog file");
+    fs::remove_file(&log).expect("remove the stash reflog");
+    fs::create_dir(&log).expect("a folder where the stash reflog was");
+
+    let unread = "no se pudieron leer sus stashes";
+    let want = copy.to_string_lossy().to_lowercase().replace('/', "\\");
+    for delete in [false, true] {
+        let k = keep(&idx, &src, &dest, NOW, delete).expect("keep");
+        assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+        assert!(
+            k.repos
+                .iter()
+                .filter(|r| r.root.to_lowercase().replace('/', "\\") == want)
+                .any(|r| r.why.iter().any(|w| w.contains(unread))),
+            "{:?}",
+            k.repos
+        );
+    }
+    assert!(
+        copy.join(".git").exists() && log.is_dir(),
+        "a copy whose stashes cannot be read is not deleted"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_stash_with_its_reflog_keeps_the_copy() {
+    // the guard: the same copy with its reflog as git left it
+    let src = scratch("stash-log-src");
+    let dest = scratch("stash-log-dest");
+    let copy = copy_with_a_stash(&src, &dest, "r", false);
+    assert_the_stash_keeps_the_copy(&src, &dest, &copy);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
 #[test]
 fn every_reason_keep_writes_has_a_kind() {
     for why in [
         "3 archivos sin commit (a, b)",
         "2 stashes",
+        "no se pudieron leer sus stashes: x",
         "commit propio hace 4 días",
         r"en su casa: b:\platform\me",
         r"dentro de B:\x, que se queda",
@@ -467,15 +689,245 @@ fn every_reason_keep_writes_has_a_kind() {
         "el destino tiene sus 3 refs y sus 2 archivos sin commit",
         "no se pudo abrir: x",
         r"su trabajo sin commit es el árbol de 1a2b3c4 (copia/x/wip) en B:\x",
+        r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)",
+        r"no se pudo leer Cargo.toml de D:\repos\dentro de \A",
+        r"D:\repos\dentro de \A tiene la historia recortada y le falta la anterior",
+        r"D:\repos\dentro de \A es un clon parcial: le faltan archivos de su historia",
     ] {
         assert_ne!(organize::reason_kind(why), "otro", "{why}");
     }
+    assert_eq!(
+        organize::reason_kind(r"no se pudo leer Cargo.toml de D:\repos\dentro de \A"),
+        "ilegible"
+    );
     assert_eq!(
         organize::reason_kind(
             "sin cambios, sin stashes y sin commit propio en 90 días; 1 refs en el destino"
         ),
         "nada que no esté en el destino"
     );
+    assert_eq!(
+        organize::reason_kind(r"D:\repos\dentro de \A la usa por ruta (Cargo.toml)"),
+        "otro repositorio la usa por ruta"
+    );
+}
+
+/// A copy `src/<name>` whose one commit is a year old and that `dest/o/<name>` holds whole: alone, it goes.
+fn idle_held_copy(src: &Path, dest: &Path, name: &str) -> PathBuf {
+    let copy = src.join(name);
+    drop(repo_at(&copy, 365));
+    drop(Repository::clone(&url(&copy), dest.join("o").join(name)).expect("clone"));
+    copy
+}
+
+/// Another repository `src/<name>` whose root holds `manifest` with `text`.
+fn user_with(src: &Path, name: &str, manifest: &str, text: &str) -> PathBuf {
+    let user = src.join(name);
+    drop(repo_at(&user, 365));
+    fs::write(user.join(manifest), text).expect("manifest");
+    user
+}
+
+fn why_of(k: &organize::Keep, root: &Path) -> Vec<String> {
+    let want = root.to_string_lossy().to_lowercase().replace('/', "\\");
+    k.repos
+        .iter()
+        .find(|r| r.root.to_lowercase().replace('/', "\\") == want)
+        .map(|r| r.why.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_copy_another_repository_builds_from_by_path_waits() {
+    // BUG-17: each copy is held whole by the destination and idle for a year, so alone it reads «se va»; another
+    // indexed repository reaches it by path from its root manifest
+    let src = scratch("bypath-src");
+    let dest = scratch("bypath-dest");
+    let by_cargo = idle_held_copy(&src, &dest, "b1");
+    let by_go = idle_held_copy(&src, &dest, "b2");
+    let by_npm = idle_held_copy(&src, &dest, "b3");
+    // a folder inside the copy, relative to the manifest's folder
+    user_with(
+        &src,
+        "a1",
+        "Cargo.toml",
+        "[package]\nname = \"a1\"\n\n[dependencies]\nb = { path = \"../b1/crates/b\" }\n",
+    );
+    // the copy's folder itself, absolute
+    user_with(
+        &src,
+        "a2",
+        "go.mod",
+        &format!(
+            "module example.com/a2\n\nreplace example.com/b => {}\n",
+            by_go.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    user_with(
+        &src,
+        "a3",
+        "package.json",
+        "{ \"name\": \"a3\", \"dependencies\": { \"b\": \"file:../b3/pkg\" } }\n",
+    );
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    // «<otro>» is the other repository's root as the index holds it
+    let src_prefix = src.to_string_lossy().to_lowercase().replace('/', "\\");
+    let indexed = |name: &str| {
+        idx.repositories()
+            .expect("rows")
+            .into_iter()
+            .map(|r| r.root)
+            .find(|root| {
+                let root = root.to_lowercase().replace('/', "\\");
+                root.starts_with(&src_prefix) && root.ends_with(name)
+            })
+            .unwrap_or_else(|| panic!("{name} is not indexed"))
+    };
+
+    for delete in [false, true] {
+        let k = keep(&idx, &src, &dest, NOW, delete).expect("keep");
+        for (copy, user, manifest) in [
+            (&by_cargo, "a1", "Cargo.toml"),
+            (&by_go, "a2", "go.mod"),
+            (&by_npm, "a3", "package.json"),
+        ] {
+            assert_eq!(fate_of(&k, copy), Fate::Waits, "{manifest}: {:?}", k.repos);
+            let why = why_of(&k, copy);
+            assert_eq!(
+                why,
+                vec![format!("{} la usa por ruta ({manifest})", indexed(user))],
+                "{manifest}"
+            );
+            assert_eq!(
+                organize::reason_kind(&why[0]),
+                "otro repositorio la usa por ruta"
+            );
+            assert!(copy.exists(), "a copy that waits is not deleted");
+        }
+    }
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_path_that_leaves_the_copy_alone_does_not_hold_it() {
+    // the same copy, and another repository whose manifests reach by path only folders that are not the copy's: a
+    // folder beside it whose name starts with the copy's, a folder of its own, a module that is not a folder
+    let src = scratch("bypath-other-src");
+    let dest = scratch("bypath-other-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let user = user_with(
+        &src,
+        "a",
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\", \"../bb\"]\n\n[dependencies]\nx = { path = \"../b-other/crates/x\" }\ny = { path = \"crates/y\" }\n",
+    );
+    fs::write(
+        user.join("go.mod"),
+        "module example.com/a\n\nreplace example.com/x => ../elsewhere\nreplace example.com/y => example.com/b v1.0.0\n",
+    )
+    .expect("go.mod");
+    fs::write(
+        user.join("package.json"),
+        "{ \"dependencies\": { \"x\": \"file:../b-other\", \"y\": \"^1.0.0\" } }\n",
+    )
+    .expect("package.json");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let why = why_of(&k, &copy);
+    assert!(!why.iter().any(|w| w.contains("por ruta")), "{why:?}");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_manifest_that_cannot_be_read_keeps_the_copy_waiting() {
+    // a folder named `Cargo.toml`: no one can tell which folders it would reach, so a copy it could not have named
+    // waits too, until it can be read
+    let src = scratch("unread-src");
+    let dest = scratch("unread-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let user = src.join("a");
+    drop(repo_at(&user, 365));
+    fs::create_dir(user.join("Cargo.toml")).expect("folder");
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let other = idx
+        .repositories()
+        .expect("rows")
+        .into_iter()
+        .map(|r| r.root)
+        .find(|root| {
+            let root = root.to_lowercase().replace('/', "\\");
+            root.contains("unread-src") && root.ends_with("\\a")
+        })
+        .expect("a is indexed");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    assert_eq!(
+        why_of(&k, &copy),
+        vec![format!("no se pudo leer Cargo.toml de {other}")]
+    );
+    assert!(copy.exists(), "a copy that waits is not deleted");
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_manifest_over_one_mebibyte_is_read() {
+    let src = scratch("big-manifest-src");
+    let dest = scratch("big-manifest-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    let filler = "# a line of a long manifest\n".repeat(50_000);
+    assert!(filler.len() > 1024 * 1024);
+    user_with(
+        &src,
+        "a",
+        "Cargo.toml",
+        &format!("{filler}[dependencies]\nb = {{ path = \"../b\" }}\n"),
+    );
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{:?}", k.repos);
+    let why = why_of(&k, &copy);
+    assert!(
+        why.len() == 1 && why[0].ends_with(" la usa por ruta (Cargo.toml)"),
+        "{why:?}"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
+fn a_repository_without_manifests_holds_nothing() {
+    let src = scratch("no-manifest-src");
+    let dest = scratch("no-manifest-dest");
+    let copy = idle_held_copy(&src, &dest, "b");
+    drop(repo_at(&src.join("a"), 365));
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    // and one the index still holds whose folder is gone
+    let elsewhere = scratch("no-manifest-gone");
+    fs::rename(src.join("a"), elsewhere.join("a")).expect("move away");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{:?}", k.repos);
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+    let _ = fs::remove_dir_all(elsewhere);
 }
 
 /// Two identical copies of `acme/tool`: one in a leftover folder under `dest`, one in the intake beside it.
@@ -863,4 +1315,69 @@ fn a_file_the_copy_ignores_now_counts_only_with_the_same_bytes() {
     for p in [same.0, same.1, other.0, other.1] {
         let _ = fs::remove_dir_all(p);
     }
+}
+
+/// BUG-189: a home with only the last commit holds the tip of a copy that has them all.
+#[test]
+fn a_full_copy_waits_while_its_home_has_the_history_cut() {
+    let src = scratch("keep-cut-src");
+    let dest = scratch("keep-cut-dest");
+    let copy = src.join("cut");
+    let r = repo_at(&copy, 400);
+    commit(&r, &copy, "second.txt", NOW - 380 * DAY);
+    let tip = r.head().expect("head").target().expect("tip");
+    drop(r);
+    let home = dest.join("o").join("cut");
+    let h = Repository::clone(&url(&copy), &home).expect("clone");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    // the boundary git writes for `--depth 1`
+    fs::write(home.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
+    drop(h);
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let why = why_of(&k, &copy);
+    assert!(
+        why.iter()
+            .any(|w| w.contains("tiene la historia recortada")),
+        "{why:?}"
+    );
+    assert!(copy.join(".git").exists(), "nothing was deleted");
+
+    // a copy cut at the same commit has nothing the home lacks
+    fs::write(copy.join(".git").join("shallow"), format!("{tip}\n")).expect("shallow");
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
+}
+
+/// BUG-189: a home cloned with `--filter` has the commits and not every file of them.
+#[test]
+fn a_copy_waits_while_its_home_is_a_partial_clone() {
+    let src = scratch("keep-partial-src");
+    let dest = scratch("keep-partial-dest");
+    let copy = idle_held_copy(&src, &dest, "partial");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    // what `git clone --filter=blob:none` leaves in the configuration
+    let home = Repository::open(dest.join("o").join("partial")).expect("open");
+    home.config()
+        .and_then(|mut c| c.set_bool("remote.origin.promisor", true))
+        .expect("config");
+    drop(home);
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let why = why_of(&k, &copy);
+    assert!(
+        why.iter().any(|w| w.contains("es un clon parcial")),
+        "{why:?}"
+    );
+    assert!(copy.join(".git").exists(), "nothing was deleted");
 }

@@ -453,6 +453,8 @@ pub struct UnreadableRow {
     pub state: domain::UnreadableState,
     pub detail: String,
     pub objects: u64,
+    /// When a scan last recorded it, Unix seconds.
+    pub seen_at: i64,
 }
 
 /// One apply run (or one part `I/N` of a parallel run), as `organize_runs` records it.
@@ -1279,7 +1281,7 @@ impl Index {
     /// Fails on any SQLite error.
     pub fn unreadable(&self) -> Result<Vec<UnreadableRow>, IndexError> {
         let mut stmt = self.conn.prepare(
-            "SELECT root, state, detail, objects FROM unreadable_repositories ORDER BY root",
+            "SELECT root, state, detail, objects, seen_at FROM unreadable_repositories ORDER BY root",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(UnreadableRow {
@@ -1287,6 +1289,7 @@ impl Index {
                 state: domain::UnreadableState::parse(&r.get::<_, String>(1)?),
                 detail: r.get(2)?,
                 objects: r.get::<_, i64>(3)?.max(0) as u64,
+                seen_at: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

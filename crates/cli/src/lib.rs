@@ -60,11 +60,12 @@ enum Cmd {
         #[arg(long, default_value_t = 50_000)]
         max_commits: usize,
         /// How many folder levels to search for repositories; 0, the default, means no limit, as the window searches
-        /// (a limit of 3 left most of B:\ unread on 2026-11-14).
+        /// (a limit of 3 left most of one drive unread on 2026-11-14).
         #[arg(long, default_value_t = 0)]
         depth: usize,
     },
-    /// The projects under your home folder (`B:\platform`), by organization: name, stack, what its README says.
+    /// The projects under your home folder (the one set with `--set-home`), by organization: name, stack, what its
+    /// README says.
     Projects {
         /// Only this organization.
         org: Option<String>,
@@ -288,6 +289,11 @@ enum Cmd {
         /// With `--sweep`: also delete the branches untouched for `--stale-days` that the base does not hold.
         #[arg(long, requires = "sweep")]
         stale: bool,
+        /// With `--sweep`: before a local branch whose commits the base does not hold is deleted (`--pushed`, `--gone`,
+        /// `--stale`, `--branch`), keep its tip as the tag `archive/<branch>`; the branch goes only once the tag is
+        /// read back on that commit. A branch the base holds gets no tag.
+        #[arg(long, requires = "sweep")]
+        archive: bool,
         /// Rename `master` to `main` where there is no `main` and no worktree has `master` checked out.
         #[arg(long)]
         rename_master: bool,
@@ -438,10 +444,10 @@ enum Cmd {
     /// `ya está`, `recuperable` (objects without refs: apply copies them and makes `recuperado/<oid>` branches), `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
     /// target paths, the destination; nothing is written anywhere.
     Plan {
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         under: Option<PathBuf>,
         /// Print the plan as JSON.
         #[arg(long)]
@@ -452,8 +458,9 @@ enum Cmd {
     /// commit), joined by the person. Without `--apply` it prints what would be added; with it, it writes only into
     /// `target` (never a source, never a branch the target already has).
     Join {
+        #[arg(value_parser = folder_arg)]
         target: PathBuf,
-        #[arg(required = true)]
+        #[arg(required = true, value_parser = folder_arg)]
         sources: Vec<PathBuf>,
         #[arg(long)]
         apply: bool,
@@ -465,8 +472,9 @@ enum Cmd {
     /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
     /// the index, the destination and the folder; deletes nothing.
     Release {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Print the answer as JSON.
         #[arg(long)]
@@ -478,8 +486,9 @@ enum Cmd {
     /// missing. Read from the repositories as they are now. `--delete` deletes the folders that go, after checking
     /// each again, and drops them from the index.
     Keep {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete the folders that go.
         #[arg(long)]
@@ -500,8 +509,9 @@ enum Cmd {
     /// the folder into the intake. `folder` may lie under `--dest` (a leftover of an older layout), never be `--dest`,
     /// hold it, or lie in Sounding's work area. The repositories are indexed where they land.
     Intake {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete each source whose every file is in the intake and matches.
         #[arg(long)]
@@ -513,8 +523,9 @@ enum Cmd {
     /// and HEAD reach and the content of every file it has not committed; until then it waits, named with what is
     /// missing. `--delete` deletes the folders that go, after checking each once more; without it nothing is deleted.
     Move {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Delete the folders that go.
         #[arg(long)]
@@ -530,8 +541,9 @@ enum Cmd {
     /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
     /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
     Map {
+        #[arg(value_parser = folder_arg)]
         folder: PathBuf,
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: Option<PathBuf>,
         /// Also list every repository that is not in its place, with where it goes.
         #[arg(long)]
@@ -544,13 +556,13 @@ enum Cmd {
     /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
     /// lacks. Resumable; sources are never written.
     Apply {
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: PathBuf,
         /// Only this project, as `<org>/<repo>`.
         #[arg(long)]
         only: Option<String>,
         /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         under: Option<PathBuf>,
         /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
         /// destination path, so two parts never write the same target.
@@ -561,6 +573,7 @@ enum Cmd {
     /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
     States {
         /// Only what lives under this folder.
+        #[arg(value_parser = folder_arg)]
         path: Option<PathBuf>,
         /// Print the answer as JSON.
         #[arg(long)]
@@ -696,6 +709,11 @@ enum RepoCmd {
         /// The organization that receives it.
         #[arg(long)]
         to: String,
+        /// The copy to move, when the project has several on this machine: its folder, one of the project's copies.
+        /// Without it the canonical copy moves, the one `sounding duplicates` names. The other copies are not moved
+        /// or changed: the answer gives, for each, the `git remote set-url` command its `origin` needs.
+        #[arg(long, value_name = "FOLDER")]
+        from: Option<PathBuf>,
         /// Say what would be done and change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -794,6 +812,36 @@ fn open_index(db: &Path) -> Result<Index> {
     Index::open(db).with_context(|| format!("opening index {}", db.display()))
 }
 
+/// The lines `sounding ask` prints before any content match ([`ask::files_named`]): for each asked term that can be
+/// a file's name, the indexed files of that name, as `<repository>\<path>`. The index is asked for the paths that
+/// hold the term ([`Index::search_files`]); which of them are named so is [`ask::files_named`]'s.
+fn files_named_in_index(idx: &Index, asked: &ask::Ask<'_>) -> Result<Vec<String>> {
+    let terms = ask::asked_terms(asked)?;
+    let names = ask::name_terms(&terms);
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roots: std::collections::HashMap<i64, String> = idx
+        .repositories()?
+        .into_iter()
+        .map(|r| (r.id, r.root))
+        .collect();
+    let mut paths = Vec::new();
+    for name in names {
+        for hit in idx.search_files(name, i64::MAX)? {
+            let root = roots.get(&hit.repo_id).map_or("", String::as_str);
+            paths.push(format!(
+                "{root}{}{}",
+                std::path::MAIN_SEPARATOR,
+                hit.path.replace('/', std::path::MAIN_SEPARATOR_STR)
+            ));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(ask::files_named(&terms, &paths))
+}
+
 /// After a scan or a rescan: the words of the file contents it brought go into the index of strings, so `sounding
 /// ask` sees them without a second command.
 fn strings_after(idx: &mut Index, db: &Path, scope: strings::Scope<'_>) -> Result<()> {
@@ -812,6 +860,19 @@ fn strings_after(idx: &mut Index, db: &Path, scope: strings::Scope<'_>) -> Resul
 fn repo_id(idx: &Index, repo: &Path) -> Result<i64> {
     let root = git::canonical_root(repo)?;
     Ok(idx.repository_id(&root.to_string_lossy())?)
+}
+
+/// A folder given to Organizar. The journal and the index compare folders by their text, so a relative one is made
+/// absolute (BUG-187) and an absolute one stays exactly as typed.
+fn folder_arg(s: &str) -> std::result::Result<PathBuf, String> {
+    if s.is_empty() {
+        return Err("la ruta de la carpeta está vacía".to_owned());
+    }
+    let path = Path::new(s);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    std::path::absolute(path).map_err(|e| format!("«{s}» no se puede leer como carpeta: {e}"))
 }
 
 /// `--shard I/N`: part `I` (from 0) of `N`.
@@ -901,6 +962,24 @@ fn settle_source_rows(
 #[must_use]
 pub fn pruned_line(root: &str) -> String {
     format!("fuera del índice: {root} (ya no hay un repositorio en la carpeta)")
+}
+
+/// What a command that removes worktree folders does to the index once its act has returned (BUG-175): the rows
+/// under each of `folders` (the folders worktrees live in, [`workspace::worktree_folders`]) whose folder no longer
+/// holds a repository go, through [`prune_gone_under`]. Returns the roots removed. A failure here is a warning on
+/// stderr and never the command's failure: the removal it follows has already happened.
+fn forget_removed_worktrees(idx: &Index, folders: &[PathBuf]) -> Vec<String> {
+    let mut removed = Vec::new();
+    for folder in folders {
+        match prune_gone_under(idx, folder) {
+            Ok(gone) => removed.extend(gone),
+            Err(e) => eprintln!(
+                "aviso: no se pudieron quitar del índice las filas de los worktrees quitados bajo {}: {e:#}",
+                folder.display()
+            ),
+        }
+    }
+    removed
 }
 
 /// Starts the thread that says, every `interval` until `stop` is sent to (or its sender dropped), that the search of
@@ -1318,6 +1397,13 @@ fn render_report(report: &Report) -> String {
             "sin clasificar"
         ),
     );
+    if report.gone_rows > 0 {
+        let _ = writeln!(
+            out,
+            "{} filas del índice son de carpetas que ya no existen: `sounding scan <carpeta que existe>` las quita",
+            report.gone_rows
+        );
+    }
     out
 }
 
@@ -1792,6 +1878,16 @@ fn execute(cli: Cli) -> Result<()> {
                 locations,
                 case_sensitive,
             };
+            // a term that is a file's name is answered by name first, whichever way the contents are read (BUG-140)
+            if !json {
+                let named = files_named_in_index(&idx, &asked)?;
+                for line in &named {
+                    println!("{line}");
+                }
+                if !named.is_empty() {
+                    println!();
+                }
+            }
             let indexed = !scan && (all || idx.text_counts()?.0 > 0);
             if indexed {
                 let answer = strings::answer(&idx, &home, all, &asked)?;
@@ -1899,14 +1995,6 @@ fn execute(cli: Cli) -> Result<()> {
                 Some(r) => Some(workspace::locate(&idx, home.as_deref(), &r)?),
                 None => None,
             };
-            let kind = match kind {
-                Some(k) => k,
-                None => {
-                    let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
-                    let main = project::worktree::main_repository(&path)?;
-                    project::worktree::kind_for(&main, &project::slug(&name))?.to_owned()
-                }
-            };
             if deliver {
                 workspace::print_claims_for(
                     &idx,
@@ -1916,21 +2004,27 @@ fn execute(cli: Cli) -> Result<()> {
                 );
                 let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
                 let forge = workspace::GithubForge::new(&workspace::origin_url(&path)?)?;
-                println!(
-                    "{}",
-                    workspace::deliver(
-                        home.as_deref(),
-                        repo.as_deref(),
-                        &name,
-                        &kind,
-                        merge,
-                        &forge,
-                        &mut idx
-                    )?
+                // read before the act: afterwards the folder the command was run from may be gone
+                let folders = workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref());
+                let said = workspace::deliver(
+                    home.as_deref(),
+                    repo.as_deref(),
+                    &name,
+                    kind.as_deref(),
+                    merge,
+                    &forge,
+                    &mut idx,
                 );
+                forget_removed_worktrees(&idx, &folders);
+                println!("{}", said?);
                 return Ok(());
             }
-            workspace::feature(
+            let folders = if done {
+                workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref())
+            } else {
+                Vec::new()
+            };
+            let ended = workspace::feature(
                 home.as_deref(),
                 repo.as_deref(),
                 &name,
@@ -1938,14 +2032,16 @@ fn execute(cli: Cli) -> Result<()> {
                     from: from.as_deref(),
                     done,
                     harness: harness.as_deref(),
-                    kind: &kind,
+                    kind: kind.as_deref(),
                     check,
                     estimate: estimate.as_deref(),
                     owner: owner.as_deref(),
                     interactive: std::io::IsTerminal::is_terminal(&std::io::stdin()),
                 },
                 &mut idx,
-            )?;
+            );
+            forget_removed_worktrees(&idx, &folders);
+            ended?;
         }
         Cmd::Workstreams { repo, all: _, json } => {
             let home = newproject::home(&db, None).ok();
@@ -1968,12 +2064,18 @@ fn execute(cli: Cli) -> Result<()> {
                 let dest = repocmd::destination(&idx, dest)?;
                 println!("{}", repocmd::clone(&mut idx, &repo, &dest)?);
             }
-            RepoCmd::Move { repo, to, dry_run } => {
+            RepoCmd::Move {
+                repo,
+                to,
+                from,
+                dry_run,
+            } => {
+                let from = from.as_deref();
                 let said = if dry_run {
-                    repocmd::move_repo(&mut idx, &repo, &to, true, &repocmd::NoTransfer)?
+                    repocmd::move_repo_from(&mut idx, &repo, &to, from, true, &repocmd::NoTransfer)?
                 } else {
                     let gh = repocmd::GithubTransfer::new()?;
-                    repocmd::move_repo(&mut idx, &repo, &to, false, &gh)?
+                    repocmd::move_repo_from(&mut idx, &repo, &to, from, false, &gh)?
                 };
                 println!("{said}");
             }
@@ -2072,10 +2174,14 @@ fn execute(cli: Cli) -> Result<()> {
                 &repo.iter().cloned().collect::<Vec<_>>(),
                 all,
             );
-            println!(
-                "{}",
-                workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json)?
-            );
+            let folders = if finish {
+                workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref())
+            } else {
+                Vec::new()
+            };
+            let said = workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json);
+            forget_removed_worktrees(&idx, &folders);
+            println!("{}", said?);
         }
         Cmd::Janitor {
             repo,
@@ -2090,6 +2196,7 @@ fn execute(cli: Cli) -> Result<()> {
             pushed,
             gone,
             stale,
+            archive,
             rename_master,
             remote,
             org,
@@ -2121,6 +2228,7 @@ fn execute(cli: Cli) -> Result<()> {
                     pushed,
                     gone,
                     stale,
+                    archive,
                 },
                 rename_master,
                 trunk,
@@ -2393,9 +2501,30 @@ fn execute(cli: Cli) -> Result<()> {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-            let result = project::janitor::finish_named(&matches[0], &name, now)?;
+            let home = newproject::home(&db, None).ok();
+            let folders = workspace::worktree_folders(
+                &idx,
+                home.as_deref(),
+                Some(&matches[0].to_string_lossy()),
+            );
+            // read before the act: afterwards the worktree is not listed and its local branch may be gone
+            let before = workspace::removed_branch(&idx, home.as_deref(), &matches[0], &name);
+            let result = project::janitor::finish_named(&matches[0], &name, now);
+            forget_removed_worktrees(&idx, &folders);
+            let result = result?;
+            let removed = result.done.iter().any(|d| d.class == "worktree");
             for done in result.done {
                 println!("quitado  {}  {}", done.class, done.what);
+            }
+            // BUG-81: a branch that is only pushed and has no pull request is said, after the removal
+            if removed && let Some(before) = &before {
+                let said = workspace::lines_after_removal(before, || {
+                    let origin = workspace::origin_url(&matches[0])?;
+                    Ok(Box::new(workspace::GithubForge::new(&origin)?))
+                });
+                for line in said {
+                    println!("{line}");
+                }
             }
             for refused in result.refused {
                 println!("conservado  {}  {}", refused.what, refused.reason);
@@ -3103,6 +3232,49 @@ mod tests {
         assert!(parse_shard("x").is_err());
     }
 
+    fn parsed(args: &[&str]) -> Cmd {
+        match Cli::try_parse_from(args) {
+            Ok(cli) => cli.cmd,
+            Err(e) => panic!("{args:?}: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_relative_folder_is_read_as_its_absolute_path() {
+        let here = std::env::current_dir().expect("cwd");
+        let Cmd::Keep { folder, dest, .. } = parsed(&["sounding", "keep", "a", "--dest", "b"])
+        else {
+            panic!("keep")
+        };
+        assert_eq!((folder, dest), (here.join("a"), here.join("b")));
+        let Cmd::Plan { dest, under, .. } =
+            parsed(&["sounding", "plan", "--dest", "b", "--under", "c"])
+        else {
+            panic!("plan")
+        };
+        assert_eq!((dest, under), (here.join("b"), Some(here.join("c"))));
+    }
+
+    #[test]
+    fn an_absolute_folder_stays_as_typed() {
+        let typed = std::env::temp_dir()
+            .join("a")
+            .to_string_lossy()
+            .into_owned();
+        for text in [typed.clone(), typed.replace('\\', "/")] {
+            let Cmd::Apply { dest, .. } = parsed(&["sounding", "apply", "--dest", &text]) else {
+                panic!("apply")
+            };
+            assert_eq!(dest.as_os_str(), OsString::from(&text).as_os_str());
+        }
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused() {
+        assert!(Cli::try_parse_from(["sounding", "keep", "", "--dest", "b"]).is_err());
+        assert!(Cli::try_parse_from(["sounding", "apply", "--dest", ""]).is_err());
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sounding-cli-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -3485,6 +3657,67 @@ mod tests {
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert_eq!(roots_of(&idx).len(), 1);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-175 (b): what `feature --done`, `feature --deliver`, `worktrees --finish` and `remove-worktree` run once
+    /// their act has returned drops the row of the worktree whose folder was removed, in an index on disk, and keeps
+    /// the row of a repository that is still there.
+    #[test]
+    fn removing_a_worktree_drops_its_index_row() {
+        let dir = tree("forget-worktree");
+        let worktrees = dir.join("worktrees");
+        let (removed, kept) = (worktrees.join("acme_tool_x"), dir.join("acme").join("tool"));
+        for root in [&removed, &kept] {
+            fs::create_dir_all(root).expect("mkdir");
+            let repo = Repository::init(root).expect("init");
+            commit(&repo, root, "f.txt", "1\n", 1_000);
+        }
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        let out =
+            scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
+        assert_eq!(out.indexed, 2, "{out:?}");
+
+        // nothing was removed yet: both rows stay
+        assert!(forget_removed_worktrees(&idx, std::slice::from_ref(&worktrees)).is_empty());
+        assert_eq!(roots_of(&idx).len(), 2);
+
+        fs::remove_dir_all(&removed).expect("the worktree's folder is removed");
+        let gone = forget_removed_worktrees(&idx, std::slice::from_ref(&worktrees));
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(gone[0].ends_with("acme_tool_x"), "{gone:?}");
+        let left = roots_of(&idx);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].ends_with("tool"), "{left:?}");
+        assert_eq!(
+            organize::rows_under(&idx, &removed.to_string_lossy()).expect("rows"),
+            0
+        );
+        drop(idx);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-175 (b): the report's last line counts the rows of folders that are gone, and says nothing at zero.
+    #[test]
+    fn the_duplicates_text_ends_with_the_rows_of_gone_folders() {
+        let mut report = Report {
+            generated_at: String::new(),
+            projects: Vec::new(),
+            nested: Vec::new(),
+            possible_forks: Vec::new(),
+            unclassified: Vec::new(),
+            gone_rows: 0,
+        };
+        assert!(!render_report(&report).contains("ya no existen"));
+        report.gone_rows = 3;
+        let text = render_report(&report);
+        assert_eq!(
+            text.lines().last(),
+            Some(
+                "3 filas del índice son de carpetas que ya no existen: `sounding scan <carpeta que existe>` las quita"
+            ),
+            "{text}"
+        );
     }
 
     /// BUG-160 (a): an intake whose source could not be removed (`Copied` with `--delete`) but was emptied leaves no

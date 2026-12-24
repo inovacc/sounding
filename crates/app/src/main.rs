@@ -223,7 +223,7 @@ fn check_repository_folders(
         }
         if !plain_windows_folder(folder) {
             return Err(format!(
-                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, como D:\\repos, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
+                "{folder} no es una ruta completa en su forma simple: unidad y carpetas, sin «.» ni «..», sin un punto o espacio al final de una carpeta y sin \\\\?\\."
             ));
         }
         let steps: Vec<&str> = folder[3..]
@@ -852,14 +852,18 @@ async fn scan_folder(
 }
 
 /// The Organizar view: which indexed repositories are the same project and what each extra copy still holds.
-/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints.
+/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints. It reads
+/// repositories with git for the branches the index cannot judge (BUG-95), so it runs off the main thread on a
+/// connection of its own, as [`organize_plan`] does: the window's index stays free while git is read.
 #[tauri::command]
-fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, String> {
-    let idx = state
-        .index
-        .lock()
-        .map_err(|_| "index lock poisoned".to_owned())?;
-    organize_view::report_for(&idx)
+async fn duplicates_report(state: State<'_, AppState>) -> Result<organize::Report, String> {
+    let db = state.index_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
+        organize_view::report_for(&idx)
+    })
+    .await
+    .map_err(|e| report(&e))?
 }
 
 /// One Organizar run at a time: a plan applied twice at once would race on the same targets.
@@ -891,7 +895,7 @@ impl Drop for OrganizeBusy {
 async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organize::Plan, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
-        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+        return Err("Indica la carpeta destino.".to_owned());
     }
     let db = state.index_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -914,7 +918,7 @@ async fn organize_apply(
 ) -> Result<organize::Outcome, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
-        return Err("Indica la carpeta destino, por ejemplo D:\\repos.".to_owned());
+        return Err("Indica la carpeta destino.".to_owned());
     }
     let busy = OrganizeBusy::take()?;
     let db = state.index_path.clone();

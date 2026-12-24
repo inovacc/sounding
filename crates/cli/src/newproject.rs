@@ -29,7 +29,7 @@ pub fn home(db: &Path, given: Option<PathBuf>) -> Result<PathBuf> {
     match saved.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => Ok(PathBuf::from(s)),
         None => bail!(
-            "no sé cuál es tu carpeta de proyectos: fíjala una vez con `sounding projects --set-home <carpeta>` (p. ej. B:\\platform)"
+            "no sé cuál es tu carpeta de proyectos: fíjala una vez con `sounding projects --set-home <carpeta>`"
         ),
     }
 }

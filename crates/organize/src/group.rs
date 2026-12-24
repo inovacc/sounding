@@ -81,7 +81,36 @@ pub fn group_preferring<E>(
     generated_at: String,
     min_copies: usize,
     prefer: &[PathBuf],
+    load: impl FnMut(&RepositoryRow) -> Result<History, E>,
+) -> Result<Report, E> {
+    group_judged(
+        rows,
+        generated_at,
+        min_copies,
+        prefer,
+        load,
+        |_, _, _, _| None,
+    )
+}
+
+/// What was found for a branch the index cannot judge: `None` when nobody was asked, the count of its own commits,
+/// or the words of whoever failed to count them.
+pub(crate) type Counted = Option<Result<u32, String>>;
+
+/// [`group_preferring`] with someone to ask about a branch the indexed history cannot judge (the canonical history
+/// was cut, or the branch's commits were not indexed): `judge` gets the canonical copy's row, the copy's row, the
+/// branch's name and its tip, and answers how many commits under that tip the canonical copy does not hold
+/// ([`Counted`]). This module stays pure: what `judge` reads is the caller's (BUG-95: `duplicates` asks git).
+///
+/// # Errors
+/// Whatever `load` fails with.
+pub(crate) fn group_judged<E>(
+    rows: &[RepositoryRow],
+    generated_at: String,
+    min_copies: usize,
+    prefer: &[PathBuf],
     mut load: impl FnMut(&RepositoryRow) -> Result<History, E>,
+    mut judge: impl FnMut(&RepositoryRow, &RepositoryRow, &str, &str) -> Counted,
 ) -> Result<Report, E> {
     let roots_by_id: HashMap<i64, &str> = rows.iter().map(|r| (r.id, r.root.as_str())).collect();
     let mut nested = Vec::new();
@@ -178,7 +207,7 @@ pub fn group_preferring<E>(
                 .map(|e| load(e.row))
                 .collect::<Result<Vec<_>, E>>()?
         };
-        projects.push(project(key, &entries, &histories, prefer));
+        projects.push(project(key, &entries, &histories, prefer, &mut judge));
     }
 
     Ok(Report {
@@ -187,7 +216,21 @@ pub fn group_preferring<E>(
         nested,
         possible_forks,
         unclassified,
+        gone_rows: 0,
     })
+}
+
+/// True when `folder` is not on disk while some folder above it is: the folder was removed or moved (BUG-175). A
+/// folder none of whose ancestors exists (a drive that is not plugged in, a share that does not answer) is not
+/// gone: nothing says what it holds.
+#[must_use]
+pub fn folder_is_gone(folder: &Path) -> bool {
+    // only a folder the disk answers "not there" for: one that cannot be asked about (no permission) is not gone
+    matches!(folder.try_exists(), Ok(false))
+        && folder
+            .ancestors()
+            .skip(1)
+            .any(|above| !above.as_os_str().is_empty() && above.exists())
 }
 
 fn why_no_root_commit(row: &RepositoryRow) -> String {
@@ -309,7 +352,13 @@ fn preferred_rank(root: &str, prefer: &[PathBuf]) -> usize {
         .unwrap_or(prefer.len())
 }
 
-fn project(key: String, entries: &[&Entry], histories: &[History], prefer: &[PathBuf]) -> Project {
+fn project(
+    key: String,
+    entries: &[&Entry],
+    histories: &[History],
+    prefer: &[PathBuf],
+    judge: &mut dyn FnMut(&RepositoryRow, &RepositoryRow, &str, &str) -> Counted,
+) -> Project {
     let views: Vec<View<'_>> = entries
         .iter()
         .zip(histories)
@@ -334,7 +383,15 @@ fn project(key: String, entries: &[&Entry], histories: &[History], prefer: &[Pat
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != canonical)
-        .map(|(_, view)| copy(view, &known, canon.incomplete, &mut held))
+        .map(|(_, view)| {
+            copy(
+                view,
+                &known,
+                canon.incomplete,
+                &mut held,
+                &mut |name: &str, tip: &str| judge(canon.entry.row, view.entry.row, name, tip),
+            )
+        })
         .collect();
 
     let spelling = canon
@@ -430,12 +487,14 @@ impl Held {
     }
 }
 
-/// R-5 to R-8 for one copy against the canonical copy and what earlier copies already hold.
+/// R-5 to R-8 for one copy against the canonical copy and what earlier copies already hold. `ask` is asked, with the
+/// branch's name and tip, about each branch the indexed history cannot judge ([`Counted`]).
 fn copy(
     view: &View<'_>,
     known: &HashSet<&str>,
     canonical_incomplete: bool,
     held: &mut Held,
+    ask: &mut dyn FnMut(&str, &str) -> Counted,
 ) -> Copy {
     let row = view.entry.row;
     let mut branches = Vec::new();
@@ -447,18 +506,37 @@ fn copy(
         if !seen_names.insert(name.clone()) {
             continue;
         }
-        let (own, lower_bound) = own_commits(view, known, canonical_incomplete, tip);
+        let (indexed, lower_bound) = own_commits(view, known, canonical_incomplete, tip);
+        // what the index cannot count is asked of whoever can read the repositories; a count that comes from there is
+        // exact, and a failure there is the reason given
+        let asked = if indexed.is_none() {
+            ask(&name, tip)
+        } else {
+            None
+        };
+        let (own, exact, failure) = match asked {
+            Some(Ok(n)) => (Some(n), true, None),
+            Some(Err(e)) => (None, false, Some(e)),
+            None => (indexed, false, None),
+        };
         match own {
             Some(0) => continue,
             Some(n) => {
                 adds = true;
-                reasons.push(commits_reason(n, &name, lower_bound || view.incomplete));
+                reasons.push(commits_reason(
+                    n,
+                    &name,
+                    !exact && (lower_bound || view.incomplete),
+                ));
             }
             None => {
                 unknown = true;
-                reasons.push(format!(
-                    "la rama {name} no se pudo comparar (historia truncada o sin indexar)"
-                ));
+                reasons.push(match failure {
+                    Some(e) => format!("la rama {name} no se pudo comparar: {e}"),
+                    None => format!(
+                        "la rama {name} no se pudo comparar (historia truncada o sin indexar)"
+                    ),
+                });
             }
         }
         branches.push(Branch {

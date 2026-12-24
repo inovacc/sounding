@@ -180,12 +180,14 @@ fn carried(delta: &git2::DiffDelta<'_>, workdir: Option<&Path>) -> bool {
     true
 }
 
-/// A fingerprint of the uncommitted changes [`dirty_count`] counts, over the same diff: every change as its kind,
+/// A fingerprint of the uncommitted changes the snapshot counts, over the same diff: every change as its kind,
 /// its old and new relative path and the git blob hash of the file's current content, sorted, then hashed. Nothing
 /// in it depends on where the repository lives, so two copies hold the same changes exactly when it is equal.
-/// `None` when there are no changes (or no working tree); an error when a changed file cannot be read, which the
-/// caller keeps as unknown.
-pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> {
+/// `None` when there are no changes (or no working tree).
+///
+/// # Errors
+/// Fails when a changed file or the HEAD's tree cannot be read, which the caller keeps as unknown.
+pub fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> {
     if repo.is_bare() {
         return Ok(None);
     }

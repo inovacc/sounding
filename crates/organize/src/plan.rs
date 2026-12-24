@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use domain::origin::{normalize_origin, without_credentials};
 use domain::{RefKind, UnreadableState};
 use git2::{ObjectType, Oid, Repository};
-use index::{Index, RepositoryRow};
+use index::{Index, RepositoryRow, UnreadableRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
@@ -131,6 +131,25 @@ pub struct BranchAdd {
     /// For [`AddKind::Advance`]: the branch the commit gets when it does not descend from the target's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// For [`AddKind::Wip`]: the fingerprint the scan read for the uncommitted work ([`RepositoryRow::dirty_hash`]),
+    /// which apply writes in the commit ([`DIRTY_HASH_TRAILER`]); `None` when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty_hash: Option<String>,
+}
+
+/// The trailer of a wip commit that carries the fingerprint of the uncommitted work it was made for.
+pub(crate) const DIRTY_HASH_TRAILER: &str = "Sounding-Dirty-Hash: ";
+
+/// The fingerprint a commit message carries in its [`DIRTY_HASH_TRAILER`] line (the last one, if several). The subject
+/// is never read as a trailer.
+fn dirty_hash_trailer(message: &str) -> Option<&str> {
+    message
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.strip_prefix(DIRTY_HASH_TRAILER))
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .last()
 }
 
 /// A copy of the project other than the canonical one.
@@ -497,6 +516,8 @@ pub fn plan_with_progress(
         ));
         return Ok(plan);
     }
+    // A folder indexed before it broke keeps its row, and its own item already brings it: it is not planned twice.
+    let with_row: HashSet<String> = rows.iter().map(|r| norm(&r.root)).collect();
     let rows = match &opts.only {
         Some(folder) => related(rows, folder),
         None => rows,
@@ -606,20 +627,28 @@ pub fn plan_with_progress(
             UnreadableState::PartialRecoverable => {
                 recoverable_item(index, &u.root, &u.detail, u.objects, dest, opts, &mut namer)
             }
-            UnreadableState::BrokenRefs => {
-                let mut item = left_out(
-                    &u.root,
-                    Class::Recoverable,
-                    &format!(
-                        "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
-                        u.objects, u.detail
-                    ),
-                );
-                item.action = Action::Recoverable;
-                item.org = Some(opts.owner.clone());
-                item.repo = Some(folder_name(&u.root).to_owned());
-                item
-            }
+            // A folder already in the destination, or in the place of an organization of the person, is never copied to a
+            // second place there: it is named and left as it is.
+            UnreadableState::BrokenRefs => match whole_refs(Path::new(&u.root))
+                .filter(|_| !with_row.contains(&norm(&u.root)))
+                .filter(|_| !in_a_home(&u.root, dest, opts))
+            {
+                Some(whole) => broken_source_item(index, &u, &whole, dest, opts, &mut namer),
+                None => {
+                    let mut item = left_out(
+                        &u.root,
+                        Class::Recoverable,
+                        &format!(
+                            "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
+                            u.objects, u.detail
+                        ),
+                    );
+                    item.action = Action::Recoverable;
+                    item.org = Some(opts.owner.clone());
+                    item.repo = Some(folder_name(&u.root).to_owned());
+                    item
+                }
+            },
             UnreadableState::BrokenGitfile => left_out(&u.root, Class::BrokenGitfile, &u.detail),
             _ => left_out(
                 &u.root,
@@ -938,6 +967,19 @@ impl DestRepo {
         })
     }
 
+    /// The target is the repository at `root` itself.
+    fn is_at(&self, root: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo.workdir().is_some_and(|w| {
+                // a junction gives one folder two spellings
+                crate::release::same(&w.to_string_lossy(), root)
+                    || fs::canonicalize(w)
+                        .is_ok_and(|w| fs::canonicalize(root).is_ok_and(|r| r == w))
+            }),
+            Backend::Reftable(_) => false,
+        }
+    }
+
     /// The refs are reftable: libgit2 cannot write them, and uncommitted work is not brought in.
     fn is_reftable(&self) -> bool {
         matches!(self.backend, Backend::Reftable(_))
@@ -971,6 +1013,36 @@ impl DestRepo {
             refs,
             reachable: std::cell::OnceCell::new(),
         })
+    }
+
+    /// The tips of the branches `copia/<slug>/wip` and `copia/<slug>/wip-<n>`.
+    fn wip_tips(&self, slug: &str) -> Vec<Oid> {
+        let wip = format!("copia/{slug}/wip");
+        self.heads
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_prefix(&wip).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest
+                            .strip_prefix('-')
+                            .is_some_and(|n| n.parse::<u64>().is_ok())
+                })
+            })
+            .map(|(_, &tip)| tip)
+            .collect()
+    }
+
+    /// The commit at `tip` carries `hash` as the fingerprint of the work it holds. A reftable target is never asked:
+    /// uncommitted work is not brought into one.
+    fn carries(&self, tip: Oid, hash: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo
+                .find_commit(tip)
+                .ok()
+                .and_then(|c| c.message().and_then(dirty_hash_trailer).map(|h| h == hash))
+                .unwrap_or(false),
+            Backend::Reftable(_) => false,
+        }
     }
 
     fn has_commit(&self, oid: Oid) -> bool {
@@ -1100,6 +1172,7 @@ fn copy_adds(
                 source: copy.root.clone(),
                 source_ref: Some(format!("refs/heads/{}", branch.name)),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1118,6 +1191,7 @@ fn copy_adds(
                 source: copy.root.clone(),
                 source_ref: Some(format!("refs/heads/{}", branch.name)),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1136,6 +1210,7 @@ fn copy_adds(
             source: copy.root.clone(),
             source_ref: Some(format!("refs/heads/{}", branch.name)),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
     if row.stash_count.is_some_and(|n| n > 0) {
@@ -1152,6 +1227,7 @@ fn copy_adds(
                     source: copy.root.clone(),
                     source_ref: None,
                     oid: Some(stash.oid),
+                    dirty_hash: None,
                 });
             }
         }
@@ -1162,8 +1238,9 @@ fn copy_adds(
     adds
 }
 
-/// The uncommitted work of the source `row` as `copia/<slug>/wip`, when it has some and the target lacks that ref.
-/// The canonical copy's work comes this way too: a move deletes the source, so nothing of it may stay behind.
+/// The uncommitted work of the source `row` as the first free of `copia/<slug>/wip`, `wip-1`…, when it has some and
+/// no `wip` branch of this copy in the target carries its fingerprint (R-18). The canonical copy's work comes this way
+/// too: a move deletes the source, so nothing of it may stay behind.
 fn wip_add(
     slug: &str,
     row: &RepositoryRow,
@@ -1174,12 +1251,30 @@ fn wip_add(
     if !row.dirty_count.is_some_and(|n| n > 0) {
         return None;
     }
+    // BUG-190: a repository already in its place holds its own work where the person left it
+    if dest.is_some_and(|d| d.is_at(&row.root)) {
+        return None;
+    }
     if dest.is_some_and(DestRepo::is_reftable) {
         notes.push(format!(
             "{}: trabajo sin confirmar: no se trae a un destino reftable",
             row.root
         ));
         return None;
+    }
+    if let Some(d) = dest {
+        let tips = d.wip_tips(slug);
+        match &row.dirty_hash {
+            Some(hash) if tips.iter().any(|&tip| d.carries(tip, hash)) => return None,
+            None if !tips.is_empty() => {
+                notes.push(format!(
+                    "{}: trabajo sin confirmar: ya hay una rama wip y no se pudo comparar con él: no se trae",
+                    row.root
+                ));
+                return None;
+            }
+            _ => {}
+        }
     }
     // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
     // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
@@ -1197,28 +1292,26 @@ fn wip_add(
                 .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
         )
         .collect();
-    // a ref already in the target under the same name is R-18 (already brought, below); one this plan writes is taken
+    // taken: a name the target has (an older work stays where it is) or one this plan writes, equal or as a folder
     let collides = |n: &str| {
-        planned.contains(&n)
-            || existing
-                .iter()
-                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+        existing
+            .iter()
+            .any(|r| *r == n || r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
     };
     let name = (0..)
         .map(|i| match i {
             0 => format!("copia/{slug}/wip"),
             i => format!("copia/{slug}/wip-{i}"),
         })
-        .find(|n| !collides(n))
-        .unwrap_or_default();
-    let ref_exists = dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
-    (!ref_exists).then(|| BranchAdd {
+        .find(|n| !collides(n))?;
+    Some(BranchAdd {
         name,
         kind: AddKind::Wip,
         fallback: None,
         source: row.root.clone(),
         source_ref: None,
         oid: None,
+        dirty_hash: row.dirty_hash.clone(),
     })
 }
 
@@ -1307,6 +1400,7 @@ fn canonical_adds(
                 source: row.root.clone(),
                 source_ref: Some(r.name.clone()),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1321,6 +1415,7 @@ fn canonical_adds(
             source: row.root.clone(),
             source_ref: Some(r.name.clone()),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
     adds
@@ -1496,6 +1591,157 @@ fn project_item(
     item
 }
 
+/// Whether `root` lies in the destination, or where an organization of the person keeps its repositories.
+fn in_a_home(root: &str, dest: &Path, opts: &PlanOptions) -> bool {
+    crate::release::under(root, &dest.to_string_lossy())
+        || opts
+            .homes
+            .iter()
+            .any(|(org, home)| crate::release::under(root, &home.join(org).to_string_lossy()))
+}
+
+/// What a source that a scan could not read still holds under `refs/heads` and `refs/tags` (BUG-180).
+struct WholeRefs {
+    /// Each branch and tag, with the commit it peels to when it can be read.
+    refs: Vec<(String, Option<Oid>)>,
+    /// Whether `HEAD` names a commit that can be read; when it does, what cannot be read is the history under it.
+    head: bool,
+    /// Branches that peel to a commit.
+    branches: usize,
+    /// `origin`, without credentials.
+    origin: Option<String>,
+}
+
+/// `None` when nothing can be brought branch by branch: the source does not open, is a linked worktree (its refs are
+/// the main repository's, so it is never a project of its own) or has no branch or tag that names a commit.
+fn whole_refs(root: &Path) -> Option<WholeRefs> {
+    let repo = git::open_repository(root).ok()?;
+    if repo.is_worktree() {
+        return None;
+    }
+    let mut refs = Vec::new();
+    for r in repo.references().ok()?.flatten() {
+        let Some(name) = r.name() else { continue };
+        if name.starts_with("refs/heads/") || name.starts_with("refs/tags/") {
+            let commit = r.peel(ObjectType::Commit).ok().map(|o| o.id());
+            refs.push((name.to_owned(), commit));
+        }
+    }
+    if refs.iter().all(|(_, c)| c.is_none()) {
+        return None;
+    }
+    refs.sort_by(|a, b| a.0.cmp(&b.0));
+    let branches = refs
+        .iter()
+        .filter(|(n, c)| n.starts_with("refs/heads/") && c.is_some())
+        .count();
+    let origin = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|r| r.url().map(without_credentials));
+    let head = repo.head().and_then(|h| h.peel_to_commit()).is_ok();
+    Some(WholeRefs {
+        head,
+        refs,
+        branches,
+        origin,
+    })
+}
+
+/// A source whose `HEAD` does not resolve but has branches or tags: apply brings them with the same `mirror` step as any
+/// source, which takes them one at a time when history is missing.
+fn broken_source_item(
+    index: &Index,
+    u: &UnreadableRow,
+    whole: &WholeRefs,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    let root = u.root.as_str();
+    let org = opts.owner.clone();
+    let repo = folder_name(root).to_owned();
+    let mut item = left_out(root, Class::Recoverable, "");
+    item.key = format!("ruta:{root}");
+    item.org = Some(org.clone());
+    item.repo = Some(repo.clone());
+    item.action = Action::Create;
+    item.mirrored_branches = whole.branches;
+    if !safe_component(&org) || !safe_component(&repo) {
+        return conflict(
+            item,
+            format!("el nombre {org}/{repo} no es una carpeta segura"),
+        );
+    }
+    let key = item.key.clone();
+    // Any one commit, never all of them: a branch with missing history is never brought, so asking for all would make
+    // another `<name>-2` on every plan (BUG-10).
+    let holds_any = |existing: &Path| {
+        DestRepo::open(existing).is_ok_and(|d| {
+            whole
+                .refs
+                .iter()
+                .any(|(_, c)| c.is_some_and(|c| d.has_commit(c)))
+        })
+    };
+    let target = namer.pick(
+        &opts.root_for(dest, &org).join(&org).join(&repo),
+        |existing| {
+            unfinished_create(index, dest, &key) || is_empty_dir(existing) || holds_any(existing)
+        },
+    );
+    item.target = Some(target.to_string_lossy().into_owned());
+    let held = if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &key)
+    {
+        DestRepo::open(&target).ok()
+    } else {
+        None
+    };
+    if let Some(d) = held {
+        item.action = Action::Present;
+        for (name, commit) in &whole.refs {
+            if !commit.is_some_and(|c| d.has_commit(c)) {
+                item.notes.push(format!("{name}: no está en el destino"));
+            }
+        }
+        // Whether a ref is absent for its missing history or because it is newer is not known here: the count says it,
+        // and `release` keeps the folder.
+        item.reason = if item.notes.is_empty() {
+            "el destino ya tiene las ramas y etiquetas de la fuente".to_owned()
+        } else {
+            format!(
+                "el destino tiene parte de las ramas y etiquetas de la fuente; faltan {}, que no se traen",
+                item.notes.len()
+            )
+        };
+        return item;
+    }
+    item.reason = format!(
+        "{}; se traen sus ramas y etiquetas completas",
+        if whole.head {
+            "le falta parte de su historia"
+        } else {
+            "HEAD no resuelve"
+        }
+    );
+    item.notes
+        .push(format!("el árbol de trabajo de {root} no se trae"));
+    if let Some(url) = &whole.origin {
+        item.notes.push(format!(
+            "su origin {url} no se usa: el proyecto va a {org} sin origin"
+        ));
+    }
+    if refused_for_incomplete_history(index, dest, &item.key, u.seen_at) {
+        item.action = Action::Skip;
+        item.class = Class::IncompleteHistory;
+        item.target = None;
+        item.reason = format!(
+            "ninguna rama de {root} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla"
+        );
+    }
+    item
+}
+
 /// A folder whose `.git` holds objects and no HEAD, refs or config. The objects are read through the `github` crate
 /// (`crate::recover`); each tip whose whole history is present becomes a `recuperado/<oid>` branch, each other tip
 /// is named in a note. Every object is copied by apply, so nothing found is lost.
@@ -1578,6 +1824,7 @@ fn recoverable_item(
             source: root.to_owned(),
             source_ref: None,
             oid: Some(t.oid.to_hex()),
+            dirty_hash: None,
         });
     }
     item.head_ref = rec
@@ -1912,7 +2159,26 @@ mod tests {
             source: r"D:\src".to_owned(),
             source_ref: None,
             oid: None,
+            dirty_hash: None,
         }
+    }
+
+    #[test]
+    fn the_fingerprint_is_read_from_its_trailer_line_and_never_from_the_subject() {
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\n"),
+            Some("abc")
+        );
+        assert_eq!(dirty_hash_trailer("wip: x\n"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\nSounding-Dirty-Hash: def\n"),
+            Some("def")
+        );
+        assert_eq!(dirty_hash_trailer("Sounding-Dirty-Hash: abc"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: cambios en D:\\Sounding-Dirty-Hash: abc"),
+            None
+        );
     }
 
     /// BUG-19: a branch `wip/<x>` of the person's own organization that cannot move forward is written under its

@@ -1127,7 +1127,7 @@ pub(crate) async fn run(
                         (_, Err(e)) => fail(e.to_string()),
                     }
                 }
-                "ventana:duplicates_report" => match crate::duplicates_report(state()) {
+                "ventana:duplicates_report" => match crate::duplicates_report(state()).await {
                     Ok(rep) => pass(format!("{} proyectos con copias repetidas, {} sin clasificar", rep.projects.len(), rep.unclassified.len())),
                     Err(e) => fail(e),
                 },

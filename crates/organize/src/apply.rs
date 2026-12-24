@@ -534,9 +534,11 @@ impl Run<'_, '_> {
             },
         )?;
         let source = item.source.as_str();
-        if item.class == Class::Recoverable {
+        if item.class == Class::Recoverable && item.action == Action::Recoverable {
             return self.recover(Path::new(source), target);
         }
+        // BUG-180: a `crear` of this class is a source a scan could not read: only its whole branches and tags come.
+        let broken = item.class == Class::Recoverable;
         if item.class == Class::NoHistory {
             self.step(
                 "snapshot",
@@ -552,14 +554,20 @@ impl Run<'_, '_> {
         self.step(
             "mirror",
             || mirror_present(source, target),
-            || mirror(source, target),
+            || mirror(source, target, broken),
         )?;
         let head_ref = item.head_ref.as_deref();
         self.step(
             "head",
             || has_head(target),
-            || set_head(source, head_ref, target),
+            || set_head(source, head_ref, target, broken),
         )?;
+        if broken {
+            // said on every run, also when the steps are skipped
+            self.r
+                .notes
+                .push(format!("el árbol de trabajo de {source} no se trae"));
+        }
         if let Some(url) = &item.origin {
             let url = without_credentials(url);
             self.step(
@@ -771,7 +779,7 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
 }
 
 /// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
-fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
+pub(crate) fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
     fs::read_to_string(repo.commondir().join("shallow"))
         .map(|s| {
             s.lines()
@@ -862,8 +870,19 @@ fn remove_if_without_refs(target: &Path) -> Result<(), Stop> {
     Ok(())
 }
 
-fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
-    let src = git::open_repository(Path::new(source))?;
+/// `broken` (BUG-180): the source was recorded as unreadable, so it may stop opening or lose its refs; then the empty
+/// repository this create made is removed. An ordinary source with no refs still gives an empty mirror.
+fn mirror(source: &str, target: &Path, broken: bool) -> Result<Stats, Stop> {
+    let src = match git::open_repository(Path::new(source)) {
+        Ok(src) => src,
+        Err(e) if broken => {
+            remove_if_without_refs(target)?;
+            return Err(Stop::Failed(format!(
+                "la fuente {source} ya no se abre: {e:#}"
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
     let dst = git::open_repository(target)?;
     let refs = mirror_refs(&src)?;
     let commits: Vec<Oid> = refs.iter().filter_map(|(_, _, c)| *c).collect();
@@ -923,6 +942,13 @@ fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
             crate::plan::NO_COMPLETE_HISTORY
         )));
     }
+    if broken && wanted.is_empty() {
+        drop(dst);
+        remove_if_without_refs(target)?;
+        return Err(Stop::Failed(format!(
+            "no llegó ninguna rama ni etiqueta de {source}"
+        )));
+    }
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = if incomplete == 0 {
         format!("{} ramas y etiquetas", refs.len())
@@ -941,20 +967,26 @@ fn is_missing_object(error: &str) -> bool {
     error.contains("object not found")
 }
 
-fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats, Stop> {
+fn set_head(
+    source: &str,
+    head_ref: Option<&str>,
+    target: &Path,
+    broken: bool,
+) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
     let complete = |r: &str| {
         dst.find_reference(r)
             .and_then(|x| x.peel(ObjectType::Commit))
             .is_ok()
     };
+    let mut said = None;
     match head_ref.filter(|r| complete(r)) {
         Some(name) => dst.set_head(name)?,
         None => {
             let src = git::open_repository(Path::new(source))?;
             // The source's HEAD may itself name a commit it does not have (BUG-4): then it is not brought either.
             let oid = src.head().and_then(|h| h.peel_to_commit()).map(|c| c.id());
-            if let Ok(oid) = oid
+            if let Ok(oid) = oid.as_ref().copied()
                 && dst.find_commit(oid).is_ok()
             {
                 dst.set_head_detached(oid)?;
@@ -967,7 +999,18 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
                     .filter(|n| n.starts_with("refs/heads/") && complete(n))
                     .min();
                 match first {
-                    Some(name) => dst.set_head(&name)?,
+                    Some(name) => {
+                        dst.set_head(&name)?;
+                        // An ordinary source with no commit yet is not one whose HEAD is broken.
+                        if let Err(e) = &oid
+                            && (broken || e.code() != ErrorCode::UnbornBranch)
+                        {
+                            let short = name.strip_prefix("refs/heads/").unwrap_or(&name);
+                            said = Some(format!(
+                                "HEAD de {source} no resuelve: el destino queda en {short}"
+                            ));
+                        }
+                    }
                     None => {
                         return Ok(Stats {
                             detail:
@@ -980,7 +1023,9 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
             }
         }
     }
-    checkout(target)
+    let mut stats = checkout(target)?;
+    stats.conflicts.extend(said);
+    Ok(stats)
 }
 
 fn checkout(target: &Path) -> Result<Stats, Stop> {
@@ -1400,6 +1445,24 @@ fn sounding_signature() -> Result<Signature<'static>, Stop> {
     )?)
 }
 
+/// The message of a wip commit: `subject`, and the fingerprint the plan gave as its trailer, so that a later plan
+/// knows this work is brought (R-18). Without a fingerprint, the subject alone; so too when the work of `source` is no
+/// longer the one the scan read, or cannot be read again, since that fingerprint could name work the commit does not
+/// hold: it is brought once more instead. Call it after the commit's tree is made.
+fn wip_message(subject: String, source: &str, add: &BranchAdd) -> String {
+    let Some(planned) = &add.dirty_hash else {
+        return subject;
+    };
+    let now = git::open_repository(Path::new(source)).and_then(|repo| git::dirty_hash(&repo));
+    if !now.is_ok_and(|now| now.as_ref() == Some(planned)) {
+        return subject;
+    }
+    format!(
+        "{subject}\n\n{}{planned}\n",
+        crate::plan::DIRTY_HASH_TRAILER
+    )
+}
+
 /// The uncommitted work of a copy as a commit over its HEAD, written only into the target's object database. The
 /// copy's working tree is read, never touched.
 fn import_wip(source: &str, add: &BranchAdd, target: &Path) -> Result<Stats, Stop> {
@@ -1448,7 +1511,11 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         None,
         &sig,
         &sig,
-        &format!("wip: cambios sin confirmar en {source}"),
+        &wip_message(
+            format!("wip: cambios sin confirmar en {source}"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[&parent],
     )?;
@@ -1486,7 +1553,11 @@ fn import_wip_without_head(
         None,
         &sig,
         &sig,
-        &format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+        &wip_message(
+            format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[],
     )?;
