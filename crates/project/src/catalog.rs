@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn the_words_an_organization_says_of_itself_beat_a_stack_and_one_name() {
         let h = home("own-words");
-        many(&h, "core", 10, 4, "The domain of the platform.\n");
+        many(&h, "core", 10, 2, "The domain of the platform.\n");
         many(&h, "shared", 9, 9, "A library.\n");
         repo(&h, "shared", "platform", &[("Cargo.toml", "")]);
         let s = suggest(
