@@ -245,6 +245,24 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
                             .push("worktree enlazado cuyo estado no se leyó".to_owned());
                     }
                 }
+                // a commit only its detached HEAD holds goes with the folder's record: no reference keeps it
+                match detached_head(root) {
+                    Ok(Some(head)) if !crate::plan::head_reached(root, head, true) => {
+                        if r.state != RepoState::Unknown {
+                            r.state = RepoState::Missing;
+                        }
+                        let short: String = head.to_string().chars().take(10).collect();
+                        r.missing.push(format!(
+                            "worktree enlazado con la HEAD suelta en {short}, que ninguna rama tiene: `git branch <nombre> {short}` la guarda"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        r.state = RepoState::Unknown;
+                        r.missing
+                            .push(format!("worktree enlazado cuya HEAD no se pudo leer: {e}"));
+                    }
+                }
             }
             _ => {
                 r.state = RepoState::Unknown;
@@ -283,6 +301,16 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ));
     }
     Ok(r)
+}
+
+/// The commit of the detached `HEAD` of the repository at `root`; `None` when `HEAD` is on a branch.
+fn detached_head(root: &str) -> Result<Option<Oid>, String> {
+    let repo = git::open_repository(Path::new(root)).map_err(|e| format!("{e:#}"))?;
+    if !repo.head_detached().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let commit = repo.head().and_then(|h| h.peel_to_commit());
+    Ok(Some(commit.map_err(|e| e.to_string())?.id()))
 }
 
 /// Why `holder` (at `at`) does not hold `copy` although it may have its tips (BUG-189), or `None` when nothing of its
