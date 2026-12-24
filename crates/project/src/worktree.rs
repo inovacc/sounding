@@ -1431,6 +1431,18 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 /// Fails when the folder is not provably this worktree's, holds something to keep, cannot be removed, or git cannot
 /// prune the record. In the first two cases nothing was removed.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    // git refuses to prune a locked worktree, but only after its folder would be gone (BUG-213)
+    if let Some(why) = crate::janitor::locked_by_other(repo, &f.name) {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} está bloqueado{}: el worktree se queda",
+            f.path.display(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({why})")
+            }
+        )));
+    }
     if f.leftover {
         return clear_leftover(repo, f);
     }
@@ -1460,7 +1472,32 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         }
     }
     let wt = repo.find_worktree(&f.name)?;
+    // only Sounding's own lock can still be there
+    if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+        wt.unlock()?;
+    }
     wt.prune(None)?;
+    Ok(())
+}
+
+/// Deletes the local branch `name` of a feature that ended, its tip written first to the janitor's log (class
+/// `done`): `git branch <name> <tip>` brings it back.
+///
+/// # Errors
+/// The branch cannot be read or deleted, or the line cannot be written; then it stays.
+fn delete_ended(repo: &Repository, name: &str) -> Result<(), ProjectError> {
+    let mut branch = repo.find_branch(name, BranchType::Local)?;
+    let tip = branch.get().peel_to_commit()?.id().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    crate::janitor::write_log(repo.commondir(), now, &tip, "done", name).map_err(|source| {
+        ProjectError::Io {
+            path: repo.commondir().join("sounding-janitor.log"),
+            source,
+        }
+    })?;
+    branch.delete()?;
     Ok(())
 }
 
@@ -1664,7 +1701,7 @@ pub fn done_against(
         let base_at = base_resolved(repo, &base_branch(repo));
         let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
         if f.merged || (by_content && crate::janitor::origin_holds(repo, b)) {
-            repo.find_branch(b, BranchType::Local)?.delete()?;
+            delete_ended(repo, b)?;
             out.deleted_branch = Some(b.clone());
         } else if by_content {
             out.kept
@@ -1769,7 +1806,7 @@ pub fn done_branch(
     let (merged, ahead) = against_base(repo, branch, &base);
     let by_content = !merged && held_by_content(repo, branch, &base_resolved(repo, &base), earlier);
     if merged || (by_content && crate::janitor::origin_holds(repo, branch)) {
-        repo.find_branch(branch, BranchType::Local)?.delete()?;
+        delete_ended(repo, branch)?;
         out.deleted_branch = Some(branch.to_owned());
     } else if by_content {
         out.kept.push(content_kept_line(repo, branch, &base));
@@ -2274,6 +2311,42 @@ mod tests {
         let acts = crate::janitor::finish(&dir, 0).expect("finish");
         assert!(acts.done.iter().any(|a| a.class == "worktree"), "{acts:#?}");
         assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_locked_worktree_is_not_ended_and_a_deleted_branch_is_in_the_log() {
+        // BUG-213: `--done` deleted the folder of a locked worktree, and only then git refused to prune its record
+        let base = scratch("done-locked");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let tip = repo
+            .find_branch("feat/one", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id()
+            .to_string();
+        let wt = repo.find_worktree(&f.name).expect("wt");
+        wt.lock(Some("agente en marcha")).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(!ended.removed_folder && ended.deleted_branch.is_none());
+        assert!(
+            ended.kept.iter().any(|k| k.contains("agente en marcha")),
+            "{ended:#?}"
+        );
+        assert!(f.path.join("a.txt").is_file(), "the folder is whole");
+
+        // Sounding's own lock does not hold it
+        wt.unlock().expect("unlock");
+        wt.lock(Some(crate::janitor::HELD_LOCK)).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(ended.removed_folder && !f.path.exists(), "{ended:#?}");
+        assert_eq!(ended.deleted_branch.as_deref(), Some("feat/one"));
+        let log = fs::read_to_string(repo.commondir().join("sounding-janitor.log")).expect("log");
+        assert!(log.contains(&format!("{tip}\tdone\tfeat/one")), "{log}");
         let _ = fs::remove_dir_all(base);
     }
 
