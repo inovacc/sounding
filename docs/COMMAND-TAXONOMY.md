@@ -1,0 +1,41 @@
+# Command names
+<!-- rev:001 (RFC 3339) 2026-12-24T13:02:29Z -->
+
+How the commands of `sounding` are named, and the old names that still work.
+
+## Rules
+
+1. A command is a noun and a verb (`repo move`), or a frequent verb alone (`scan`, `search`, `feature`).
+2. Names are lower case, words joined with a hyphen.
+3. A group is made only where about six commands share an evident home.
+4. One name for one meaning: a flag that means the same thing has the same name everywhere.
+5. A bare plural lists (`worktrees`, `sessions`); its subcommands act.
+6. A renamed command keeps its old form. It does what it did, says on stderr what it is called now, and is removed no
+   earlier than 30 days after it became old. Its removal is a row in [`BACKLOG.md`](BACKLOG.md).
+7. The old forms are in one table of the program, `crates/cli/src/old_forms.rs`. The notice takes its dates from it,
+   and a test compares it with the table below.
+
+## Old forms
+
+The slash forms were a second way to write commands that already exist. The Lumi chat of the window has its own slash
+commands ([`README.md`](../README.md)), and they do not change.
+
+`<ruta>` is the whole path of the repository's folder.
+
+| Old | Now | Old since | Not removed before |
+|---|---|---|---|
+| `sounding /repos` | `sounding repos` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo index destination` | `sounding scan <destino> --depth 2` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo refresh all` | `sounding rescan` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo refresh <nombre>` | `sounding rescan --repo <nombre>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo status <nombre>` | `sounding status <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo history <nombre>` | `sounding log <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo files <nombre>` | `sounding files <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo diff <nombre>` | `sounding diff <ruta> <commit>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo search <texto…>` | `sounding search <texto>` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize duplicates` | `sounding duplicates` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize status` | `sounding states --json` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize plan` | `sounding plan --dest <destino>` | 2026-12-24 | 2027-01-24 |
+| `sounding /worktrees <repo>` | `sounding worktrees --repo <repo>` | 2026-12-24 | 2027-01-24 |
+| `sounding /worktree create <repo> <nombre>` | `sounding feature <nombre> --repo <repo>` | 2026-12-24 | 2027-01-24 |
+| `sounding /worktree remove <nombre>` | `sounding remove-worktree <nombre>` | 2026-12-24 | 2027-01-24 |

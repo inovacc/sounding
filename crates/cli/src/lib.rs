@@ -7,6 +7,7 @@ pub mod almanac;
 mod app_install;
 pub mod ask;
 pub mod newproject;
+mod old_forms;
 pub mod plugin;
 pub mod remote;
 pub mod repocmd;
@@ -1415,6 +1416,7 @@ where
     T: Into<OsString> + Clone,
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let old = slash_start(&args).and_then(|start| old_forms::find(&slash_words(&args, start)));
     let args = match expand_slash_command(args) {
         Ok(a) => a,
         Err(e) => {
@@ -1422,6 +1424,9 @@ where
             return 1;
         }
     };
+    if let Some(form) = old {
+        eprintln!("{}", form.notice());
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
@@ -1453,27 +1458,29 @@ fn slash_start(args: &[OsString]) -> Option<usize> {
     None
 }
 
-/// Translate the documented slash grammar to the existing CLI operations. The slash form is also accepted in a
+/// The words of the slash form that begins at `start`, without `--db` and its value.
+fn slash_words(args: &[OsString], start: usize) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut skip = false;
+    for arg in args.iter().skip(start) {
+        if skip {
+            skip = false;
+        } else if arg == "--db" {
+            skip = true;
+        } else if let Some(word) = arg.to_str() {
+            words.push(word.to_owned());
+        }
+    }
+    words
+}
+
+/// Translate the slash forms ([`old_forms`]) to the operations they stand for. The slash form is also accepted in a
 /// terminal; repository names are resolved from this same local index before Clap sees the command.
 fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     let Some(start) = slash_start(&args) else {
         return Ok(args);
     };
-    let mut parts = Vec::new();
-    let mut skip = false;
-    for arg in args.iter().skip(start) {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if arg == "--db" {
-            skip = true;
-            continue;
-        }
-        if let Some(value) = arg.to_str() {
-            parts.push(value.to_owned());
-        }
-    }
+    let parts = slash_words(&args, start);
     let db = args
         .windows(2)
         .find(|w| w[0] == "--db")
@@ -3450,6 +3457,47 @@ mod tests {
                 &db.to_string_lossy()
             ]
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Every slash form of the table is one the program takes, and it runs the command the table names.
+    #[test]
+    fn every_slash_form_runs_the_command_its_notice_names() {
+        let dir = scratch("slash-old-forms");
+        let root = dir.join("repo-one");
+        fs::create_dir_all(&root).expect("repo folder");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "README.md", "fixture\n", 1_000);
+        let db = dir.join("index.sqlite");
+        let mut idx = Index::open(&db).expect("index");
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save snapshot");
+        idx.set_setting("destination", "D:/dest").expect("setting");
+        let mut seen = 0;
+        for form in old_forms::OLD_FORMS
+            .iter()
+            .filter(|f| f.old.starts_with('/'))
+        {
+            let mut args: Vec<OsString> =
+                vec!["sounding".into(), "--db".into(), db.as_os_str().to_owned()];
+            args.extend(form.old.split(' ').map(|w| {
+                if w.starts_with('<') {
+                    "repo-one".into()
+                } else {
+                    w.into()
+                }
+            }));
+            let start = slash_start(&args).expect("a slash form");
+            let found = old_forms::find(&slash_words(&args, start)).expect("in the table");
+            assert_eq!(found.old, form.old);
+            let out = expand_slash_command(args).unwrap_or_else(|e| panic!("{}: {e:#}", form.old));
+            let command = form.new.split(' ').next().expect("a command");
+            assert_eq!(out[1], command, "{}", form.old);
+            let cli = Cli::try_parse_from(out);
+            assert!(cli.is_ok(), "{}: {}", form.old, cli.err().expect("error"));
+            seen += 1;
+        }
+        assert!(seen > 0);
         let _ = fs::remove_dir_all(dir);
     }
 
