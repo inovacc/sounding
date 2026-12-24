@@ -634,6 +634,11 @@ enum SessionsCmd {
         /// claude or codex.
         #[arg(long, default_value = "claude")]
         harness: String,
+        /// The id of the claude conversation this session goes on with (the name of its file under
+        /// `~/.claude/projects/<folder>/`, without `.jsonl`): opened with `claude --resume <id>`. Without it the
+        /// folder's last conversation is continued, which is another session's when two share the folder.
+        #[arg(long)]
+        conversation: Option<String>,
         /// Your own arguments for the harness, after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -652,8 +657,9 @@ enum SessionsCmd {
         /// Print the commands and open nothing.
         #[arg(long)]
         dry_run: bool,
-        /// The shell the tab runs the harness in: powershell or cmd. It stays open when the harness ends.
-        #[arg(long, default_value = "powershell")]
+        /// The shell the tab runs the harness in: cmd (`cmd /k claude ...`, the default) or powershell. It stays
+        /// open when the harness ends.
+        #[arg(long, default_value = "cmd")]
         shell: String,
     },
     /// After a restart: the saved sessions, with [x] on those seen open in the hours before the machine started;
@@ -669,8 +675,8 @@ enum SessionsCmd {
         /// How many hours before the start a session may have been seen open and still be marked.
         #[arg(long, default_value_t = 24)]
         hours: u64,
-        /// The shell the tab runs the harness in: powershell or cmd.
-        #[arg(long, default_value = "powershell")]
+        /// The shell the tab runs the harness in: cmd (the default) or powershell.
+        #[arg(long, default_value = "cmd")]
         shell: String,
     },
     /// Records which saved sessions are open now and prints nothing; for a hook that runs at each session start.
@@ -2221,12 +2227,14 @@ fn execute(cli: Cli) -> Result<()> {
                     name,
                     dir,
                     harness,
+                    conversation,
                     args,
                 } => sessions::Action::Add {
                     name,
                     dir,
                     harness,
                     args,
+                    conversation,
                 },
                 SessionsCmd::Remove { name } => sessions::Action::Remove { name },
                 SessionsCmd::Open {

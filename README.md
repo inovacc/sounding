@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:027 (RFC 3339) 2026-11-25T12:53:39Z -->
+<!-- rev:028 (RFC 3339) 2026-12-21T22:14:46Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -66,7 +66,10 @@ untouched. A folder left by the earlier name (`%LOCALAPPDATA%\d-coder`) is moved
 
 `sounding sessions` keeps the claude and codex sessions you work in (name, folder, harness): it lists them with which
 ones are open now, and `sounding sessions open` shows a menu and opens the ones you choose, one Windows Terminal tab
-each, continuing its last conversation. `sounding sessions add <name> --dir <folder>` saves one.
+each, continuing its last conversation. `sounding sessions add <name> --dir <folder>` saves one; with
+`--conversation <id>` it is reopened on that conversation (`claude --resume <id>`) instead of the folder's last one,
+which is what two sessions that share a folder need. `sounding sessions open --all --shell cmd` reopens every saved
+session, each tab as `cmd /k claude ...`.
 
 A saved session is a particular instance of a coding harness such as Claude Code or Codex, attached to its working
 folder. The harness may be working autonomously or in a conversation with a person. The `sessions` commands list,

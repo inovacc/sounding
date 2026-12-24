@@ -2,7 +2,9 @@
 //! in the index, listed with which ones are open now, and opened from a menu, one Windows Terminal tab each,
 //! continuing its last conversation.
 //!
-//! A claude session is opened as `claude --continue --remote-control <name> <its arguments>`; a codex session as
+//! A claude session is opened as `claude --continue --remote-control <name> <its arguments>`, or, when it was saved
+//! with the id of its conversation (`sessions add --conversation <id>`), as `claude --resume <id> ...`, which is how
+//! two sessions that share a folder each get their own conversation back; a codex session as
 //! `codex resume --last <its arguments>`. The tab runs PowerShell or `cmd`, which stays open when the harness ends;
 //! after opening a claude tab, `open` waits for the session to appear in claude's registry and says whether it did.
 //! Whether a claude session is open is read from the harness's own registry
@@ -37,6 +39,11 @@ pub struct Saved {
     /// another saved session shares its folder (rule 1 of `match_live`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_pid: Option<u64>,
+    /// The claude conversation this session goes on with: the name of its file in claude's folder for `dir`, without
+    /// `.jsonl`. With it the session is opened as `claude --resume <id>`; without it, `--continue` takes the
+    /// folder's last conversation, which is another session's when two saved sessions share the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
 }
 
 /// What `sounding sessions` was asked.
@@ -49,6 +56,8 @@ pub enum Action {
         dir: PathBuf,
         harness: String,
         args: Vec<String>,
+        /// The claude conversation it goes on with, if the person names one.
+        conversation: Option<String>,
     },
     Remove {
         name: String,
@@ -188,6 +197,11 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// A conversation id is the name claude gives the conversation's file: letters, digits and `-`, up to 64.
+fn valid_conversation(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// Whether `text` can travel through Windows Terminal and `cmd /k` as one argument: neither parser's own characters
 /// (`;` separates commands for the terminal; `&`, `|`, `<`, `>`, `^`, `%`, `"` and a line break mean something to cmd).
 fn travels(text: &str) -> bool {
@@ -203,6 +217,16 @@ fn refusal(s: &Saved) -> Option<String> {
     }
     if !HARNESSES.contains(&s.harness.as_str()) {
         return Some(format!("harness «{}»: usa claude o codex", s.harness));
+    }
+    if let Some(id) = s.conversation.as_deref() {
+        if s.harness != "claude" {
+            return Some("una conversación con id solo la tiene una sesión de claude".to_owned());
+        }
+        if !valid_conversation(id) {
+            return Some(format!(
+                "id de conversación no válido «{id}»: letras, dígitos y -, hasta 64"
+            ));
+        }
     }
     if !travels(&s.dir.display().to_string()) {
         return Some(format!(
@@ -285,6 +309,36 @@ fn has_conversation(projects: &Path, dir: &Path) -> bool {
     })
 }
 
+/// Whether claude still has the conversation `id` of `dir`: its file in the folder under `projects`.
+fn conversation_exists(projects: &Path, dir: &Path, id: &str) -> bool {
+    conversation_folder(projects, dir)
+        .join(format!("{id}.jsonl"))
+        .is_file()
+}
+
+/// `s` as it is opened: without its conversation id when claude no longer has that conversation in `projects`, so
+/// that the folder's last one is continued instead of a tab that ends at an error.
+fn without_lost_conversation(projects: &Path, s: &Saved) -> Saved {
+    let mut s = s.clone();
+    if s.conversation
+        .as_deref()
+        .is_some_and(|id| !conversation_exists(projects, &s.dir, id))
+    {
+        s.conversation = None;
+    }
+    s
+}
+
+/// [`without_lost_conversation`] over claude's own folder of conversations.
+fn as_opened(s: &Saved) -> Saved {
+    match std::env::var_os("USERPROFILE") {
+        Some(home) => {
+            without_lost_conversation(&Path::new(&home).join(".claude").join("projects"), s)
+        }
+        None => s.clone(),
+    }
+}
+
 /// Whether `s` has a conversation to go on with. Claude: read from its conversations. Codex keeps no record by
 /// folder that is read here, so it is always asked to resume.
 fn resumes(s: &Saved) -> bool {
@@ -296,8 +350,9 @@ fn resumes(s: &Saved) -> bool {
     })
 }
 
-/// The harness's command line for `s`, without the terminal around it. With `resume` it goes on with the folder's
-/// last conversation; without, claude starts a new one (in a folder with no conversation `--continue` ends at once
+/// The harness's command line for `s`, without the terminal around it. With `resume` it goes on with the session's
+/// own conversation when it keeps an id (`--resume <id>`), else with the folder's last one; without, claude starts
+/// a new one (in a folder with no conversation `--continue` ends at once
 /// and the tab is left at a prompt).
 #[must_use]
 pub fn harness_command(s: &Saved, resume: bool) -> Vec<String> {
@@ -308,7 +363,10 @@ pub fn harness_command(s: &Saved, resume: bool) -> Vec<String> {
         }
     } else {
         if resume {
-            v.push("--continue".to_owned());
+            match &s.conversation {
+                Some(id) => v.extend(["--resume".to_owned(), id.clone()]),
+                None => v.push("--continue".to_owned()),
+            }
         }
         v.extend(["--remote-control".to_owned(), s.name.clone()]);
     }
@@ -761,6 +819,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                     .map(|s| {
                         serde_json::json!({
                             "name": s.name, "dir": s.dir, "harness": s.harness, "args": s.args,
+                            "conversation": s.conversation,
                             "open": is_open(s, &open, &names_all), "saved": true,
                             "open_as": opened_as(s, &open, &names_all).map(|(name, _, _)| name),
                         })
@@ -795,6 +854,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             dir,
             harness,
             args,
+            conversation,
         } => {
             if !valid_name(&name) {
                 bail!("nombre no válido «{name}»: letras, dígitos, - y _, hasta 40");
@@ -814,6 +874,7 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
                     .find(|s| s.name == name)
                     .and_then(|s| s.last_open),
                 opened_pid: None,
+                conversation,
             };
             if let Some(why) = refusal(&new) {
                 bail!("{why}");
@@ -933,6 +994,13 @@ fn open_chosen(
         let mut pending: Vec<Saved> = Vec::new();
         for (i, s) in chosen.iter().enumerate() {
             let at = format!("[{}/{n}] {}", i + 1, s.name);
+            let kept = as_opened(s);
+            if let (Some(id), None) = (&s.conversation, &kept.conversation) {
+                say(&format!(
+                    "{at}: claude ya no tiene la conversación {id}; sigue la última de la carpeta"
+                ));
+            }
+            let s = &kept;
             if let Some(live) = opened_as(s, open, saved).filter(|_| !force) {
                 skipped += 1;
                 say(&format!(
@@ -1051,7 +1119,79 @@ mod tests {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             last_open: None,
             opened_pid: None,
+            conversation: None,
         }
+    }
+
+    #[test]
+    fn a_session_with_a_conversation_id_resumes_that_one_and_no_other() {
+        let mut s = saved("ccu", "claude", &["--model", "opus"]);
+        s.conversation = Some("aac40492-0c69-435e-a293-8d295f3fb488".to_owned());
+        assert_eq!(
+            harness_command(&s, true),
+            [
+                "claude",
+                "--resume",
+                "aac40492-0c69-435e-a293-8d295f3fb488",
+                "--remote-control",
+                "ccu",
+                "--model",
+                "opus"
+            ]
+        );
+        assert_eq!(
+            harness_command(&s, false),
+            ["claude", "--remote-control", "ccu", "--model", "opus"]
+        );
+        let v = tab_arguments(&s, true, "cmd");
+        assert_eq!(&v[7..11], ["cmd", "/k", "claude", "--resume"]);
+    }
+
+    #[test]
+    fn a_conversation_claude_no_longer_has_falls_back_to_the_folders_last_one() -> Result<()> {
+        let projects =
+            std::env::temp_dir().join(format!("sounding-conv-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&projects);
+        let mut s = saved("ccu", "claude", &[]);
+        s.conversation = Some("abc-123".to_owned());
+        assert_eq!(without_lost_conversation(&projects, &s).conversation, None);
+        let folder = conversation_folder(&projects, &s.dir);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("other.jsonl"), "{}\n")?;
+        assert_eq!(without_lost_conversation(&projects, &s).conversation, None);
+        std::fs::write(folder.join("abc-123.jsonl"), "{}\n")?;
+        assert_eq!(
+            without_lost_conversation(&projects, &s)
+                .conversation
+                .as_deref(),
+            Some("abc-123")
+        );
+        let _ = std::fs::remove_dir_all(&projects);
+        Ok(())
+    }
+
+    #[test]
+    fn a_conversation_id_is_saved_read_back_and_refused_when_it_would_not_travel() -> Result<()> {
+        let idx = Index::open_in_memory()?;
+        let add = |harness: &str, id: &str| Action::Add {
+            name: "one".to_owned(),
+            dir: std::env::temp_dir(),
+            harness: harness.to_owned(),
+            args: vec![],
+            conversation: Some(id.to_owned()),
+        };
+        let long = "a".repeat(65);
+        for bad in ["", "a b", "a&b", "a;b", "../x", long.as_str()] {
+            assert!(run(&idx, add("claude", bad)).is_err(), "{bad} was saved");
+        }
+        assert!(
+            run(&idx, add("codex", "abc-123")).is_err(),
+            "codex with an id"
+        );
+        assert!(load(&idx)?.is_empty());
+        run(&idx, add("claude", "abc-123"))?;
+        assert_eq!(load(&idx)?[0].conversation.as_deref(), Some("abc-123"));
+        Ok(())
     }
 
     fn seen(name: &str, at: Option<u64>) -> Saved {
@@ -1354,6 +1494,7 @@ b",
                     dir: std::env::temp_dir(),
                     harness: "claude".to_owned(),
                     args: vec![bad.to_owned()],
+                    conversation: None,
                 },
             );
             assert!(r.is_err(), "{bad} was saved");
@@ -1389,6 +1530,7 @@ b",
             dir: dir.clone(),
             harness: h.to_owned(),
             args: vec![],
+            conversation: None,
         };
         assert_eq!(run(&idx, add("claude"))?, "one guardada");
         assert_eq!(run(&idx, add("codex"))?, "one actualizada");

@@ -1071,6 +1071,7 @@ mod tests {
                 dir: old.clone(),
                 harness: "claude".into(),
                 args: vec![],
+                conversation: None,
             },
         )
         .expect("add session");
@@ -1188,6 +1189,7 @@ mod tests {
                 dir: dir.to_path_buf(),
                 harness: "claude".into(),
                 args: vec![],
+                conversation: None,
             },
         )
         .expect("add session");
