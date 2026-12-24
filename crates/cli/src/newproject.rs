@@ -382,11 +382,20 @@ pub(crate) fn launch(harness: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether the repository may be made: `--yes` said so, or there is a terminal to ask on (BUG-210).
+fn may_create(yes: bool, interactive: bool) -> Result<()> {
+    if yes || interactive {
+        return Ok(());
+    }
+    bail!("no hay una terminal para preguntar si lo creo: añade --yes; no se creó nada")
+}
+
 /// `sounding new`.
 ///
 /// # Errors
-/// Fails when the brief is incomplete without a terminal, the person declines, or the local repository cannot be made.
-/// A GitHub or push failure is reported and leaves the local repository in place.
+/// Fails when the brief is incomplete without a terminal, there is neither a terminal nor `--yes` to say it may be
+/// made (BUG-210), the person declines, or the local repository cannot be made. A GitHub or push failure leaves the
+/// local repository in place, indexed, and is the error at the end.
 pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
     let asker = Asker {
         interactive: std::io::stdin().is_terminal() && !a.yes,
@@ -430,6 +439,7 @@ pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
         println!("(--dry-run: no se creó nada)");
         return Ok(());
     }
+    may_create(a.yes, asker.interactive)?;
     if !asker.yes("¿Lo creo?", true)? {
         bail!("no se creó nada");
     }
@@ -442,15 +452,19 @@ pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
         &made.commit[..10]
     );
 
+    let mut unpublished = false;
     if a.no_github {
         println!("GitHub: no (--no-github)");
     } else {
         match publish(&brief, &dir) {
             Ok(url) => println!("GitHub: {url}"),
-            Err(e) => eprintln!(
-                "GitHub: no se publicó: {e:#}\n  el repositorio local queda en {}",
-                dir.display()
-            ),
+            Err(e) => {
+                unpublished = true;
+                eprintln!(
+                    "GitHub: no se publicó: {e:#}\n  el repositorio local queda en {}",
+                    dir.display()
+                );
+            }
         }
     }
 
@@ -472,5 +486,20 @@ pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
         launch(&harness, &dir)?;
     }
     println!("cd \"{}\"", dir.display());
+    if unpublished {
+        bail!("el repositorio está hecho en esta máquina, pero no se publicó en GitHub");
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_made_without_a_yes_or_a_terminal() {
+        assert!(may_create(false, false).is_err());
+        assert!(may_create(true, false).is_ok());
+        assert!(may_create(false, true).is_ok());
+    }
 }

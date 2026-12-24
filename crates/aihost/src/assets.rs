@@ -13,13 +13,14 @@ const SKILL_BODY: &str = r#"# Sounding
 Sounding (<%.Version%>) knows where the person's repositories live: one home folder (`<home>\<org>\<repo>`),
 its organizations, and an index of every repository it has read. The home differs from one machine to the next:
 `sounding projects --json` lists by it, and when none is set the command says how to set it; never assume a folder.
-Use the `sounding` program in a terminal; it is on `PATH`. Every command below that reads accepts `--json`; read
-that, not the text.
+Use the `sounding` program in a terminal; it is on `PATH`. Where a command below is written
+with `--json`, read that, not the text; the others have no such form.
 
 ## Projects and organizations
 
 - `sounding projects --json` lists the organizations under the home and the repositories in each, with what each one
-  says it is (first sentence of its README) and its stacks. `--org <org>` lists one.
+  says it is (first sentence of its README) and its stacks. `sounding projects <org> --json`
+  lists one.
 - When the person asks where something lives, answer from this list; do not search the disk.
 
 ## A new project

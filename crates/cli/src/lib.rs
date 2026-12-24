@@ -55,7 +55,7 @@ enum Cmd {
         path: Option<PathBuf>,
         /// Take the repositories from Almanac's index of this drive (`F`, `label:foo`): each one is scanned into the
         /// index, one already in the index is skipped, so a stopped run resumes. Needs `almanac` on the PATH.
-        #[arg(long, value_name = "DRIVE")]
+        #[arg(long, value_name = "DRIVE", conflicts_with = "depth")]
         from_almanac: Option<String>,
         #[arg(long, default_value_t = 50_000)]
         max_commits: usize,
@@ -301,7 +301,7 @@ enum Cmd {
         /// repository of `--org`, the open pull requests and the branches besides the default one, each classed
         /// (already in the base, with a pull request, with work and no pull request, no history in common, and on a
         /// fork: the upstream's or its own). Through the GitHub CLI.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["all", "trunk", "sync_main", "adopt", "stale_days", "sweep", "rename_master"])]
         remote: bool,
         /// With `--remote`: every repository of this owner that is not archived (repeatable).
         #[arg(long, requires = "remote")]
@@ -1562,6 +1562,75 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
     Ok(out)
 }
 
+/// How many commits, and how many files, `sounding search` shows.
+const SEARCH_MAX: usize = 50;
+
+/// The answer of `sounding search`: the repositories whose folder name holds `q`, then the commits and the files, and
+/// whether there were more than [`SEARCH_MAX`] of either (BUG-206).
+fn search_lines(idx: &Index, q: &str) -> Result<(Vec<String>, bool)> {
+    let rows = idx.repositories()?;
+    let root = |id: i64| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .map(|r| r.root.as_str())
+            .unwrap_or_default()
+    };
+    let needle = q.to_lowercase();
+    let mut out: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            Path::new(&r.root)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase().contains(&needle))
+        })
+        .map(|r| format!("repo    {}", r.root))
+        .collect();
+    // one more than is shown, to know whether there are more
+    let ask = i64::try_from(SEARCH_MAX + 1)?;
+    let commits = idx.search_commits(q, ask)?;
+    let files = idx.search_files(q, ask)?;
+    let cut = commits.len() > SEARCH_MAX || files.len() > SEARCH_MAX;
+    out.extend(commits.iter().take(SEARCH_MAX).map(|c| {
+        format!(
+            "commit  {}  {}  {}",
+            root(c.repo_id),
+            short(&c.oid),
+            c.summary
+        )
+    }));
+    out.extend(
+        files
+            .iter()
+            .take(SEARCH_MAX)
+            .map(|f| format!("archivo {}  {}", root(f.repo_id), f.path)),
+    );
+    Ok((out, cut))
+}
+
+/// Whether the person typed `--db`: clap fills it from `SOUNDING_DB` too, and that is no request (BUG-207).
+fn db_typed(db: Option<&Path>, env: Option<&std::ffi::OsStr>) -> bool {
+    db.is_some_and(|d| env != Some(d.as_os_str()))
+}
+
+/// The options given that `mode` does not use, as one notice; `None` when there is none (BUG-208).
+fn unused_with(mode: &str, given: &[(&str, bool)]) -> Option<String> {
+    let names: Vec<&str> = given.iter().filter(|(_, g)| *g).map(|(n, _)| *n).collect();
+    (!names.is_empty()).then(|| format!("aviso: {} no se usa con {mode}", names.join(", ")))
+}
+
+/// Refuses `--delete` beside a `--fate` that would show other folders than the ones deleted (BUG-208).
+fn check_fate_with_delete(fate: Option<&str>, delete: bool) -> Result<()> {
+    if let Some(f) = fate
+        && delete
+        && f != organize::Fate::Deleted.as_str()
+    {
+        anyhow::bail!(
+            "--fate «{f}» solo acota la lista y --delete borra todo lo que «se va»: usa uno de los dos (con --delete, --fate «borrado» lista lo borrado); no se tocó nada"
+        );
+    }
+    Ok(())
+}
+
 /// The indexed repository `name` means: its whole path, or the name of its folder when only one has it (BUG-205).
 fn resolve_repo_name(idx: &Index, name: &str) -> Result<String> {
     let needle = name.to_lowercase();
@@ -1842,7 +1911,10 @@ fn execute(cli: Cli) -> Result<()> {
         cmd: AppCmd::Install { from },
     } = &cli.cmd
     {
-        if cli.db.is_some() {
+        if db_typed(
+            cli.db.as_deref(),
+            std::env::var_os("SOUNDING_DB").as_deref(),
+        ) {
             anyhow::bail!(
                 "sounding app install uses Sounding's normal LOCALAPPDATA folder; --db does not apply"
             );
@@ -2009,6 +2081,19 @@ fn execute(cli: Cli) -> Result<()> {
             estimate,
             owner,
         } => {
+            if done || deliver {
+                let mode = if done { "--done" } else { "--deliver" };
+                let given = [
+                    ("--from", from.is_some()),
+                    ("--harness", harness.is_some()),
+                    ("--kind", done && kind.is_some()),
+                    ("--estimate", estimate.is_some()),
+                    ("--owner", owner.is_some()),
+                ];
+                if let Some(line) = unused_with(mode, &given) {
+                    eprintln!("{line}");
+                }
+            }
             let home = newproject::home(&db, None).ok();
             // `--repo <org>/<repo>` is also found under the destination and by its origin (wave 2 item 2.1)
             let repo = match repo {
@@ -2223,10 +2308,12 @@ fn execute(cli: Cli) -> Result<()> {
         } => {
             if remote {
                 if apply {
-                    println!(
-                        "{}",
-                        remote::apply(&repo, &org, json).map_err(anyhow::Error::msg)?
-                    );
+                    let (text, errors) =
+                        remote::apply(&repo, &org, json).map_err(anyhow::Error::msg)?;
+                    println!("{text}");
+                    if errors > 0 {
+                        anyhow::bail!("{errors} errores; cada uno está en su repositorio");
+                    }
                     return Ok(());
                 }
                 let (text, failed) = remote::run(&repo, &org, json).map_err(anyhow::Error::msg)?;
@@ -2478,23 +2565,12 @@ fn execute(cli: Cli) -> Result<()> {
             if q.is_empty() {
                 anyhow::bail!("escribe el texto que quieres buscar");
             }
-            for c in idx.search_commits(q, 50)? {
-                let root = idx
-                    .repositories()?
-                    .into_iter()
-                    .find(|r| r.id == c.repo_id)
-                    .map(|r| r.root)
-                    .unwrap_or_default();
-                println!("commit  {}  {}  {}", root, short(&c.oid), c.summary);
+            let (lines, cut) = search_lines(&idx, q)?;
+            for line in &lines {
+                println!("{line}");
             }
-            for f in idx.search_files(q, 50)? {
-                let root = idx
-                    .repositories()?
-                    .into_iter()
-                    .find(|r| r.id == f.repo_id)
-                    .map(|r| r.root)
-                    .unwrap_or_default();
-                println!("archivo {}  {}", root, f.path);
+            if cut {
+                eprintln!("hay más: se muestran {SEARCH_MAX} de cada clase; acota el texto");
             }
         }
         Cmd::RemoveWorktree { name } => {
@@ -2654,6 +2730,7 @@ fn execute(cli: Cli) -> Result<()> {
             {
                 anyhow::bail!("--fate no es un veredicto: {f} (se queda, espera, se va, borrado)");
             }
+            check_fate_with_delete(fate.as_deref(), delete)?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -2730,6 +2807,7 @@ fn execute(cli: Cli) -> Result<()> {
             {
                 anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
             }
+            check_fate_with_delete(fate.as_deref(), delete)?;
             let home = newproject::home(&db, None).ok();
             let plan = organize::plan_into_home_progress(
                 &idx,
@@ -3421,6 +3499,76 @@ mod tests {
             assert!(workspace::same_folder(Path::new(&found), root), "{found}");
         }
         assert!(resolve_repo_name(&idx, "none").is_err());
+    }
+
+    #[test]
+    fn search_names_the_repository_and_says_when_there_is_more() {
+        let dir = scratch("search-name");
+        let mut idx = Index::open(&dir.join("index.sqlite")).expect("index");
+        let root = dir.join("Agenda-App");
+        fs::create_dir_all(&root).expect("repo folder");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "README.md", "fixture\n", 1_000);
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save snapshot");
+        let (lines, cut) = search_lines(&idx, "agenda").expect("search");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with("repo ") && lines[0].contains("Agenda-App"),
+            "{lines:?}"
+        );
+        assert!(!cut);
+        assert!(search_lines(&idx, "nowhere").expect("search").0.is_empty());
+        for n in 0..=SEARCH_MAX {
+            commit(&repo, &root, &format!("many-{n}.txt"), "x\n", 2_000);
+        }
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save snapshot");
+        let (lines, cut) = search_lines(&idx, "many-").expect("search");
+        let files = lines.iter().filter(|l| l.starts_with("archivo ")).count();
+        assert_eq!((files, cut), (SEARCH_MAX, true));
+    }
+
+    #[test]
+    fn an_index_from_the_environment_is_not_an_index_typed() {
+        let env = OsString::from("x.sqlite");
+        assert!(!db_typed(None, None));
+        assert!(!db_typed(Some(Path::new("x.sqlite")), Some(&env)));
+        assert!(db_typed(Some(Path::new("y.sqlite")), Some(&env)));
+        assert!(db_typed(Some(Path::new("x.sqlite")), None));
+    }
+
+    /// BUG-208: what would be accepted and ignored is refused, or said.
+    #[test]
+    fn options_that_would_be_ignored_are_refused_or_named() {
+        let bad = |a: &[&str]| Cli::try_parse_from(a).is_err();
+        assert!(bad(&["sounding", "janitor", "--remote", "--sweep"]));
+        assert!(bad(&["sounding", "janitor", "--remote", "--all"]));
+        assert!(!bad(&["sounding", "janitor", "--remote", "--apply"]));
+        assert!(!bad(&["sounding", "janitor", "--sweep", "--pushed"]));
+        assert!(bad(&[
+            "sounding",
+            "scan",
+            "--from-almanac",
+            "F",
+            "--depth",
+            "2"
+        ]));
+        assert!(!bad(&["sounding", "scan", "--from-almanac", "F"]));
+        assert!(check_fate_with_delete(Some("se queda"), true).is_err());
+        assert!(check_fate_with_delete(Some("se va"), true).is_err());
+        assert!(check_fate_with_delete(Some("borrado"), true).is_ok());
+        assert!(check_fate_with_delete(Some("se queda"), false).is_ok());
+        assert!(check_fate_with_delete(None, true).is_ok());
+        assert_eq!(
+            unused_with(
+                "--done",
+                &[("--from", true), ("--kind", false), ("--owner", true)]
+            )
+            .as_deref(),
+            Some("aviso: --from, --owner no se usa con --done")
+        );
+        assert!(unused_with("--done", &[("--from", false)]).is_none());
     }
 
     /// BUG-202: `--check` makes nothing, so it cannot be asked together with the end of a feature.

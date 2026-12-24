@@ -130,6 +130,12 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.8 | BUG-203 | added by amendment. The slash form begins only at the first argument that is not `--db` (`slash_start`, `crates/cli/src/lib.rs`) | `crates/cli`: `search /api`, `ask /login` and `--db /x repos` pass as given; `/repos` is found after `--db x` and `--db=x` | `S --db <live index copy> search /api` → results or none, no `comando slash desconocido` |
 | 2.9 | BUG-204 | added by amendment. `range_diff` finds a commit by the start of its id (`crates/git/src/diff.rs`) | `crates/git`: ten characters give the same commit; an empty id is refused | on a scratch repository: `S diff <repo> <the id S log prints>` → its files |
 | 2.10 | BUG-205 | added by amendment. `resolve_repo_name` takes the whole path first (`crates/cli/src/lib.rs`) | `crates/cli`: two repositories of one folder name: the name is refused, each path is found | on a scratch index: `S rescan --repo <whole path>` → `ok` for that repository |
+| 2.11 | BUG-206 | added by amendment. `search_lines` (`crates/cli/src/lib.rs`) | `crates/cli`: a repository found by its name; 51 files give 50 and the notice | `S search <a repository's name>` → a line `repo    <folder>` |
+| 2.12 | BUG-207 | added by amendment. `db_typed` (`crates/cli/src/lib.rs`) | `crates/cli`: from the environment, typed, neither | `SOUNDING_DB=<x> S app install --from <no file>` → the answer about the file, not about `--db` |
+| 2.13 | BUG-208 | added by amendment. the parser, `check_fate_with_delete`, `unused_with` (`crates/cli/src/lib.rs`) | `crates/cli`: each pair refused, each alone taken; the notice | `S janitor --remote --sweep` → refused; `S keep <scratch> --dest <scratch home> --delete --fate espera` → refused, nothing deleted |
+| 2.14 | BUG-209 | added by amendment. `remote::apply` gives its count of errors (`crates/cli/src/remote.rs`) | none: the function asks GitHub | `S janitor --remote --apply --repo <a repository that does not exist>` → its error, exit 1 |
+| 2.15 | BUG-210 | added by amendment. `may_create`, `unpublished` (`crates/cli/src/newproject.rs`) | `crates/cli`: no terminal and no `--yes` is refused | in a scratch home, no terminal: `S new x … --no-github` → refused, no folder; with `--yes` → made |
+| 2.16 | BUG-211 | added by amendment. the skill's text (`crates/aihost/src/assets.rs`) | none: text | `S projects <org> --json` answers; the text read |
 
 **Ledger**
 
@@ -145,6 +151,12 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2.8 | installed 9926569: `error: comando slash desconocido: /api`, exit 1 | - | - | - |
 | 2.9 | installed 9926569: `object not found - no match for id (137fbbe345000…)`, exit 1 | - | - | - |
 | 2.10 | installed 9926569: `0 repositorios coinciden con «…/p200/app»; usa la ruta completa para identificar uno` | - | - | - |
+| 2.11 | installed 9926569: `search app`, with a repository `app`: nothing, exit 0 | - | - | - |
+| 2.12 | installed 9926569: `--db does not apply`, with no `--db` typed | - | - | - |
+| 2.13 | read in the code | - | - | - |
+| 2.14 | read in the code | - | - | - |
+| 2.15 | read in the code | - | - | - |
+| 2.16 | read in the code | - | - | - |
 
 ### Wave 3: `new` reads each project of an organization and never the organization
 
@@ -231,4 +243,5 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | 2.7 and 2.8 added to wave 2 | BUG-202 and BUG-203, found by the command-line audit before the wave was compiled; 2.7 deletes when it was asked not to |
 | 2026-12-24 | 2.9 and 2.10 added to wave 2 | BUG-204 and BUG-205, seen with the installed program during the same audit, the wave still waiting for its compile turn |
 | 2026-12-24 | BUG-212 joins item 2.1 | the first run of the gate (caaca15, exit 201: 1 test of `cli` fails, 333 pass) showed that a squashed branch pushed without `-u` was kept with a false line |
+| 2026-12-24 | 2.11 to 2.16 added | BUG-206 to BUG-211, from the same audit, written while the second run of the gate waits for its turn |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |
