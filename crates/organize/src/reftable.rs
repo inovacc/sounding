@@ -1,15 +1,15 @@
 //! Destinations whose refs are stored as `extensions.refstorage = reftable`. libgit2 cannot open such a repository, so
 //! the `github` crate (a port of git's reftable backend) reads its refs and objects and writes the refs Organizar adds.
 //!
-//! What it does: [`open`] finds out that a target is one (libgit2 failed and the crate opens it as reftable; any other
-//! failure stays libgit2's), [`import`] copies into the target's object store the objects a branch needs that the target
+//! What it does: [`open`] (from `git::reftable`, with [`refs`]) finds out that a target is one (libgit2 failed and the
+//! crate opens it as reftable; any other failure stays libgit2's), [`import`] copies into the target's object store the objects a branch needs that the target
 //! lacks (reachable from the branch tip, stopping at what the target already has) and creates each ref create-only.
 //! What it does not do: write a reflog (the crate has no log blocks: git shows no history for a ref added here), move or
 //! delete a ref, and bring uncommitted work (`wip`) or tags.
 
 use std::collections::HashSet;
-use std::path::Path;
 
+pub(crate) use git::reftable::{open, refs};
 use git2::{Oid, Repository as Git2};
 use github::git::hash::{HashAlgo, ObjectId};
 use github::git::object::ObjectType;
@@ -19,40 +19,9 @@ use github::git::refs::RefCreateError;
 use github::git::repository::Repository;
 use github::git::revision::Pool;
 
-/// The crate's view of the repository at `path` when it stores its refs as reftable; `None` for anything else (a
-/// repository libgit2 can open, a folder that is not a repository, a damaged one).
-pub(crate) fn open(path: &Path) -> Option<Repository> {
-    let dotgit = path.join(".git");
-    let git_dir = if dotgit.is_dir() {
-        dotgit
-    } else {
-        path.to_path_buf()
-    };
-    Repository::open(&git_dir)
-        .ok()
-        .filter(|r| r.refs.is_reftable())
-}
-
 /// The crate's object id for libgit2's.
 pub(crate) fn object_id(oid: Oid, algo: HashAlgo) -> Result<ObjectId, String> {
     ObjectId::from_hex(&oid.to_string(), algo).map_err(|e| e.to_string())
-}
-
-/// `refs/heads/*` tips as `(name after refs/heads/, commit)`, and every ref name (`refs/...`).
-pub(crate) type Refs = (Vec<(String, Oid)>, Vec<String>);
-
-/// The refs of a reftable repository: see [`Refs`].
-pub(crate) fn refs(repo: &Repository) -> Result<Refs, String> {
-    let mut heads = Vec::new();
-    let mut names = Vec::new();
-    for (name, id) in repo.refs.for_each_ref().map_err(|e| e.to_string())? {
-        if let Some(short) = name.strip_prefix("refs/heads/") {
-            let oid = Oid::from_str(&id.to_hex()).map_err(|e| e.to_string())?;
-            heads.push((short.to_owned(), oid));
-        }
-        names.push(name);
-    }
-    Ok((heads, names))
 }
 
 /// The target holds the commit.

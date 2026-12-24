@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::OrganizeError;
 use crate::reach::Reached;
-use crate::release::{cut_line, norm, same, under};
+use crate::release::{cut_line, norm, same, under, unmarked_cut_line};
 
 /// A commit of its own younger than this many days is someone working in the repository.
 pub const ACTIVE_DAYS: i64 = 90;
@@ -192,11 +192,7 @@ fn judge(
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
     let homes_rows = index.homes()?;
-    let mut own: HashSet<String> = homes_rows
-        .iter()
-        .map(|(org, _)| org.to_lowercase())
-        .collect();
-    own.insert(owner.to_lowercase());
+    let own = own_orgs(&homes_rows, &owner);
     // `<root>\<org>` of each organization with a home of its own: a repository directly in one is in its place
     // (operator, 2026-11-14: «B:\platform, se quedan»).
     let homes: HashSet<String> = homes_rows
@@ -602,18 +598,7 @@ impl Ctx<'_> {
             )
         };
         if !repo.is_worktree() {
-            let outside: Vec<String> = repo
-                .worktrees()
-                .map(|names| {
-                    names
-                        .iter()
-                        .flatten()
-                        .filter_map(|n| repo.find_worktree(n).ok())
-                        .map(|w| w.path().to_string_lossy().into_owned())
-                        .filter(|p| Path::new(p).exists() && !under(p, &row.root))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let outside = worktrees_outside(&repo, &row.root);
             if !outside.is_empty() {
                 wait.push(format!(
                     "tiene worktrees fuera de su carpeta: {}",
@@ -702,6 +687,14 @@ impl Ctx<'_> {
             }
         }
         if !missing.is_empty() {
+            // a holder that could not be walked may be cut without git's mark: that is why it holds nothing
+            let unwalked = holders
+                .iter()
+                .zip(&reached)
+                .filter(|(_, slot)| matches!(slot, Walked::Unreadable));
+            cut.extend(
+                unwalked.filter_map(|((at, holder), _)| unmarked_cut_line(&repo, holder, at)),
+            );
             wait.push(format!(
                 "{} no tiene: {}",
                 self.dest.display(),
@@ -1138,7 +1131,7 @@ fn tree_state(repo: &Repository) -> Result<TreeState, git2::Error> {
 /// Every file of the working tree not committed as it is (changed or untracked, untracked folders walked), with the id
 /// its content has as a blob; a deleted file holds nothing and is left out, and so is what lies in a repository nested
 /// in this one (`known`, normalized roots), which is judged on its own.
-fn uncommitted_files(
+pub(crate) fn uncommitted_files(
     repo: &Repository,
     root: &Path,
     known: &HashSet<String>,
@@ -1178,7 +1171,7 @@ fn uncommitted_files(
 /// # Errors
 /// `refs/stash` is there and it, or its reflog, cannot be read: the stashes are not known, and a copy judged without
 /// them could go with the only copy of them.
-fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
+pub(crate) fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     // reading the reflog of a ref that does not exist makes its empty log file: judging writes nothing
     let newest = match repo.find_reference("refs/stash") {
         Ok(reference) => reference.peel(git2::ObjectType::Any)?.id(),
@@ -1195,10 +1188,20 @@ fn stash_oids(repo: &Repository) -> Result<Vec<Oid>, git2::Error> {
     Ok(out)
 }
 
+/// The person's own organizations, lowercase: those with a home of their own, and the owner of the repositories with
+/// no `origin`.
+pub(crate) fn own_orgs(homes: &[(String, String)], owner: &str) -> HashSet<String> {
+    homes
+        .iter()
+        .map(|(org, _)| org.to_lowercase())
+        .chain(std::iter::once(owner.to_lowercase()))
+        .collect()
+}
+
 /// Every ref's commit (or object), the detached HEAD and each stash, named for the answer. A remote branch counts only
 /// when its remote is one of the person's own organizations (`own`, lowercase): another's remote holds its own branches,
 /// and those are not the person's to lose.
-fn reachable_tips(
+pub(crate) fn reachable_tips(
     repo: &Repository,
     stashes: &[Oid],
     own: &HashSet<String>,
@@ -1292,6 +1295,22 @@ fn holder_of(
         }
     }
     None
+}
+
+/// The folders of the linked worktrees of `repo` that are on disk and not under `folder`: their index, their detached
+/// `HEAD` and every commit they made live in `repo`, and go with it.
+pub(crate) fn worktrees_outside(repo: &Repository, folder: &str) -> Vec<String> {
+    repo.worktrees()
+        .map(|names| {
+            names
+                .iter()
+                .flatten()
+                .filter_map(|n| repo.find_worktree(n).ok())
+                .map(|w| w.path().to_string_lossy().into_owned())
+                .filter(|p| Path::new(p).exists() && !under(p, folder))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The author time of the newest commit, on any local branch or the HEAD, not written by Organizar.
@@ -1395,7 +1414,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> bool {
     true
 }
 
-fn sample(names: &[String]) -> String {
+pub(crate) fn sample(names: &[String]) -> String {
     let mut s = names
         .iter()
         .take(SAMPLE)

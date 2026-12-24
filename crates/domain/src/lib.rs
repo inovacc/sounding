@@ -93,8 +93,11 @@ pub struct RepoSnapshot {
     pub files: Vec<FileEntry>,
     /// Commits reachable from HEAD, newest first, capped by the scan limit.
     pub commits: Vec<CommitInfo>,
-    /// True when the commit walk stopped at the limit before reaching the root.
+    /// True when the commit list stops before the root: at the scan limit, or at a parent that is not there.
     pub commits_truncated: bool,
+    /// How many commits reachable from HEAD name a parent that is not in the repository; 0 for a whole history and
+    /// for a shallow one that git marks.
+    pub cut_points: usize,
     /// URL of the `origin` remote exactly as configured; `None` when there is no `origin`.
     /// It is raw: it may carry credentials, so it is never printed as is (see [`origin::normalize_origin`]).
     pub origin: Option<String>,
@@ -108,8 +111,8 @@ pub struct RepoSnapshot {
     /// two copies exactly when they hold the same changes; independent of the path they live at. `None` when the tree
     /// is clean or could not be read.
     pub dirty_hash: Option<String>,
-    /// The stash, newest first.
-    pub stashes: Vec<StashInfo>,
+    /// The stash, newest first. `None` when it could not be read (a reftable repository): unknown, never "none".
+    pub stashes: Option<Vec<StashInfo>>,
     /// A linked worktree (`git worktree add`): its `.git` is a file pointing into another repository's gitdir.
     pub linked_worktree: bool,
 }
@@ -173,8 +176,11 @@ pub struct Unreadable {
 }
 
 impl RepoSnapshot {
-    pub fn stash_count(&self) -> u32 {
-        u32::try_from(self.stashes.len()).unwrap_or(u32::MAX)
+    /// How many stashes there are; `None` when they could not be read.
+    pub fn stash_count(&self) -> Option<u32> {
+        self.stashes
+            .as_ref()
+            .map(|s| u32::try_from(s.len()).unwrap_or(u32::MAX))
     }
 }
 

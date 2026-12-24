@@ -2797,7 +2797,8 @@ fn a_source_whose_head_resolves_but_lost_older_history_is_not_said_to_have_a_bro
     remove_object(&dir, c[0]);
     let mut idx = Index::open_in_memory().expect("index");
     scan(&mut idx, &src);
-    assert_eq!(idx.unreadable().expect("unreadable").len(), 1);
+    // it is indexed since BUG-188: the plan still says that part of its history is missing
+    assert!(idx.unreadable().expect("unreadable").is_empty());
 
     let p = plan(&idx, &dest).expect("plan");
     let item = &p.items[0];
@@ -2849,6 +2850,88 @@ fn a_source_is_not_releasable_while_its_target_has_the_history_cut() {
     );
 }
 
+/// Copies a folder with everything in it, `.git` included.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for e in fs::read_dir(from).expect("dir").flatten() {
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).expect("copy");
+        }
+    }
+}
+
+/// BUG-189 without the mark: the target is cut two below its tip and nothing says so.
+#[test]
+fn a_source_is_not_releasable_while_its_target_is_cut_without_a_mark() {
+    let src = scratch("unmarked189-src");
+    let dest = scratch("unmarked189-dest");
+    let dir = src.join("whole");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let r = Repository::init(&dir).expect("init");
+    commit(&r, &dir, "a.txt", "1\n", 1_000);
+    let c2 = commit(&r, &dir, "b.txt", "2\n", 2_000);
+    commit(&r, &dir, "c.txt", "3\n", 3_000);
+    commit(&r, &dir, "d.txt", "4\n", 4_000);
+    drop(r);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    // loose objects, so that one of them can be taken away
+    copy_tree(&dir, &target);
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "a whole target: {rel:#?}");
+
+    remove_object(&target, c2);
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing[0].contains("tiene la historia recortada")
+            && rel.repos[0].missing[0].contains("git fetch --refetch origin"),
+        "{rel:#?}"
+    );
+}
+
+/// BUG-188: a source cut without a mark is indexed now, so apply meets it: the branch without its history is named
+/// and not brought, and the source is not released.
+#[test]
+fn a_source_cut_without_a_mark_brings_its_whole_branches_and_names_the_other() {
+    let src = scratch("cutsrc188-src");
+    let dest = scratch("cutsrc188-dest");
+    let dir = src.join("whole");
+    let (r, c) = chain(&dir);
+    let cut = r.head().expect("head").name().expect("name").to_owned();
+    drop(r);
+    remove_object(&dir, c[1]);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    assert!(idx.unreadable().expect("unreadable").is_empty());
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Create, "{p:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects[0]
+            .conflicts
+            .iter()
+            .any(|n| n.starts_with(&cut) && n.contains("no tiene toda su historia")),
+        "{out:#?}"
+    );
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    assert_eq!(
+        branches(&Repository::open(&target).expect("open target")),
+        vec!["side".to_owned()]
+    );
+    let p = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+}
+
 /// BUG-190: a repository in its place is source and target at once; its uncommitted work is already there.
 #[test]
 fn a_repository_in_its_place_gets_no_branch_of_its_own_uncommitted_work() {
@@ -2888,4 +2971,596 @@ fn a_repository_in_its_place_gets_no_branch_of_its_own_uncommitted_work() {
 
 fn organize_same(a: &str, b: &Path) -> bool {
     a.replace('/', "\\").to_lowercase() == b.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+// ---- BUG-192: a commit only a detached HEAD holds (R-15a) ----
+
+/// Detaches `HEAD` where it is and adds a commit no branch reaches.
+fn detach_and_commit(repo: &Repository, dir: &Path, file: &str, secs: i64) -> git2::Oid {
+    let tip = repo.head().expect("head").peel_to_commit().expect("c").id();
+    repo.set_head_detached(tip).expect("detach");
+    commit(repo, dir, file, "only HEAD\n", secs)
+}
+
+/// A repository at `dir` with `origin` Acme/Widget and one commit, the same id wherever it is made.
+fn widget(dir: &Path) -> Repository {
+    fs::create_dir_all(dir).expect("mkdir");
+    let r = Repository::init(dir).expect("init");
+    r.remote("origin", "https://github.com/Acme/Widget.git")
+        .expect("remote");
+    commit(&r, dir, "base.txt", "1\n", 1_000);
+    r
+}
+
+fn all_adds(p: &organize::Plan) -> Vec<String> {
+    p.items
+        .iter()
+        .flat_map(|i| &i.branches)
+        .map(|a| a.name.clone())
+        .collect()
+}
+
+fn head_adds(p: &organize::Plan) -> Vec<String> {
+    p.items
+        .iter()
+        .flat_map(|i| &i.branches)
+        .filter(|a| a.kind == organize::AddKind::Head)
+        .map(|a| a.name.clone())
+        .collect()
+}
+
+/// Applies the plan of `src` into `dest` and asserts that `lost` arrives under the one planned ref, that a
+/// second plan adds nothing and that `src` can then be let go.
+fn brings(idx: &Index, src: &Path, dest: &Path, suffix: &str, lost: git2::Oid) {
+    let p = plan(idx, dest).expect("plan");
+    let names = all_adds(&p);
+    assert_eq!(names.len(), 1, "{p:#?}");
+    assert!(
+        names[0].starts_with("copia/") && names[0].ends_with(suffix),
+        "{names:?}"
+    );
+    let rel = organize::release(idx, &p, src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    let out = apply(idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects.iter().all(|x| x.status == ProjectStatus::Done),
+        "{out:#?}"
+    );
+    let target = Repository::open(dest.join("Acme").join("Widget")).expect("open");
+    assert_eq!(
+        target
+            .find_reference(&format!("refs/heads/{}", names[0]))
+            .expect("the head ref")
+            .target(),
+        Some(lost),
+        "{:?}",
+        branches(&target)
+    );
+    let again = plan(idx, dest).expect("plan");
+    assert!(
+        again.items.iter().all(|i| i.branches.is_empty()),
+        "{again:#?}"
+    );
+    let rel = organize::release(idx, &again, src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+#[test]
+fn a_commit_only_a_detached_head_holds_reaches_an_existing_target_that_lacks_it() {
+    let src = scratch("head192-exist-src");
+    let dest = scratch("head192-exist-dest");
+    let tool = src.join("tool");
+    let lost = detach_and_commit(&widget(&tool), &tool, "lost.txt", 2_000);
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{p:#?}");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("/head (HEAD suelta)")),
+        "{rel:#?}"
+    );
+    brings(&idx, &src, &dest, "/head", lost);
+}
+
+#[test]
+fn a_commit_only_a_detached_head_holds_reaches_a_new_target() {
+    let src = scratch("head192-new-src");
+    let dest = scratch("head192-new-dest");
+    let tool = src.join("tool");
+    let lost = detach_and_commit(&widget(&tool), &tool, "lost.txt", 2_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    brings(&idx, &src, &dest, "/head", lost);
+}
+
+#[test]
+fn a_commit_only_the_detached_head_of_another_copy_holds_is_brought() {
+    let src = scratch("head192-copy-src");
+    let dest = scratch("head192-copy-dest");
+    let (a, b) = (src.join("a"), src.join("b-copy"));
+    let ra = widget(&a);
+    commit(&ra, &a, "a1.txt", "x\n", 2_000);
+    commit(&ra, &a, "a2.txt", "x\n", 3_000);
+    let lost = detach_and_commit(&widget(&b), &b, "lost.txt", 2_500);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(organize_same(&p.items[0].source, &a), "{p:#?}");
+    assert!(
+        !p.items[0]
+            .branches
+            .iter()
+            .any(|x| x.source_ref.as_deref() == Some("refs/heads/HEAD")),
+        "{p:#?}"
+    );
+    brings(&idx, &src, &dest, "/head", lost);
+}
+
+#[test]
+fn a_detached_head_a_branch_or_a_tag_reaches_adds_nothing() {
+    let src = scratch("head192-reached-src");
+    let dest = scratch("head192-reached-dest");
+    let by_branch = src.join("by-branch");
+    let r = widget(&by_branch);
+    let tip = r.head().expect("head").target().expect("tip");
+    r.set_head_detached(tip).expect("detach");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Create, "{p:#?}");
+    assert!(head_adds(&p).is_empty(), "{p:#?}");
+
+    // a commit only a tag and HEAD reach: the new target mirrors the tag
+    let tagged = detach_and_commit(&r, &by_branch, "tagged.txt", 2_000);
+    r.reference("refs/tags/v1", tagged, false, "t")
+        .expect("tag");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(head_adds(&p).is_empty(), "{p:#?}");
+
+    // over an existing target only its branches count
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(head_adds(&p).len(), 1, "{p:#?}");
+}
+
+#[test]
+fn a_head_name_held_by_another_commit_takes_the_next_free_one() {
+    let src = scratch("head192-name-src");
+    let dest = scratch("head192-name-dest");
+    let tool = src.join("tool");
+    let lost = detach_and_commit(&widget(&tool), &tool, "lost.txt", 2_000);
+    let target = dest.join("Acme").join("Widget");
+    let t = widget(&target);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let first = head_adds(&plan(&idx, &dest).expect("plan"))
+        .pop()
+        .expect("a head add");
+    let base = t.head().expect("head").peel_to_commit().expect("c");
+    // another commit than the source's holds the name
+    let other = {
+        let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+        let tree = base.tree().expect("tree");
+        t.commit(None, &sig, &sig, "other", &tree, &[&base])
+            .expect("commit")
+    };
+    t.reference(&format!("refs/heads/{first}"), other, false, "t")
+        .expect("ref");
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(head_adds(&p), vec![format!("{first}-1")], "{p:#?}");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let at = |n: &str| {
+        t.find_reference(&format!("refs/heads/{n}"))
+            .expect("ref")
+            .target()
+    };
+    assert_eq!(at(&first), Some(other), "left alone");
+    assert_eq!(at(&format!("{first}-1")), Some(lost));
+    let again = plan(&idx, &dest).expect("plan");
+    assert!(head_adds(&again).is_empty(), "{again:#?}");
+}
+
+#[test]
+fn a_source_branch_called_head_keeps_its_name_and_the_detached_commit_takes_the_next() {
+    let src = scratch("head192-branch-src");
+    let dest = scratch("head192-branch-dest");
+    let (a, b) = (src.join("a"), src.join("b-copy"));
+    let ra = widget(&a);
+    commit(&ra, &a, "a1.txt", "x\n", 2_000);
+    commit(&ra, &a, "a2.txt", "x\n", 3_000);
+    commit(&ra, &a, "a3.txt", "x\n", 4_000);
+    let rb = widget(&b);
+    let base = rb.head().expect("head").peel_to_commit().expect("c");
+    rb.branch("head", &base, false).expect("branch");
+    rb.set_head("refs/heads/head").expect("set head");
+    let on_branch = commit(&rb, &b, "branch.txt", "x\n", 2_100);
+    rb.set_head_detached(base.id()).expect("detach");
+    let lost = commit(&rb, &b, "lost.txt", "x\n", 2_200);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let names = head_adds(&p);
+    assert!(names.len() == 1 && names[0].ends_with("/head-1"), "{p:#?}");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let t = Repository::open(dest.join("Acme").join("Widget")).expect("open");
+    let at = |n: &str| {
+        t.find_reference(&format!("refs/heads/{n}"))
+            .expect("ref")
+            .target()
+    };
+    assert_eq!(at(&names[0]), Some(lost));
+    assert_eq!(at(names[0].trim_end_matches("-1")), Some(on_branch));
+}
+
+#[test]
+fn a_repository_in_its_place_gets_no_branch_for_its_detached_head() {
+    let dest = scratch("head192-own-dest");
+    let home = dest.join("Acme").join("Widget");
+    detach_and_commit(&widget(&home), &home, "mine.txt", 2_000);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    assert!(p.items[0].branches.is_empty(), "{p:#?}");
+}
+
+#[test]
+fn a_linked_worktree_with_a_detached_head_is_not_a_source_of_its_own() {
+    let src = scratch("head192-wt-src");
+    let dest = scratch("head192-wt-dest");
+    let main = src.join("main");
+    let r = widget(&main);
+    let wt = src.join("wt");
+    r.worktree("wt", &wt, None).expect("worktree");
+    detach_and_commit(
+        &Repository::open(&wt).expect("open"),
+        &wt,
+        "linked.txt",
+        2_000,
+    );
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert!(head_adds(&p).is_empty(), "{p:#?}");
+    assert!(
+        p.items
+            .iter()
+            .any(|i| i.class == organize::Class::LinkedWorktree && i.action == Action::Skip),
+        "{p:#?}"
+    );
+}
+
+#[test]
+fn a_reftable_copy_is_left_out_and_the_other_copies_still_go() {
+    let src = scratch("rtsrc-src");
+    let dest = scratch("rtsrc-dest");
+    let (a, b) = two_copies(&src);
+    let (_, ok) = git_out(&b, &["refs", "migrate", "--ref-format=reftable"]);
+    if !ok {
+        eprintln!("skipped: this git cannot make a reftable repository");
+        return;
+    }
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let taken = p
+        .items
+        .iter()
+        .find(|i| i.target.is_some())
+        .expect("the normal copy is planned");
+    assert!(organize_same(&taken.source, &a), "{p:#?}");
+    assert!(
+        taken.copies.is_empty() && taken.branches.is_empty(),
+        "{p:#?}"
+    );
+    let left = p
+        .items
+        .iter()
+        .find(|i| organize_same(&i.source, &b))
+        .expect("the reftable copy is named");
+    assert_eq!(left.action, Action::Skip, "{p:#?}");
+    assert!(left.reason.contains("reftable"), "{p:#?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert!(
+        out.projects
+            .iter()
+            .all(|x| x.status != ProjectStatus::Failed),
+        "{out:#?}"
+    );
+    let again = plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &again, &b).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Unknown, "{rel:#?}");
+    assert!(
+        rel.repos[0].missing.iter().any(|m| m.contains("reftable")),
+        "{rel:#?}"
+    );
+}
+
+// ---- BUG-193: the canonical copy's stashes (R-15) and a linked worktree's detached HEAD ----
+
+/// Changes `base.txt` and stashes it.
+fn stash(repo: &mut Repository, dir: &Path, text: &str) -> git2::Oid {
+    fs::write(dir.join("base.txt"), text).expect("write");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(5_000, 0)).expect("sig");
+    repo.stash_save(&sig, "wip", None).expect("stash")
+}
+
+#[test]
+fn the_stash_of_a_canonical_copy_reaches_a_new_target() {
+    let src = scratch("stash193-new-src");
+    let dest = scratch("stash193-new-dest");
+    let tool = src.join("tool");
+    let lost = stash(&mut widget(&tool), &tool, "stashed\n");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    brings(&idx, &src, &dest, "/stash-0", lost);
+}
+
+#[test]
+fn the_stash_of_a_canonical_copy_reaches_an_existing_target_that_lacks_it() {
+    let src = scratch("stash193-exist-src");
+    let dest = scratch("stash193-exist-dest");
+    let tool = src.join("tool");
+    let lost = stash(&mut widget(&tool), &tool, "stashed\n");
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{p:#?}");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("/stash-0 (stash)")),
+        "{rel:#?}"
+    );
+    brings(&idx, &src, &dest, "/stash-0", lost);
+}
+
+#[test]
+fn a_stash_name_held_by_another_commit_takes_the_next_free_one() {
+    let src = scratch("stash193-name-src");
+    let dest = scratch("stash193-name-dest");
+    let tool = src.join("tool");
+    let mut r = widget(&tool);
+    let first = stash(&mut r, &tool, "first\n");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let name = all_adds(&plan(&idx, &dest).expect("plan"))
+        .pop()
+        .expect("a stash add");
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+
+    // the list shifts: the new stash is now stash-0, the one already brought stash-1
+    let second = stash(&mut r, &tool, "second\n");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(all_adds(&p), vec![format!("{name}-1")], "{p:#?}");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let t = Repository::open(dest.join("Acme").join("Widget")).expect("open");
+    let at = |n: &str| {
+        t.find_reference(&format!("refs/heads/{n}"))
+            .expect("ref")
+            .target()
+    };
+    assert_eq!(at(&name), Some(first), "left alone");
+    assert_eq!(at(&format!("{name}-1")), Some(second));
+    let again = plan(&idx, &dest).expect("plan");
+    assert!(all_adds(&again).is_empty(), "{again:#?}");
+    let rel = organize::release(&idx, &again, &src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+#[test]
+fn a_repository_in_its_place_gets_no_branch_for_its_stash() {
+    let dest = scratch("stash193-own-dest");
+    let home = dest.join("Acme").join("Widget");
+    stash(&mut widget(&home), &home, "stashed\n");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &dest);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items.len(), 1, "{p:#?}");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    assert!(p.items[0].branches.is_empty(), "{p:#?}");
+}
+
+/// A repository `main` with a linked worktree `wt`, both under `src`; `work` acts on the worktree before the scan.
+fn linked_release(name: &str, work: impl FnOnce(&Repository, &Path)) -> organize::Release {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let r = widget(&src.join("main"));
+    let wt = src.join("wt");
+    r.worktree("wt", &wt, None).expect("worktree");
+    work(&Repository::open(&wt).expect("open"), &wt);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    organize::release(&idx, &p, &wt).expect("release")
+}
+
+#[test]
+fn a_linked_worktree_whose_detached_head_has_its_own_commit_is_not_releasable() {
+    let mut lost = None;
+    let rel = linked_release("wt193-own", |w, dir| {
+        lost = Some(detach_and_commit(w, dir, "linked.txt", 2_000));
+    });
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    let short: String = lost.expect("commit").to_string().chars().take(10).collect();
+    assert!(
+        rel.repos[0].missing.iter().any(|m| m.contains(&short)),
+        "{rel:#?}"
+    );
+}
+
+#[test]
+fn a_linked_worktree_detached_at_a_commit_of_a_branch_stays_releasable() {
+    let rel = linked_release("wt193-branch", |w, _| {
+        let tip = w.head().expect("head").target().expect("tip");
+        w.set_head_detached(tip).expect("detach");
+    });
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+/// BUG-197: the commits of a linked worktree live in its main repository.
+#[test]
+fn a_repository_whose_linked_worktree_is_elsewhere_is_not_releasable_without_it() {
+    let src = scratch("wt197-src");
+    let dest = scratch("wt197-dest");
+    let main = src.join("main");
+    let r = widget(&main);
+    let wt = src.join("wt");
+    r.worktree("wt", &wt, None).expect("worktree");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+
+    let alone = organize::release(&idx, &p, &main).expect("release");
+    assert!(!alone.releasable, "{alone:#?}");
+    assert!(
+        alone.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.contains("tiene worktrees fuera de su carpeta")),
+        "{alone:#?}"
+    );
+    // both go at once: the worktree is judged on its own, and has nothing of its own
+    let both = organize::release(&idx, &p, &src).expect("release");
+    assert!(both.releasable, "{both:#?}");
+}
+
+// ---- BUG-194 (a): `release` asks git what the target holds, as `keep` does ----
+
+/// A commit on top of `HEAD` that no branch reaches; `HEAD` stays where it is.
+fn loose_commit(repo: &Repository) -> git2::Oid {
+    let base = repo.head().expect("head").peel_to_commit().expect("c");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let tree = base.tree().expect("tree");
+    repo.commit(None, &sig, &sig, "tagged", &tree, &[&base])
+        .expect("commit")
+}
+
+/// `src/tool` and, at `dest/Acme/Widget`, a target made before any tag, both with the same one commit.
+fn tool_and_target(name: &str) -> (PathBuf, PathBuf, Repository, Index) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let r = widget(&src.join("tool"));
+    drop(widget(&dest.join("Acme").join("Widget")));
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    (src, dest, r, idx)
+}
+
+fn release_of(idx: &Index, src: &Path, dest: &Path) -> organize::Release {
+    let p = plan(idx, dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    organize::release(idx, &p, src).expect("release")
+}
+
+#[test]
+fn a_commit_only_a_tag_reaches_is_missing_and_the_tag_is_named() {
+    let (src, dest, r, idx) = tool_and_target("tag194");
+    let tagged = loose_commit(&r);
+    r.reference("refs/tags/v1", tagged, false, "t")
+        .expect("tag");
+
+    let rel = release_of(&idx, &src, &dest);
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene: v1")),
+        "{rel:#?}"
+    );
+
+    r.find_reference("refs/tags/v1")
+        .expect("v1")
+        .delete()
+        .expect("delete");
+    let rel = release_of(&idx, &src, &dest);
+    assert!(rel.releasable, "{rel:#?}");
+}
+
+#[test]
+fn an_annotated_tag_is_held_when_the_target_reaches_its_commit_as_keep_says() {
+    let (src, dest, r, idx) = tool_and_target("annotated194");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let base = r.head().expect("head").target().expect("tip");
+    let tag = |name: &str, at: git2::Oid| {
+        let object = r.find_object(at, None).expect("object");
+        r.tag(name, &object, &sig, "a release", false).expect("tag");
+    };
+    // the target has the commit and not the tag's own object: held, the reference is peeled to the commit
+    tag("v2", base);
+    let rel = release_of(&idx, &src, &dest);
+    assert!(rel.releasable, "{rel:#?}");
+
+    tag("v3", loose_commit(&r));
+    let rel = release_of(&idx, &src, &dest);
+    assert!(!rel.releasable, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene: v3")),
+        "{rel:#?}"
+    );
+}
+
+// ---- BUG-195: a repository with no commit is held only when the target has its files ----
+
+#[test]
+fn a_repository_with_no_commit_is_releasable_only_while_the_target_has_its_files() {
+    let src = scratch("unborn195-src");
+    let dest = scratch("unborn195-dest");
+    let loose = src.join("loose");
+    fs::create_dir_all(&loose).expect("mkdir");
+    Repository::init(&loose).expect("init");
+    fs::write(loose.join("a.txt"), "1\n").expect("write");
+    fs::write(loose.join(".gitignore"), "*.log\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    // an ignored file is named apart and does not block
+    fs::write(loose.join("build.log"), "x\n").expect("write");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+
+    fs::write(loose.join("a.txt"), "2\n").expect("write");
+    fs::write(loose.join("new.txt"), "new\n").expect("write");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Missing, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.ends_with("no tiene su trabajo sin commit: a.txt, new.txt")),
+        "{rel:#?}"
+    );
 }

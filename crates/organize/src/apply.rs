@@ -778,24 +778,13 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
     carry_shallow(src, dst)
 }
 
-/// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
-pub(crate) fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
-    fs::read_to_string(repo.commondir().join("shallow"))
-        .map(|s| {
-            s.lines()
-                .filter_map(|l| Oid::from_str(l.trim()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The boundary commits of a shallow `src` that `dst` holds but does not mark as its own boundary.
 fn shallow_unmarked(src: &Repository, dst: &Repository) -> Vec<Oid> {
     if !src.is_shallow() {
         return Vec::new();
     }
-    let marked = shallow_boundary(dst);
-    shallow_boundary(src)
+    let marked = git::shallow_boundary(dst);
+    git::shallow_boundary(src)
         .into_iter()
         .filter(|o| !marked.contains(o) && dst.find_commit(*o).is_ok())
         .collect()
@@ -810,7 +799,7 @@ fn carry_shallow(src: &Repository, dst: &Repository) -> Result<(), Stop> {
     if add.is_empty() {
         return Ok(());
     }
-    let mut all = shallow_boundary(dst);
+    let mut all = git::shallow_boundary(dst);
     all.extend(add);
     all.sort();
     let text: String = all.iter().map(|o| format!("{o}\n")).collect();
@@ -1153,7 +1142,20 @@ fn copy_files(source: &Path, target: &Path) -> Result<Stats, Stop> {
     })
 }
 
-/// Branches and stashes of one source as refs of the target.
+/// The commit an [`AddKind::Head`] brings. The source is read again, as for a branch: a `HEAD` still detached that
+/// moved on from the planned commit gives the newer one; anywhere else, the planned commit, as a stash does.
+fn head_commit(src: &Repository, planned: Oid) -> Result<Oid, git2::Error> {
+    src.find_commit(planned)?;
+    if src.head_detached()?
+        && let Ok(now) = src.head().and_then(|h| h.peel_to_commit())
+        && src.graph_descendant_of(now.id(), planned).unwrap_or(false)
+    {
+        return Ok(now.id());
+    }
+    Ok(planned)
+}
+
+/// Branches, stashes and a detached `HEAD` of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = match git::open_repository(target) {
@@ -1197,6 +1199,18 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(&src, Oid::from_str(oid)?) {
+                Ok(oid) => {
+                    source_of.push((oid, r.clone()));
+                    oid
+                }
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",
@@ -1407,6 +1421,15 @@ fn import_refs_reftable(
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(src, Oid::from_str(oid)?) {
+                Ok(oid) => oid,
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",

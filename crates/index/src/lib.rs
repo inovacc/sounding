@@ -1141,7 +1141,7 @@ impl Index {
             let mut stmt = tx.prepare(
                 "INSERT INTO stashes (repo_id, idx, oid, message) VALUES (?1, ?2, ?3, ?4)",
             )?;
-            for st in &snap.stashes {
+            for st in snap.stashes.iter().flatten() {
                 stmt.execute(params![id, st.index as i64, st.oid, st.message])?;
             }
         }
@@ -1311,6 +1311,18 @@ impl Index {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the repository recorded at `root` (as stored) has stashes nobody could read; `false` without a row.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn stashes_unknown(&self, root: &str) -> Result<bool, IndexError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM repositories WHERE root = ?1 AND stash_count IS NULL)",
+            [root],
+            |r| r.get(0),
+        )?)
     }
 
     /// Every indexed commit of a repository as a graph node, without the author and summary text.
@@ -2133,11 +2145,12 @@ mod tests {
                 })
                 .collect(),
             commits_truncated: false,
+            cut_points: 0,
             origin: None,
             root_commit: None,
             dirty_count: None,
             dirty_hash: None,
-            stashes: Vec::new(),
+            stashes: Some(Vec::new()),
             linked_worktree: false,
         }
     }
@@ -2324,7 +2337,7 @@ mod tests {
         s.origin = origin.map(str::to_owned);
         s.root_commit = Some("c2".to_owned());
         s.dirty_count = Some(4);
-        s.stashes = vec![
+        s.stashes = Some(vec![
             StashInfo {
                 index: 0,
                 oid: "s0".to_owned(),
@@ -2335,8 +2348,23 @@ mod tests {
                 oid: "s1".to_owned(),
                 message: "On dev: try".to_owned(),
             },
-        ];
+        ]);
         s
+    }
+
+    #[test]
+    fn unknown_stashes_are_stored_as_unknown_not_as_none() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let id = idx.save_snapshot(&identified("C:/w/omni", None))?;
+        assert!(!idx.stashes_unknown("C:/w/omni")?);
+        let mut unread = identified("C:/w/omni", None);
+        unread.stashes = None;
+        assert_eq!(idx.save_snapshot(&unread)?, id);
+        assert_eq!(idx.repositories()?[0].stash_count, None);
+        assert!(idx.stashes(id)?.is_empty(), "no stash rows are left");
+        assert!(idx.stashes_unknown("C:/w/omni")?);
+        assert!(!idx.stashes_unknown("C:/w/other")?, "no row, nothing said");
+        Ok(())
     }
 
     #[test]
@@ -2372,7 +2400,7 @@ mod tests {
         let mut idx = Index::open_in_memory()?;
         let id = idx.save_snapshot(&identified("C:/w/omni", Some("https://github.com/a/b")))?;
         let mut again = identified("C:/w/omni", None);
-        again.stashes.truncate(1);
+        again.stashes.iter_mut().for_each(|s| s.truncate(1));
         again.dirty_count = None;
         assert_eq!(idx.save_snapshot(&again)?, id);
         let row = idx.repositories()?.remove(0);

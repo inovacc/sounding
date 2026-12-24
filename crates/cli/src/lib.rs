@@ -958,6 +958,13 @@ pub fn pruned_line(root: &str) -> String {
     format!("fuera del índice: {root} (ya no hay un repositorio en la carpeta)")
 }
 
+/// The line under a scanned repository whose history stops at `points` commits whose parent is not there.
+#[must_use]
+pub fn cut_history_line(points: usize) -> String {
+    let word = if points == 1 { "punto" } else { "puntos" };
+    format!("      su historia se corta en {points} {word}: falta la anterior")
+}
+
 /// What a command that removes worktree folders does to the index once its act has returned (BUG-175): the rows
 /// under each of `folders` (the folders worktrees live in, [`workspace::worktree_folders`]) whose folder no longer
 /// holds a repository go, through [`prune_gone_under`]. Returns the roots removed. A failure here is a warning on
@@ -1599,7 +1606,10 @@ fn scan_from_almanac(
         store_read(idx, root, &read, &mut out)?;
         match &read {
             Read::Snapshot(snap) => {
-                println!("ok    {}  commits={}", root.display(), snap.commits.len())
+                println!("ok    {}  commits={}", root.display(), snap.commits.len());
+                if snap.cut_points > 0 {
+                    println!("{}", cut_history_line(snap.cut_points));
+                }
             }
             Read::Unreadable(u) => println!(
                 "skip  {}  {}  {}",
@@ -2343,15 +2353,20 @@ fn execute(cli: Cli) -> Result<()> {
                     eprintln!("{n} repositorios encontrados");
                 }
                 RepoEvent::Reading(i, n, root) => eprintln!("[{i}/{n}] {}", root.display()),
-                RepoEvent::Indexed(snap) => println!(
-                    "ok    {}  head={}  commits={}{}  files={}  refs={}",
-                    snap.root.display(),
-                    snap.head.as_deref().map_or("(none)", short),
-                    snap.commits.len(),
-                    if snap.commits_truncated { "+" } else { "" },
-                    snap.files.len(),
-                    snap.refs.len(),
-                ),
+                RepoEvent::Indexed(snap) => {
+                    println!(
+                        "ok    {}  head={}  commits={}{}  files={}  refs={}",
+                        snap.root.display(),
+                        snap.head.as_deref().map_or("(none)", short),
+                        snap.commits.len(),
+                        if snap.commits_truncated { "+" } else { "" },
+                        snap.files.len(),
+                        snap.refs.len(),
+                    );
+                    if snap.cut_points > 0 {
+                        println!("{}", cut_history_line(snap.cut_points));
+                    }
+                }
                 RepoEvent::Unreadable(root, u) => println!(
                     "skip  {}  {}  {}",
                     root.display(),
@@ -2411,12 +2426,17 @@ fn execute(cli: Cli) -> Result<()> {
                 let read = read_repo(root, git::ScanLimits::default());
                 store_read(&mut idx, root, &read, &mut outcome)?;
                 match &read {
-                    Read::Snapshot(s) => println!(
-                        "ok    {}  commits={}  files={}",
-                        root.display(),
-                        s.commits.len(),
-                        s.files.len()
-                    ),
+                    Read::Snapshot(s) => {
+                        println!(
+                            "ok    {}  commits={}  files={}",
+                            root.display(),
+                            s.commits.len(),
+                            s.files.len()
+                        );
+                        if s.cut_points > 0 {
+                            println!("{}", cut_history_line(s.cut_points));
+                        }
+                    }
                     Read::Unreadable(u) => println!(
                         "skip  {}  {}  {}",
                         root.display(),
@@ -3687,6 +3707,18 @@ mod tests {
         );
         drop(idx);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_cut_history_line_counts_its_points() {
+        assert_eq!(
+            cut_history_line(1),
+            "      su historia se corta en 1 punto: falta la anterior"
+        );
+        assert_eq!(
+            cut_history_line(2),
+            "      su historia se corta en 2 puntos: falta la anterior"
+        );
     }
 
     /// BUG-175 (b): the report's last line counts the rows of folders that are gone, and says nothing at zero.

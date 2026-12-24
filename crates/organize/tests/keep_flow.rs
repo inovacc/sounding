@@ -1354,6 +1354,61 @@ fn a_full_copy_waits_while_its_home_has_the_history_cut() {
     assert_eq!(fate_of(&k, &copy), Fate::Goes, "{k:#?}");
 }
 
+/// Copies a folder with everything in it, `.git` included: the objects stay loose.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for e in fs::read_dir(from).expect("dir").flatten() {
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_tree(&e.path(), &target);
+        } else {
+            fs::copy(e.path(), target).expect("copy");
+        }
+    }
+}
+
+/// BUG-189 without the mark: the walk of the home fails, so it holds nothing for the copy.
+#[test]
+fn a_full_copy_waits_while_its_home_is_cut_without_a_mark() {
+    let src = scratch("keep-unmarked-src");
+    let dest = scratch("keep-unmarked-dest");
+    let copy = src.join("cut");
+    let r = repo_at(&copy, 400);
+    commit(&r, &copy, "second.txt", NOW - 390 * DAY);
+    let second = r.head().expect("head").target().expect("second");
+    commit(&r, &copy, "third.txt", NOW - 385 * DAY);
+    commit(&r, &copy, "fourth.txt", NOW - 380 * DAY);
+    drop(r);
+    let home = dest.join("o").join("cut");
+    copy_tree(&copy, &home);
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    scan(&mut idx, &dest);
+    let k = keep(&idx, &src, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Goes, "a whole home: {k:#?}");
+
+    let hex = second.to_string();
+    let object = home
+        .join(".git")
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    let mut perm = fs::metadata(&object).expect("meta").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    fs::set_permissions(&object, perm).expect("perm");
+    fs::remove_file(object).expect("remove object");
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let says = |needle: &str| {
+        k.repos
+            .iter()
+            .any(|r| r.why.iter().any(|w| w.contains(needle)))
+    };
+    assert!(says("tiene la historia recortada"), "{k:#?}");
+    assert!(copy.join(".git").exists(), "nothing was deleted");
+}
+
 /// BUG-189: a home cloned with `--filter` has the commits and not every file of them.
 #[test]
 fn a_copy_waits_while_its_home_is_a_partial_clone() {
@@ -1380,4 +1435,90 @@ fn a_copy_waits_while_its_home_is_a_partial_clone() {
         "{why:?}"
     );
     assert!(copy.join(".git").exists(), "nothing was deleted");
+}
+
+/// Runs git in `dir`, with the dates of the commit it makes at `secs`; whether it succeeded.
+fn git_at(dir: &Path, secs: i64, args: &[&str]) -> bool {
+    let date = format!("{secs} +0000");
+    std::process::Command::new("git")
+        .args(["-c", "safe.directory=*", "-c", "user.name=t"])
+        .args(["-c", "user.email=t@example.invalid"])
+        .args(["-c", "commit.gpgsign=false", "-C"])
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .expect("git")
+        .status
+        .success()
+}
+
+/// BUG-188: a reftable repository is indexed with unknown changes and stashes; holding its commits is not enough to let
+/// it go.
+#[test]
+fn a_reftable_copy_whose_home_holds_its_commits_is_not_let_go() {
+    let src = scratch("reftable-src");
+    let dest = scratch("reftable-dest");
+    let copy = src.join("widget");
+    fs::create_dir_all(&copy).expect("mkdir");
+    let then = NOW - 365 * DAY;
+    if !git_at(
+        &copy,
+        then,
+        &["init", "--ref-format=reftable", "-b", "main"],
+    ) {
+        eprintln!("skipped: this git cannot make a reftable repository");
+        return;
+    }
+    let origin = "https://github.com/acme/widget.git";
+    fs::write(copy.join("a.txt"), "one\n").expect("write");
+    assert!(git_at(&copy, then, &["add", "a.txt"]));
+    assert!(git_at(&copy, then, &["commit", "-m", "root"]));
+    assert!(git_at(&copy, then, &["remote", "add", "origin", origin]));
+    let home = dest.join("acme").join("widget");
+    fs::create_dir_all(&home).expect("mkdir");
+    assert!(git_at(
+        &dest,
+        then,
+        &[
+            "clone",
+            "--ref-format=files",
+            &url(&copy),
+            &home.to_string_lossy()
+        ]
+    ));
+    assert!(git_at(
+        &home,
+        then,
+        &["remote", "set-url", "origin", origin]
+    ));
+
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let rows = idx.repositories().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].stash_count, rows[0].dirty_count), (None, None));
+
+    let k = keep(&idx, &src, &dest, NOW, true).expect("keep");
+    assert_eq!(fate_of(&k, &copy), Fate::Waits, "{k:#?}");
+    let why = why_of(&k, &copy);
+    assert!(
+        why.iter().any(|w| w.starts_with("no se pudo abrir: ")),
+        "{why:?}"
+    );
+    assert!(copy.join(".git").exists(), "nothing was deleted");
+
+    // the plan finds the home holding every branch; `release` still does not call the folder held
+    let p = organize::plan(&idx, &dest).expect("plan");
+    let rel = organize::release(&idx, &p, &src).expect("release");
+    assert!(!rel.releasable, "{rel:#?}");
+    assert_eq!(rel.repos[0].state, organize::RepoState::Unknown, "{rel:#?}");
+    assert!(
+        rel.repos[0]
+            .missing
+            .iter()
+            .any(|m| m.contains("son un reftable")),
+        "{rel:#?}"
+    );
 }

@@ -132,7 +132,7 @@ pub fn map(
     };
     for item in &plan.items {
         for root in roots_of(item).iter().filter(|r| under(r, &folder_s)) {
-            let judged = judge(index, item, root)?;
+            let judged = judge(index, item, root, &folder_s)?;
             let at_target = item.target.as_deref().is_some_and(|t| same(t, root));
             let place = match judged.state {
                 _ if at_target => Place::InPlace,

@@ -105,6 +105,8 @@ pub enum AddKind {
     Branch,
     /// A stash entry, kept as a ref to its commit.
     Stash,
+    /// A commit only a detached `HEAD` of the source reaches, kept as `copia/<slug>/head`.
+    Head,
     /// The uncommitted work of a copy, committed over its HEAD on the destination side.
     Wip,
     /// A commit tip recovered from a source with objects and no refs: `recuperado/<12 characters of the id>`.
@@ -124,7 +126,7 @@ pub struct BranchAdd {
     pub kind: AddKind,
     /// The source repository it comes from.
     pub source: String,
-    /// The source ref (`refs/heads/x`); `None` for a stash or the uncommitted work.
+    /// The source ref (`refs/heads/x`, or `HEAD` for [`AddKind::Head`]); `None` for a stash or the uncommitted work.
     pub source_ref: Option<String>,
     /// The commit as the index knew it; apply reads the source again.
     pub oid: Option<String>,
@@ -244,6 +246,14 @@ impl PlanOptions {
             .find(|(o, _)| o.eq_ignore_ascii_case(org))
             .map_or(dest, |(_, r)| r.as_path())
     }
+}
+
+/// Why a repository whose refs are a reftable is not read as a copy: `apply` opens every source with libgit2.
+const REFTABLE_SOURCE: &str = "sus referencias son un reftable: Organizar no la lee como copia";
+
+/// Whether `row` is a reftable repository. A scan leaves the stashes of one unread, so no other row is opened.
+fn is_reftable_source(row: &RepositoryRow) -> bool {
+    row.stash_count.is_none() && reftable::open(Path::new(&row.root)).is_some()
 }
 
 /// The plan for everything the index holds, with the default options.
@@ -533,6 +543,9 @@ pub fn plan_with_progress(
                 Class::LinkedWorktree,
                 "worktree enlazado: sus ramas viven en el repositorio principal",
             ));
+        } else if is_reftable_source(&row) {
+            // never canonical and never a source of refs: one such copy would make its whole project fail to apply
+            items.push(left_out(&row.root, Class::Unknown, REFTABLE_SOURCE));
         } else if row.head.is_none() && row.commits == 0 {
             unborn.push(row);
         } else {
@@ -1108,8 +1121,156 @@ fn branch_tip(row_refs: &[domain::RefInfo], row: &RepositoryRow, name: &str) -> 
         })
 }
 
-/// The refs a copy would add to an existing target: its branches with commits of their own, its stashes and its
-/// uncommitted work, minus what the target already has.
+/// Whether the history under the `HEAD` of the source stops without git's mark (BUG-188): `mirror` then leaves out
+/// every branch that passes the cut. Only a truncated row can be cut, so the history of the others is not walked.
+fn head_is_cut(row: &RepositoryRow) -> bool {
+    row.commits_truncated
+        && row.head.as_deref().and_then(parse_oid).is_some_and(|head| {
+            git::open_repository(Path::new(&row.root))
+                .is_ok_and(|repo| git::cut_points(&repo, &[head]).is_ok_and(|c| !c.is_empty()))
+        })
+}
+
+/// Whether a branch of the repository at `root` (with `tags`, a tag too) reaches `oid`. When it cannot be known the
+/// answer is no: one ref more loses nothing.
+pub(crate) fn head_reached(root: &str, oid: Oid, tags: bool) -> bool {
+    let Ok(repo) = git::open_repository(Path::new(root)) else {
+        return false;
+    };
+    let Ok(refs) = repo.references() else {
+        return false;
+    };
+    let Ok(mut walk) = repo.revwalk() else {
+        return false;
+    };
+    for r in refs.flatten() {
+        let counts = r
+            .name()
+            .is_some_and(|n| n.starts_with("refs/heads/") || (tags && n.starts_with("refs/tags/")));
+        if counts && let Ok(commit) = r.peel(ObjectType::Commit) {
+            let _ = walk.push(commit.id());
+        }
+    }
+    walk.map_while(Result::ok).any(|o| o == oid)
+}
+
+/// Every branch name the target has or this plan writes, and those of `mirrored` (the branches a new target gets from
+/// the canonical copy). In lower case: a files-backed ref is a path on Windows.
+fn taken_names(
+    adds: &[BranchAdd],
+    dest: Option<&DestRepo>,
+    mirrored: &[domain::RefInfo],
+) -> Vec<String> {
+    adds.iter()
+        .flat_map(|a| std::iter::once(a.name.as_str()).chain(a.fallback.as_deref()))
+        .chain(
+            dest.into_iter()
+                .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
+        )
+        .chain(
+            mirrored
+                .iter()
+                .filter_map(|r| r.name.strip_prefix("refs/heads/")),
+        )
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The first of `base`, `base-1`, `base-2`… that no name of `taken` holds, equal or as a folder of it.
+fn free_name(base: &str, taken: &[String]) -> Option<String> {
+    let collides = |n: &str| {
+        let n = n.to_lowercase();
+        taken
+            .iter()
+            .any(|t| *t == n || t.starts_with(&format!("{n}/")) || n.starts_with(&format!("{t}/")))
+    };
+    (0..=1000)
+        .map(|i| match i {
+            0 => base.to_owned(),
+            i => format!("{base}-{i}"),
+        })
+        .find(|n| !collides(n))
+}
+
+/// Adds the stashes of the source `row` the target lacks, each as `copia/<slug>/stash-<n>` (R-15), for the canonical
+/// copy as for the others. A stash list shifts when one is dropped, so a name held by another commit gives the next
+/// free one. A repository already in its place keeps its stashes where they are (R-18a).
+fn stash_adds(
+    index: &Index,
+    slug: &str,
+    row: &RepositoryRow,
+    dest: Option<&DestRepo>,
+    mirrored: &[domain::RefInfo],
+    adds: &mut Vec<BranchAdd>,
+) {
+    if !row.stash_count.is_some_and(|n| n > 0) || dest.is_some_and(|d| d.is_at(&row.root)) {
+        return;
+    }
+    for stash in index.stashes(row.id).unwrap_or_default() {
+        // held only when a branch reaches it: an object no reference names is cleaned up by git
+        if dest.is_some_and(|d| parse_oid(&stash.oid).is_some_and(|o| d.represented(o))) {
+            continue;
+        }
+        let base = format!("copia/{slug}/stash-{}", stash.index);
+        let Some(name) = free_name(&base, &taken_names(adds, dest, mirrored)) else {
+            continue;
+        };
+        adds.push(BranchAdd {
+            name,
+            kind: AddKind::Stash,
+            fallback: None,
+            source: row.root.clone(),
+            source_ref: None,
+            oid: Some(stash.oid),
+            dirty_hash: None,
+        });
+    }
+}
+
+/// The commit only the detached `HEAD` of the source `row` holds, as the first free of `copia/<slug>/head`,
+/// `head-1`… (R-15a, BUG-192). `canonical`: a new target mirrors this source, its branches and tags; of any other
+/// copy only the branches come.
+fn head_add(
+    slug: &str,
+    row: &RepositoryRow,
+    row_refs: &[domain::RefInfo],
+    dest: Option<&DestRepo>,
+    canonical: bool,
+    adds: &[BranchAdd],
+) -> Option<BranchAdd> {
+    if row.head_ref.is_some() {
+        return None;
+    }
+    let head = row.head.as_ref()?;
+    let oid = parse_oid(head)?;
+    match dest {
+        // R-18a: a repository already in its place keeps its HEAD where the person left it
+        Some(d) if d.is_at(&row.root) || d.represented(oid) => return None,
+        None if head_reached(&row.root, oid, canonical) => return None,
+        _ => {}
+    }
+    let mirrored = if canonical && dest.is_none() {
+        row_refs
+    } else {
+        &[]
+    };
+    let name = free_name(
+        &format!("copia/{slug}/head"),
+        &taken_names(adds, dest, mirrored),
+    )?;
+    Some(BranchAdd {
+        name,
+        kind: AddKind::Head,
+        fallback: None,
+        source: row.root.clone(),
+        source_ref: Some("HEAD".to_owned()),
+        oid: Some(head.clone()),
+        dirty_hash: None,
+    })
+}
+
+/// The refs a copy would add to an existing target: its branches with commits of their own, its stashes, a commit
+/// only its detached `HEAD` holds and its uncommitted work, minus what the target already has.
 fn copy_adds(
     index: &Index,
     copy: &Copy,
@@ -1124,6 +1285,13 @@ fn copy_adds(
     // read once per copy, not once per branch (BUG-1)
     let row_refs = index.refs(row.id).unwrap_or_default();
     for branch in &copy.branches {
+        // grouping names a detached HEAD `HEAD` among a copy's tips; there is no such branch, `head_add` brings it
+        if branch.name == "HEAD"
+            && row.head_ref.is_none()
+            && !row_refs.iter().any(|r| r.name == "refs/heads/HEAD")
+        {
+            continue;
+        }
         let Some(oid) = branch_tip(&row_refs, row, &branch.name) else {
             notes.push(format!(
                 "{}: la rama {} no tiene commit indexado: no se trae",
@@ -1213,24 +1381,9 @@ fn copy_adds(
             dirty_hash: None,
         });
     }
-    if row.stash_count.is_some_and(|n| n > 0) {
-        for stash in index.stashes(row.id).unwrap_or_default() {
-            let name = format!("copia/{}/stash-{}", copy.slug, stash.index);
-            let known = dest.is_some_and(|d| {
-                parse_oid(&stash.oid).is_some_and(|o| d.has_commit(o)) || ref_exists(&name)
-            });
-            if !known {
-                adds.push(BranchAdd {
-                    name,
-                    kind: AddKind::Stash,
-                    fallback: None,
-                    source: copy.root.clone(),
-                    source_ref: None,
-                    oid: Some(stash.oid),
-                    dirty_hash: None,
-                });
-            }
-        }
+    stash_adds(index, &copy.slug, row, dest, &[], &mut adds);
+    if let Some(h) = head_add(&copy.slug, row, &row_refs, dest, false, &adds) {
+        adds.push(h);
     }
     if let Some(w) = wip_add(&copy.slug, row, dest, &adds, notes) {
         adds.push(w);
@@ -1318,8 +1471,8 @@ fn wip_add(
 /// BUG-19: each source's `wip` name is chosen against its own adds only, so two sources of one item can plan names
 /// git cannot hold together (`copia/<slug>/wip` beside `copia/<slug>/wip/<branch>`, seen on maildrop 2026-11-15:
 /// `…/wip-1` and `…/wip/acer-projects-maildrop` written, then `…/wip` refused). Once every add of the item is known,
-/// a `wip` whose name another add or a ref of the target takes, equal or as a folder of it, moves to the next free
-/// `-<n>`.
+/// a `wip` (or a stash, or a detached `head`) whose name another add or a ref of the target takes, equal or as a folder of it,
+/// moves to the next free `-<n>`.
 fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
     let on_disk: Vec<String> = dest
         .into_iter()
@@ -1327,7 +1480,7 @@ fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
         .map(str::to_owned)
         .collect();
     for i in 0..adds.len() {
-        if adds[i].kind != AddKind::Wip {
+        if !matches!(adds[i].kind, AddKind::Wip | AddKind::Head | AddKind::Stash) {
             continue;
         }
         let taken: Vec<String> = adds
@@ -1346,8 +1499,13 @@ fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
             continue;
         }
         let name = &adds[i].name;
-        let base = match name.rsplit_once("/wip-") {
-            Some((head, n)) if n.chars().all(|c| c.is_ascii_digit()) => format!("{head}/wip"),
+        let base = match name.rsplit_once('-') {
+            Some((stem, n))
+                if (stem.ends_with("/wip") || stem.ends_with("/head"))
+                    && n.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                stem.to_owned()
+            }
             _ => name.clone(),
         };
         if let Some(free) = (1..)
@@ -1513,6 +1671,27 @@ fn project_item(
         Some(d) => canonical_adds(index, row, d, own, &mut notes),
         None => Vec::new(),
     };
+    // its stashes and a commit only its detached HEAD holds, into a new target as into an existing one (R-15, R-15a)
+    let row_refs = index.refs(row.id).unwrap_or_default();
+    let mirrored: &[domain::RefInfo] = if existing.is_none() { &row_refs } else { &[] };
+    stash_adds(
+        index,
+        &slug(&row.root, None),
+        row,
+        existing.as_ref(),
+        mirrored,
+        &mut own_adds,
+    );
+    if let Some(h) = head_add(
+        &slug(&row.root, None),
+        row,
+        &row_refs,
+        existing.as_ref(),
+        true,
+        &own_adds,
+    ) {
+        own_adds.push(h);
+    }
     // the canonical copy's own uncommitted work comes too, into a new target as into an existing one
     if let Some(w) = wip_add(
         &slug(&row.root, None),
@@ -1567,6 +1746,10 @@ fn project_item(
             format!("el destino existe: se añaden {n} refs que le faltan, sin tocar lo demás")
         }
     };
+    if existing.is_none() && head_is_cut(row) {
+        item.reason
+            .push_str("; le falta parte de su historia: las ramas cortadas no se traen");
+    }
     item.action = match (&existing, adds.is_empty()) {
         (None, _) => Action::Create,
         (Some(_), true) => Action::Present,
@@ -1955,6 +2138,10 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
             ));
             return Ok(plan);
         };
+        if is_reftable_source(row) {
+            plan.refused = Some(format!("{source_s}: {REFTABLE_SOURCE}"));
+            return Ok(plan);
+        }
         let row_refs = index.refs(row.id)?;
         let copy = Copy {
             root: row.root.clone(),
@@ -1974,9 +2161,6 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
             verdict: Verdict::Adds,
             reasons: Vec::new(),
         };
-        if copy.branches.is_empty() && row.head.is_some() {
-            notes.push(format!("{}: HEAD sin rama local: no se trae", row.root));
-        }
         adds.extend(copy_adds(
             index,
             &copy,
