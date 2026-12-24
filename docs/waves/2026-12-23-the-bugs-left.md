@@ -116,7 +116,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 * **Done-signal:** in tests with the forge replaced, a delivery without a folder leaves no local branch the base holds, and a pull request into another base is refused before any merge.
 * **Real data:** the tests' repositories, staged with git and a bare origin (no pull request is merged on GitHub for a proof). This wave's own delivery is made without its folder, which shows 2.1 on GitHub.
 * **Needs the operator:** nothing.
-* **Gate:** `task check` run by the session at b55c2cb, through Quilate: exit 0, 758 passed, 0 failed, 1 ignored; only this document changed after it · **Judge:** -
+* **Gate:** `task check` run by the session at b55c2cb, through Quilate: exit 0, 758 passed, 0 failed, 1 ignored; only this document changed after it · **Judge:** Codex, read only, at 47b4e12: no finding; `CLEAN: Wave 2 items 2.1–2.18 checked against origin/main...HEAD, their ledger entries, named tests, and registers`
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
