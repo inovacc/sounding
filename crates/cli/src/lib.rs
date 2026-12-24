@@ -1458,6 +1458,20 @@ fn slash_start(args: &[OsString]) -> Option<usize> {
     None
 }
 
+/// The index typed with `--db <x>` or `--db=<x>`, wherever it stands (BUG-215).
+fn typed_db(args: &[OsString]) -> Option<PathBuf> {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--db" {
+            return rest.next().map(PathBuf::from);
+        }
+        if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--db=")) {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
 /// The words of the slash form that begins at `start`, without `--db` and its value.
 fn slash_words(args: &[OsString], start: usize) -> Vec<String> {
     let mut words = Vec::new();
@@ -1467,7 +1481,7 @@ fn slash_words(args: &[OsString], start: usize) -> Vec<String> {
             skip = false;
         } else if arg == "--db" {
             skip = true;
-        } else if let Some(word) = arg.to_str() {
+        } else if let Some(word) = arg.to_str().filter(|w| !w.starts_with("--db=")) {
             words.push(word.to_owned());
         }
     }
@@ -1481,18 +1495,15 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
         return Ok(args);
     };
     let parts = slash_words(&args, start);
-    let db = args
-        .windows(2)
-        .find(|w| w[0] == "--db")
-        .map(|w| PathBuf::from(&w[1]))
+    let typed = typed_db(&args);
+    let db = typed
+        .clone()
         .or_else(|| std::env::var_os("SOUNDING_DB").map(PathBuf::from))
         .unwrap_or_else(index::default_path);
     let mut out: Vec<OsString> = vec![args[0].clone()];
     if parts == ["/repos"] {
         out.push("repos".into());
-        return Ok(out);
-    }
-    if parts.len() >= 2 && parts[0] == "/repo" {
+    } else if parts.len() >= 2 && parts[0] == "/repo" {
         match parts[1].as_str() {
             "index" if parts.get(2).is_some_and(|s| s == "destination") => {
                 let idx = open_index(&db)?;
@@ -1563,7 +1574,7 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
         anyhow::bail!("comando slash desconocido: {}", parts.join(" "))
     }
     // Preserve the selected database for the translated invocation.
-    if args.iter().any(|a| a == "--db") {
+    if typed.is_some() {
         out.extend(["--db".into(), db.into_os_string()]);
     }
     Ok(out)
@@ -3499,6 +3510,27 @@ mod tests {
         }
         assert!(seen > 0);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_slash_form_keeps_the_index_that_was_typed() {
+        let args = |a: &[&str]| -> Vec<OsString> { a.iter().map(|s| OsString::from(*s)).collect() };
+        for typed in [
+            args(&["sounding", "--db", "x", "/repos"]),
+            args(&["sounding", "--db=x", "/repos"]),
+            args(&["sounding", "/repos", "--db", "x"]),
+            args(&["sounding", "/repos", "--db=x"]),
+        ] {
+            assert_eq!(
+                expand_slash_command(typed.clone()).expect("expand"),
+                args(&["sounding", "repos", "--db", "x"]),
+                "{typed:?}"
+            );
+        }
+        assert_eq!(
+            expand_slash_command(args(&["sounding", "/repos"])).expect("expand"),
+            args(&["sounding", "repos"])
+        );
     }
 
     #[test]
