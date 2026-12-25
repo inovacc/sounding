@@ -1,12 +1,12 @@
 # Sounding: agent instructions
-<!-- rev:027 (RFC 3339) 2026-12-25T00:36:00Z -->
+<!-- rev:028 (RFC 3339) 2026-12-25T01:47:35Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
 
 ## Layout
 
-A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
+A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/cli/src/workspace.rs` (the job that ends a git with its children), `crates/cli/src/user_path.rs` (telling open programs that the PATH changed), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
 
 - `crates/domain`: pure types (commits, diffs, insights);
 - `crates/git`: the read-only git reader (libgit2);
@@ -24,7 +24,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   (`B:\platform\inovacc-shared\specs\aihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`, `path`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin`, or by the installer in `<install>\bin`, which it puts on the user's PATH, so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -40,7 +40,7 @@ Every command of this repository is a task of [`Taskfile.yml`](Taskfile.yml); `t
 | Run the console program from this tree | `task run:cli -- <arguments>` |
 | Install the console program | `task install:cli` (the session sets `CARGO_TARGET_DIR`) |
 | Run the window in development | `task run:dev` |
-| Build the installer | `task package` (output `target\release\bundle\nsis\`) |
+| Build the installer | `task package` (the session sets `CARGO_TARGET_DIR`; output `release\bundle\nsis\` in it, without the updater's signature) |
 
 ## DLV-1 profile
 

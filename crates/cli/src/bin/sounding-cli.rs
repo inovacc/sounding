@@ -1,14 +1,24 @@
 //! `sounding` in a terminal (installed as `sounding.exe` in `~/.local/bin`): the command line as a console program,
 //! so the terminal waits for it and it can ask questions. Without arguments, and for `sounding mcp`, it hands over to
-//! the window's binary, whose path the window records in `window.path` next to the index each time it starts.
+//! the window's binary, whose path the window records in `window.path` next to the index each time it starts; before
+//! its first start, the one the installer put in the folder above this program's `bin`.
 
 use std::process::{Command, ExitCode};
 
 fn window_exe() -> Option<std::path::PathBuf> {
     let file = index::default_path().with_file_name("window.path");
-    let text = std::fs::read_to_string(file).ok()?;
-    let p = std::path::PathBuf::from(text.trim());
-    p.is_file().then_some(p)
+    let noted = std::fs::read_to_string(file)
+        .ok()
+        .map(|text| std::path::PathBuf::from(text.trim()))
+        .filter(|p| p.is_file());
+    noted.or_else(|| installed_window(&std::env::current_exe().ok()?))
+}
+
+/// The window installed with this program: `<install>\sounding.exe` for `<install>\bin\sounding.exe`.
+fn installed_window(own: &std::path::Path) -> Option<std::path::PathBuf> {
+    let bin = own.parent().filter(|dir| dir.ends_with("bin"))?;
+    let window = bin.parent()?.join("sounding.exe");
+    window.is_file().then_some(window)
 }
 
 /// The command line needs more stack than the 1 MiB a Windows main thread gets: building and parsing the command tree
@@ -137,5 +147,23 @@ mod tests {
         assert_eq!(start(false, true, Some(exe.clone())), Start::Mcp(exe));
         assert!(matches!(start(false, true, None), Start::Refuse(_)));
         assert_eq!(start(false, false, None), Start::Command);
+    }
+
+    /// BUG-186: right after an install the window has not noted its path yet, and it is one folder up.
+    #[test]
+    fn the_window_installed_beside_it_is_found() {
+        let dir = std::env::temp_dir().join(format!("sounding-installed-{}", std::process::id()));
+        let own = dir.join("bin").join("sounding.exe");
+        std::fs::create_dir_all(dir.join("bin")).expect("folders");
+        assert_eq!(installed_window(&own), None);
+        let window = dir.join("sounding.exe");
+        std::fs::write(&window, "").expect("window");
+        assert_eq!(installed_window(&own), Some(window));
+        // a program in any other folder has no window beside it
+        assert_eq!(
+            installed_window(&dir.join("other").join("sounding.exe")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

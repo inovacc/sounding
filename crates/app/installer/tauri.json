@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "resources": {
+      "installer/bin/sounding.exe": "bin/sounding.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

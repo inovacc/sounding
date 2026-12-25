@@ -1,5 +1,5 @@
 # Releasing Sounding
-<!-- rev:017 (RFC 3339) 2026-12-04T16:04:46Z -->
+<!-- rev:018 (RFC 3339) 2026-12-25T01:47:35Z -->
 
 Sounding owns its source, versioning, and Windows release workflow in the public repository `inovacc/sounding`.
 Release assets and automatic updater downloads are public.
@@ -14,7 +14,8 @@ Release assets and automatic updater downloads are public.
 4. Commit the version files and notes to `main`, then push tag `vX.Y.Z` to `inovacc/sounding`. The tag starts
    `.github/workflows/release.yml` on GitHub's Windows runner; the workflow builds and publishes the release.
 5. The workflow checks out Sounding's private submodules and the pinned `inovacc-shared/github` path dependency,
-   builds the UI and NSIS packages, observes the built executable's startup, and scans the executable and `ui/dist`
+   builds the UI and NSIS packages with the console program inside (`crates/app/installer/`), observes the built
+   executable's startup, and scans both executables and `ui/dist`
    for client terms if `LEAK_TERMS` is configured in Sounding. It then creates a portable ZIP, a signed NSIS setup
    executable, `latest.json`, and SHA-256 files. With Tauri v2 (`createUpdaterArtifacts: true`), `.exe.sig` is the
    signature of the updater artifact and the manifest URL points to that `.exe`.

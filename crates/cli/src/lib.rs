@@ -14,6 +14,7 @@ pub mod remote;
 pub mod repocmd;
 pub mod sessions;
 pub mod strings;
+mod user_path;
 pub mod workspace;
 pub mod workstream;
 
@@ -384,6 +385,16 @@ enum Cmd {
         out: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+    /// Whether a new terminal finds this program: says if its folder is in your PATH and which `sounding` is found
+    /// first. The installer runs `--add` and the uninstaller `--remove`; every other entry of the PATH stays as it is.
+    Path {
+        /// Add this program's folder to your PATH, once.
+        #[arg(long, conflicts_with = "remove")]
+        add: bool,
+        /// Take this program's folder out of your PATH.
+        #[arg(long)]
+        remove: bool,
     },
     /// List indexed repositories.
     Repos,
@@ -1953,6 +1964,17 @@ fn execute(cli: Cli) -> Result<()> {
         return app_install::install(from);
     }
 
+    // The PATH is the machine's, not the index's: the installer runs this before there is an index.
+    if let Cmd::Path { add, remove } = &cli.cmd {
+        let act = match (add, remove) {
+            (true, _) => user_path::Act::Add,
+            (_, true) => user_path::Act::Remove,
+            _ => user_path::Act::Show,
+        };
+        print!("{}", user_path::run(act)?);
+        return Ok(());
+    }
+
     let db = cli.db.unwrap_or_else(index::default_path);
     // The evidence store has its own file and never opens the index, so ingestion never holds the index's lock.
     if let Cmd::Evidence { cmd } = cli.cmd {
@@ -1966,6 +1988,9 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Evidence { .. } => {
             anyhow::bail!("sounding evidence is handled before opening the index")
+        }
+        Cmd::Path { .. } => {
+            anyhow::bail!("sounding path is handled before opening the index")
         }
         Cmd::Projects {
             org,
