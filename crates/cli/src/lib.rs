@@ -6,6 +6,7 @@
 pub mod almanac;
 mod app_install;
 pub mod ask;
+mod between;
 pub mod newproject;
 mod old_forms;
 pub mod plugin;
@@ -346,6 +347,8 @@ enum Cmd {
     /// of their contents, the pairs sharing at least `--min` of it grouped, with what each group suggests. Copies of one
     /// history (Organizar's) are left out unless `--include-copies`. Reads the index only; the whole report is also
     /// written next to the index as `synergy.json`.
+    ///
+    /// With `--between`, the lines the repositories named have in common instead, not only whole files.
     Synergy {
         /// The least share of contents in common, 0 to 1.
         #[arg(long, default_value_t = 0.5)]
@@ -355,6 +358,16 @@ enum Cmd {
         /// Groups printed (the JSON file holds them all).
         #[arg(long, default_value_t = 30)]
         limit: usize,
+        /// Two or more repositories (name, `<org>/<name>` or folder): how many lines each holds alone, and how many
+        /// each pair and all of them have in common. Lines with a letter or a digit, from the commit the index holds;
+        /// lock files are counted apart. Reads the repositories; writes no file.
+        #[arg(
+            long,
+            value_name = "REPO",
+            num_args = 2..,
+            conflicts_with_all = ["min", "include_copies", "limit"]
+        )]
+        between: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2415,10 +2428,20 @@ fn execute(cli: Cli) -> Result<()> {
                 plugin::run(&action, host.as_deref(), out.as_deref(), json)?
             );
         }
+        Cmd::Synergy { between, json, .. } if !between.is_empty() => {
+            let home = newproject::home(&db, None).ok();
+            let report = between::report(&idx, home.as_deref(), &between)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", between::render(&report));
+            }
+        }
         Cmd::Synergy {
             min,
             include_copies,
             limit,
+            between: _,
             json,
         } => {
             let opts = synergy::Options {
