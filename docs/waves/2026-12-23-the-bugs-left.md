@@ -168,7 +168,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 * **Done-signal:** the dry run below puts `inovacc-core` first, and says why in words a person can check.
 * **Real data:** the live home `B:\platform`, read only (`--dry-run` creates nothing).
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check JOBS=2` at 3489d60, through Quilate: exit 0; 767 passed, 0 failed, 1 ignored · **Judge:** Codex, a0e86fc CLEAN; at 3489d60 two IMPORTANT, contested with what the live home shows (pull request #175)
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -178,7 +178,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | - |
+| 3.1 | installed 8902fe4: `connect` → `1. inovacc-shared … 26 de 29 proyectos en rust` | `crates/project/src/catalog.rs`, `the_words_an_organization_says_of_itself_beat_a_stack_and_one_name`: with the term at zero, 4 pass and it fails; `an_organization_of_fewer_than_four_projects_has_no_words_of_its_own`, not seen failing | program built from 3489d60, live home: `connect` → `1. inovacc-core … 17 de 22 proyectos dicen «platform» y 12 «domain»`; `contracts` → `1. inovacc-core`; `retry` → `1. inovacc-shared` | proven |
 
 ### Wave 4: a question about lines or about a folder has no command
 
@@ -251,3 +251,4 @@ copies with an index of its own; a copy of the live index is read, never the liv
 | 2026-12-24 | 2.17 added | BUG-213, found while comparing the ways to remove a worktree for `/project:taxonomy:apply`; it deletes a folder in use, so it does not wait |
 | 2026-12-24 | 2.18 added | BUG-214, same reading: a sweep of one repository would sweep them all |
 | 2026-12-24 | `map` measured, because it asks the same check as `release`: a scratch copy of `terraform` (34985 commits) against `D:\repos`, three times each, alternated: 16.2, 4.0 and 3.3 s with the wave, 2.6, 2.8 and 3.5 s with the installed 51781a4 | the check walks the target's history once per repository outside its place; the machine was loaded, and the first run read a cold disk |
+| 2026-12-24 | 3.1: five words added to the ones that say nothing («one», «its», «own», «each», «every») | the first build gave them as reasons («6 de 29 proyectos dicen «one»»); on the live home their removal takes away two likenesses made only of them and of «place», and no other |
