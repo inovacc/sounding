@@ -186,7 +186,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 * **Done-signal:** one command answers the operator's question of 2026-11-20 about docket, lumi-browser and vagaluz.
 * **Real data:** a copy of the live index, and the three repositories under `B:\platform\inovacc`, read only.
 * **Needs the operator:** nothing.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check JOBS=2` at e3efb68, through Quilate: exit 0; 773 passed, 0 failed, 1 ignored · **Judge:** Codex at e3efb68: CLEAN
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -197,8 +197,8 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | - |
-| 4.2 | - | - | - | - |
+| 4.1 | installed eb4f411: `synergy` has no way to name repositories | `crates/synergy/src/lines.rs`, `three_sets_are_counted_alone_by_pair_and_together`: seen failing with the count broken on purpose, 7 pass; the other three there and the two of `crates/cli/src/between.rs`, not seen failing | program built from e3efb68, the live index itself, which the command only reads: docket 50413 lines = 22859 its own + 27554 also in another; lumi-browser 57984 = 35408 + 22576; vagaluz 125375 = 92793 + 32582; docket and lumi-browser 16797, docket and vagaluz 26803, lumi-browser and vagaluz 21825, the three 16046. `crates/browser/src/site.rs` of docket and lumi-browser alone: 14 in common, and `git diff --no-index --numstat` leaves 14 (307 less 293, 235 less 221) | proven |
+| 4.2 | - | none, as the item says | installed 9926569, `sounding map 'B:\'`, 2026-12-24, 11:34 to 12:45 UTC: exit 0, 44 entries, 559.9 GB; `13.9 GB` for `others`; `2.0 MB … ai-job-search-BACKUP-20260806-185037.bundle`; code without a `.git`: `cargo-target` and `enderred` as `código sin repositorio` | proven |
 
 ### Wave 5: the installer leaves a program no terminal finds
 

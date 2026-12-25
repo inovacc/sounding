@@ -156,6 +156,9 @@ harness; tell the person to open the folder in a new session when they want to s
   (`--include-copies` shows them); Organizar brings those together. It reads the index only and writes the full report
   next to it as `synergy.json`. It takes about a minute on a large index; run it in the background and report the
   groups with two or more histories first.
+- `sounding synergy --between <repo> <repo> [<repo>...]` answers how much code two or more projects have in common line
+  by line, also when no file is identical: the lines each holds alone, and those each pair and all of them share. Use it
+  when the person names the projects. `--json` gives the same.
 
 ## A question about the code of every project
 

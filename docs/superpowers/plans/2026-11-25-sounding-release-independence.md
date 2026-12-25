@@ -93,6 +93,7 @@
 - [x] Review the workflow definition and resolve the source checkout paths for the `shared/*` submodules and `inovacc-shared/github` dependency.
 - [x] Check repository secret names without reading values; `inovacc/sounding` currently has zero Actions secrets.
 - [ ] If secrets are present, dispatch a non-publishing build, inspect its raw job output, and launch the produced app before a publish tag is considered.
+  - 2026-12-25: overtaken, not run. The three secrets are there (`gh secret list`) and `release.yml` published 0.1.6, 0.1.7 and 0.1.8 (runs 47212170163, 47273091590, 47437777234).
 - [x] Do not create or push a release tag while any required secret is missing or the built app has not been launched; no tag was created because the repository has zero Actions secrets.
 
 \n

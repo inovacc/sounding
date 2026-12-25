@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:026 (RFC 3339) 2026-12-24T13:02:29Z -->
+<!-- rev:027 (RFC 3339) 2026-12-25T00:36:00Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -18,10 +18,10 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   under the destination tree and never a source;
 - `crates/project`: the projects under the home folder (`<home>\<org>\<repo>`): organizations, where a new project belongs,
   the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`), feature worktrees (`sounding feature`, `sounding worktrees`) and the branch janitor (`sounding janitor`);
-- `crates/synergy`: projects that hold the same code under other names (`sounding synergy`): a MinHash fingerprint of
+- `crates/synergy`: projects that hold the same code under other names (`sounding synergy`; `--between`, the lines a named set has in common): a MinHash fingerprint of
   each indexed repository's file contents, the pairs alike grouped; reads the index only;
 - `crates/aihost`: Sounding's plugin for Claude Code and Codex by the aihost standard
-  (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
+  (`B:\platform\inovacc-shared\specs\aihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
 - `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
