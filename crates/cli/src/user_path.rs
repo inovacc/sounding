@@ -156,13 +156,11 @@ fn read(key: &Key) -> Result<Option<Stored>> {
     };
     let ty = value.ty();
     let bytes: &[u8] = &value;
-    if !matches!(ty, Type::String | Type::ExpandString) || bytes.len() % 2 != 0 {
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !matches!(ty, Type::String | Type::ExpandString) || !odd.is_empty() {
         bail!("el PATH del registro no es un texto: no se toca");
     }
-    let mut units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect();
+    let mut units: Vec<u16> = pairs.iter().map(|b| u16::from_le_bytes(*b)).collect();
     while units.last() == Some(&0) {
         units.pop();
     }
