@@ -1246,8 +1246,12 @@ fn fetch_origin(dir: &Path) -> Option<String> {
     fetch_origin_within(dir, None)
 }
 
-/// The longest a git call that reaches a remote waits for it (B-90 a).
-const REMOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest a git call that reaches a remote waits for it, in a command that acts on one repository (B-90 a). It
+/// was 30 s until a `ls-remote` that answered in 31.9 s stopped a delivery twice (BUG-216).
+const REMOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The same in a listing, which asks many repositories and says of a slow one that it did not answer.
+const LISTING_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A Windows job object that holds one git call and every process it starts, so the whole of it can be ended at the
 /// deadline: `taskkill /T` follows parent ids and does not reach a process whose parent has gone (seen 2026-12-22:
@@ -2679,8 +2683,8 @@ pub fn worktrees(
     let facts = ask_remotes(
         std::slice::from_ref(&path),
         false,
-        |p| ask_origin(p, REMOTE_DEADLINE),
-        |p| origin_archived(p, &GhWithin(REMOTE_DEADLINE)),
+        |p| ask_origin(p, LISTING_DEADLINE),
+        |p| origin_archived(p, &GhWithin(LISTING_DEADLINE)),
     )
     .first()
     .and_then(|(_, asked, archived)| remote_facts(&repo, &base, &list, asked, *archived));
@@ -2809,8 +2813,8 @@ fn worktrees_of_many(
         ask_remotes(
             &paths,
             all,
-            |p| ask_origin(p, REMOTE_DEADLINE),
-            |p| origin_archived(p, &GhWithin(REMOTE_DEADLINE)),
+            |p| ask_origin(p, LISTING_DEADLINE),
+            |p| origin_archived(p, &GhWithin(LISTING_DEADLINE)),
         )
     };
     let no_gone = Vec::new();
@@ -3343,7 +3347,7 @@ pub fn janitor(home: Option<&Path>, repos: &[String], opts: &JanitorOpts) -> Res
             .take(30)
             .map(|j| j.repo.clone())
             .collect();
-        let asked = ask_origins(&printed, REMOTE_DEADLINE);
+        let asked = ask_origins(&printed, LISTING_DEADLINE);
         for j in with_branches.iter().take(30) {
             out.push_str(&render(j, now, false));
             for l in base_checkout_lines(&j.repo) {
