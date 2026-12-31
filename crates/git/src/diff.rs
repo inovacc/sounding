@@ -53,8 +53,8 @@ fn trim_eol(bytes: &[u8]) -> String {
     s.trim_end_matches(['\n', '\r']).to_owned()
 }
 
-/// Diff of `commit` against its first parent (the empty tree for a root
-/// commit), with renames detected.
+/// Diff of `commit` (its id, or the start of it that names one commit) against its first parent (the empty tree for a
+/// root commit), with renames detected.
 ///
 /// # Errors
 /// Fails when `path` is not a repository, `commit` is not a valid id, or an
@@ -67,7 +67,7 @@ pub fn commit_diff(path: &Path, commit: &str, limits: DiffLimits) -> Result<Comm
 /// (none for a root commit).
 ///
 /// # Errors
-/// Fails when `path` is not a repository or either id is not a commit in it.
+/// Fails when `path` is not a repository, either id is not a commit in it, or a short one names several.
 pub fn range_diff(
     path: &Path,
     base: Option<&str>,
@@ -75,9 +75,9 @@ pub fn range_diff(
     limits: DiffLimits,
 ) -> Result<CommitDiff, GitError> {
     let repo = open(path)?;
-    let c = repo.find_commit(Oid::from_str(commit)?)?;
+    let c = repo.find_commit_by_prefix(commit)?;
     let parent = match base {
-        Some(b) => Some(repo.find_commit(Oid::from_str(b)?)?),
+        Some(b) => Some(repo.find_commit_by_prefix(b)?),
         None => c.parents().next(),
     };
     let new_tree = c.tree()?;
@@ -87,7 +87,7 @@ pub fn range_diff(
     opts.context_lines(3);
     let mut diff = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(&mut opts))?;
     diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
-    let (files, files_truncated) = read_files(&diff, limits)?;
+    let (files, files_truncated) = read_files(&diff, limits, |_| true)?;
 
     Ok(CommitDiff {
         commit: c.id().to_string(),
@@ -113,7 +113,8 @@ pub fn worktree_diff(path: &Path, limits: DiffLimits) -> Result<WorktreeDiff, Gi
     let head_tree = head.as_ref().map(|c| c.tree()).transpose()?;
 
     let diff = worktree_changes(&repo, head_tree.as_ref())?;
-    let (files, files_truncated) = read_files(&diff, limits)?;
+    let workdir = repo.workdir();
+    let (files, files_truncated) = read_files(&diff, limits, |d| carried(d, workdir))?;
 
     Ok(WorktreeDiff {
         head: head.map(|c| c.id().to_string()),
@@ -179,12 +180,14 @@ fn carried(delta: &git2::DiffDelta<'_>, workdir: Option<&Path>) -> bool {
     true
 }
 
-/// A fingerprint of the uncommitted changes [`dirty_count`] counts, over the same diff: every change as its kind,
+/// A fingerprint of the uncommitted changes the snapshot counts, over the same diff: every change as its kind,
 /// its old and new relative path and the git blob hash of the file's current content, sorted, then hashed. Nothing
 /// in it depends on where the repository lives, so two copies hold the same changes exactly when it is equal.
-/// `None` when there are no changes (or no working tree); an error when a changed file cannot be read, which the
-/// caller keeps as unknown.
-pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> {
+/// `None` when there are no changes (or no working tree).
+///
+/// # Errors
+/// Fails when a changed file or the HEAD's tree cannot be read, which the caller keeps as unknown.
+pub fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> {
     if repo.is_bare() {
         return Ok(None);
     }
@@ -242,10 +245,17 @@ pub(crate) fn dirty_hash(repo: &Repository) -> Result<Option<String>, GitError> 
 
 /// Every file of `diff`, up to the limit, with its counts and hunks; the flag
 /// says whether files were left out.
-fn read_files(diff: &Diff<'_>, limits: DiffLimits) -> Result<(Vec<FileDiff>, bool), GitError> {
-    let total = diff.deltas().len();
+fn read_files(
+    diff: &Diff<'_>,
+    limits: DiffLimits,
+    keep: impl Fn(&git2::DiffDelta<'_>) -> bool,
+) -> Result<(Vec<FileDiff>, bool), GitError> {
+    let kept: Vec<usize> = (0..diff.deltas().len())
+        .filter(|&i| diff.get_delta(i).is_some_and(|d| keep(&d)))
+        .collect();
+    let total = kept.len();
     let mut files = Vec::with_capacity(total.min(limits.max_files));
-    for idx in 0..total.min(limits.max_files) {
+    for &idx in kept.iter().take(limits.max_files) {
         let Some(delta) = diff.get_delta(idx) else {
             continue;
         };
@@ -374,6 +384,10 @@ mod tests {
         ]);
         let one = commit_diff(&dir, &ids[2], DiffLimits::default()).expect("commit");
         assert_eq!(one.parent.as_deref(), Some(ids[1].as_str()));
+        // the ten characters `sounding log` prints (BUG-204)
+        let short = commit_diff(&dir, &ids[2][..10], DiffLimits::default()).expect("short id");
+        assert_eq!(short.commit, ids[2]);
+        assert!(commit_diff(&dir, "", DiffLimits::default()).is_err());
         assert_eq!(
             one.files
                 .iter()

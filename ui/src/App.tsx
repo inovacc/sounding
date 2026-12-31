@@ -5,6 +5,7 @@ import { api, errorText, REPOSITORY_FOLDERS_SAVED, type CommitDiff, type CommitI
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, HistoryIcon, MoonIcon, SearchIcon, SunIcon } from "./icons";
 import { setGroupsCollapsed } from "./repoGroupState";
+import { canonicalRank, splitCanonical, type CanonicalFolders, type Homes } from "./canonicalRepo";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WindowControls } from "./WindowControls";
 import { DiffView } from "./DiffView";
@@ -28,28 +29,17 @@ import { LUMI_CORE_VERSION } from "panel";
 // The accent stays the App collection's provisional one until it has its own mode.
 const APP = { name: "Sounding", initial: "S" };
 const PAGE = 200;
-/** Organizar's destination, the source of truth the repository list is built around. */
-const CANON_DEST = "D:\\repos";
-// The person's own organizations live under a root of their own (<root>\<org>\<repo>), canonical like D:\repos.
-// They come from the index (organize_homes), never from a list in this code (operator, 2026-11-14).
-/** org (lower case) -> the root it lives under (lower case). */
-type Homes = Map<string, string>;
-// In both roots only <root>\<org>\<repo> itself counts.
-// D:\repos\_origen holds source folders moved in to be converted (operator, 2026-11-13): copies, never canonical.
-function isCanon(r: RepositoryRow, homes: Homes): boolean {
-  const parts = r.root.toLowerCase().split("\\");
-  if (parts.length !== 4) return false;
-  const base = `${parts[0]}\\${parts[1]}`;
-  if (base === CANON_DEST.toLowerCase()) return !parts[2].startsWith("_");
-  return homes.get(parts[2]) === base;
-}
+// The canonical folders are the two saved in Configuración and the organizations' own homes (canonicalRepo.ts). The
+// homes come from the index (organize_homes), never from a list in this code (operator, 2026-11-14).
+const NO_FOLDERS: CanonicalFolders = { repositories: null, workspace: null };
 /** One project however many folders hold it: its origin, else its first commit. */
 function projectKey(r: RepositoryRow): string | null {
   return r.origin_key ?? (r.root_commit ? `root:${r.root_commit}` : null);
 }
 /** Operator, 2026-11-13 ("repos repetidos en más de un lugar"): one row per project, the canonical folder first
  * (else the one with most commits), the other folders as its copies. */
-function oneRowPerProject(rows: RepositoryRow[], homes: Homes): { rows: RepositoryRow[]; copies: Map<number, RepositoryRow[]> } {
+function oneRowPerProject(rows: RepositoryRow[], folders: CanonicalFolders, homes: Homes): { rows: RepositoryRow[]; copies: Map<number, RepositoryRow[]> } {
+  const rank = (r: RepositoryRow) => canonicalRank(r.root, folders, homes) ?? 2;
   const byKey = new Map<string, RepositoryRow[]>();
   const alone: RepositoryRow[] = [];
   for (const r of rows) {
@@ -60,7 +50,7 @@ function oneRowPerProject(rows: RepositoryRow[], homes: Homes): { rows: Reposito
   const copies = new Map<number, RepositoryRow[]>();
   const firsts: RepositoryRow[] = [...alone];
   for (const same of byKey.values()) {
-    same.sort((a, b) => Number(isCanon(b, homes)) - Number(isCanon(a, homes)) || b.commits - a.commits || a.root.localeCompare(b.root, "es"));
+    same.sort((a, b) => rank(a) - rank(b) || b.commits - a.commits || a.root.localeCompare(b.root, "es"));
     const [first, ...rest] = same;
     firsts.push(first);
     if (rest.length > 0) copies.set(first.id, rest);
@@ -151,6 +141,12 @@ export function App() {
   const [repos, setRepos] = useState<RepositoryRow[] | null>(null);
   const [homes, setHomes] = useState<Homes>(() => new Map());
   const [reposError, setReposError] = useState<string | null>(null);
+  // Null until the saved folders are read: «none set» is only said of folders that were read.
+  const [savedFolders, setSavedFolders] = useState<CanonicalFolders | null>(null);
+  const [foldersError, setFoldersError] = useState<string | null>(null);
+  const folders = savedFolders ?? NO_FOLDERS;
+  /** The folder the list's texts name; null when neither is set. */
+  const canonFolder = folders.repositories || folders.workspace || null;
   const [indexPath, setIndexPath] = useState("");
   const [repoId, setRepoId] = useState<number | null>(null);
   const [commits, setCommits] = useState<CommitInfo[]>([]);
@@ -200,12 +196,12 @@ export function App() {
   // "Nueva conversación" and Lumi's /new command (H-081) start the same empty conversation.
   const newLumiConversation = () => { sessionStorage.setItem("sounding.lumi.conversation-id", crypto.randomUUID()); window.dispatchEvent(new Event("sounding:lumi-new")); setAgentSteps([]); setLumiConversation((n) => n + 1); };
   const [lumiPrompt, setLumiPrompt] = useState<string | null>(null);
-  // Operator, 2026-11-13: D:\repos is the source of truth, so the list shows it first: one entry per project under
-  // D:\repos\<org>\<repo>, with the source folders it was organized from listed under it as copies. A source with no
-  // entry in D:\repos yet is listed apart as pending. Copies match their entry by origin, else by first commit.
+  // Operator, 2026-11-13: the saved folders of repositories are the source of truth, so the list shows them first: one
+  // entry per project under <folder>\<org>\<repo>, with the source folders it was organized from listed under it as
+  // copies. A source with no entry there yet is listed apart as pending. Copies match their entry by origin, else by
+  // first commit.
   const canonical = useMemo(() => {
-    // D:\repos\_origen holds source folders moved in to be converted (operator, 2026-11-13): copies, never canonical.
-    const canon = (repos ?? []).filter((r) => isCanon(r, homes));
+    const { canon, others } = splitCanonical(repos ?? [], (r) => canonicalRank(r.root, folders, homes), projectKey);
     const byKey = new Map<string, RepositoryRow>();
     for (const r of canon) {
       const k = projectKey(r);
@@ -213,8 +209,7 @@ export function App() {
     }
     const copies = new Map<number, RepositoryRow[]>();
     const pending: RepositoryRow[] = [];
-    for (const r of repos ?? []) {
-      if (isCanon(r, homes)) continue;
+    for (const r of others) {
       const k = projectKey(r);
       const home = k ? byKey.get(k) : undefined;
       if (home) copies.set(home.id, [...(copies.get(home.id) ?? []), r]);
@@ -229,11 +224,11 @@ export function App() {
       .map(([org, rows]) => ({ org, repos: rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es")) }))
       .sort((a, b) => a.org.localeCompare(b.org, "es"));
     // A project with no entry in a canonical root yet still shows once, its other folders as copies.
-    const loose = oneRowPerProject(pending, homes);
+    const loose = oneRowPerProject(pending, folders, homes);
     loose.copies.forEach((v, k) => copies.set(k, v));
     loose.rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es"));
     return { groups, copies, pending: loose.rows, count: canon.length };
-  }, [repos, homes]);
+  }, [repos, folders, homes]);
   const [openCopies, setOpenCopies] = useState<Record<number, boolean>>({});
   /** The "ver copias" toggle and, when open, the project's other folders. */
   const copiesOf = (r: RepositoryRow, copies: RepositoryRow[]) => {
@@ -289,16 +284,16 @@ export function App() {
     const copies = new Map<number, RepositoryRow[]>();
     const organizations = [...groups.entries()]
       .map(([key, group]) => {
-        const one = oneRowPerProject(group.repos, homes);
+        const one = oneRowPerProject(group.repos, folders, homes);
         one.copies.forEach((v, k) => copies.set(k, v));
         return { key, owner: group.owner, repos: one.rows.sort((a, b) => (githubRemoteByRepo.get(a.id)?.name ?? "").localeCompare(githubRemoteByRepo.get(b.id)?.name ?? "", "es")) };
       })
       .sort((a, b) => a.owner.localeCompare(b.owner, "es"));
-    const loose = oneRowPerProject(withoutRemote, homes);
+    const loose = oneRowPerProject(withoutRemote, folders, homes);
     loose.copies.forEach((v, k) => copies.set(k, v));
     loose.rows.sort((a, b) => repoName(a.root).localeCompare(repoName(b.root), "es"));
     return { organizations, withoutRemote: loose.rows, copies };
-  }, [repos, githubRemoteByRepo, homes]);
+  }, [repos, githubRemoteByRepo, folders, homes]);
   const allRepoGroupKeys = [
     ...canonical.groups.map((group) => `canon:${group.org}`),
     ...(canonical.pending.length > 0 ? ["canon:pending"] : []),
@@ -424,6 +419,17 @@ export function App() {
     void api.organizeHomes().then(
       (rows) => setHomes(new Map(rows.map(([org, root]) => [org.toLowerCase(), root.toLowerCase().replace(/[\\/]+$/, "")]))),
       () => setHomes(new Map()),
+    );
+    // Read with the list too, so folders saved in Configuración decide the canonical copy at once.
+    void api.repositoryFolders().then(
+      (f) => {
+        setSavedFolders(f);
+        setFoldersError(null);
+      },
+      (e) => {
+        setSavedFolders(null);
+        setFoldersError(errorText(e));
+      },
     );
     return api.repositories().then(
       (rows) => {
@@ -941,8 +947,13 @@ export function App() {
             <div className="t-body-sm muted empty">El índice está vacío. Pulsa «Añadir carpeta» y elige una carpeta con repositorios git; se leen sin modificarlos.</div>
           )}
           <div className="repo-list">
-            {repoView === "repositories" && repos && repos.length > 0 && canonical.count === 0 && (
-              <div className="t-body-sm muted empty">{CANON_DEST} todavía no está en el índice: añádelo con «Añadir carpeta» (o pídeselo a Lumi) y la lista se ordena por él, con cada carpeta de origen debajo de su repositorio.</div>
+            {repoView === "repositories" && foldersError && <div className="t-body-sm err">No se pudo leer las carpetas de repositorios: {foldersError}</div>}
+            {repoView === "repositories" && repos && repos.length > 0 && canonical.count === 0 && savedFolders && (
+              <div className="t-body-sm muted empty">
+                {canonFolder
+                  ? `${canonFolder} todavía no está en el índice: añádelo con «Añadir carpeta» (o pídeselo a Lumi) y la lista se ordena por él, con cada carpeta de origen debajo de su repositorio.`
+                  : "No hay ninguna carpeta de repositorios fijada: fíjala en Configuración, «Carpetas de repositorios», y la lista se ordena por ella, con cada carpeta de origen debajo de su repositorio."}
+              </div>
             )}
             {repoView === "repositories" && canonical.count > 0 ? (
               <>
@@ -982,9 +993,9 @@ export function App() {
                   const collapsed = collapsedGroups["canon:pending"] ?? true;
                   return (
                     <section className="repo-group" key="canon:pending">
-                      <button className="repo-group-toggle" type="button" aria-expanded={!collapsed} title={`Carpetas de origen sin repositorio en ${CANON_DEST} todavía`} onClick={() => setCollapsedGroups((state) => ({ ...state, "canon:pending": !collapsed }))}>
+                      <button className="repo-group-toggle" type="button" aria-expanded={!collapsed} title={canonFolder ? `Carpetas de origen sin repositorio en ${canonFolder} todavía` : "No hay ninguna carpeta de repositorios fijada: fíjala en Configuración, «Carpetas de repositorios»"} onClick={() => setCollapsedGroups((state) => ({ ...state, "canon:pending": !collapsed }))}>
                         <span className={`repo-group-chevron${collapsed ? " collapsed" : ""}`} aria-hidden="true"><ChevronDownIcon size={14} /></span>
-                        <span className="repo-group-name">Pendiente: fuera de {CANON_DEST}</span>
+                        <span className="repo-group-name">{canonFolder ? `Pendiente: fuera de ${canonFolder}` : "Pendiente: sin carpeta de repositorios fijada (Configuración, «Carpetas de repositorios»)"}</span>
                         <span className="repo-group-count">{canonical.pending.length}</span>
                       </button>
                       {!collapsed && canonical.pending.map((r) => (

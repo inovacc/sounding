@@ -29,7 +29,10 @@ pub(crate) struct Seal {
 
 impl Seal {
     pub(crate) fn new(key: [u8; 32]) -> Seal {
-        Seal { cipher: XChaCha20Poly1305::new(&key.into()), key }
+        Seal {
+            cipher: XChaCha20Poly1305::new(&key.into()),
+            key,
+        }
     }
 
     pub(crate) fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, EvidenceError> {
@@ -52,11 +55,16 @@ impl Seal {
         let (nonce, ct) = sealed.split_at(NONCE);
         self.cipher
             .decrypt(XNonce::from_slice(nonce), ct)
-            .map_err(|_| EvidenceError::Seal("no se pudo descifrar: otra clave o el dato cambió".into()))
+            .map_err(|_| {
+                EvidenceError::Seal("no se pudo descifrar: otra clave o el dato cambió".into())
+            })
     }
 
     pub(crate) fn seal_text(&self, plain: &str) -> Result<String, EvidenceError> {
-        Ok(format!("{TEXT_PREFIX}{}", hex(&self.seal(plain.as_bytes())?)))
+        Ok(format!(
+            "{TEXT_PREFIX}{}",
+            hex(&self.seal(plain.as_bytes())?)
+        ))
     }
 
     /// A sealed text opened; a text from before the store was sealed is returned as it is.
@@ -64,13 +72,16 @@ impl Seal {
         let Some(h) = stored.strip_prefix(TEXT_PREFIX) else {
             return Ok(stored.to_owned());
         };
-        let bytes = unhex(h).ok_or_else(|| EvidenceError::Seal("texto cifrado mal formado".into()))?;
-        String::from_utf8(self.open(&bytes)?).map_err(|_| EvidenceError::Seal("texto descifrado no es UTF-8".into()))
+        let bytes =
+            unhex(h).ok_or_else(|| EvidenceError::Seal("texto cifrado mal formado".into()))?;
+        String::from_utf8(self.open(&bytes)?)
+            .map_err(|_| EvidenceError::Seal("texto descifrado no es UTF-8".into()))
     }
 
     /// The keyed fingerprint of `source` and `locator`, the store's way to find the same item again.
     pub(crate) fn locator_mac(&self, source: &str, locator: &str) -> String {
-        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("HMAC takes a 32-byte key");
+        let mut m =
+            <Hmac<Sha256> as Mac>::new_from_slice(&self.key).expect("HMAC takes a 32-byte key");
         m.update(source.as_bytes());
         m.update(&[0]);
         m.update(locator.as_bytes());
@@ -101,12 +112,15 @@ pub(crate) fn new_key() -> Result<[u8; 32], EvidenceError> {
 
 /// The key of the store `store_id` in the Credential Manager: `Ok(None)` when there is none.
 pub(crate) fn os_key(store_id: &str) -> Result<Option<[u8; 32]>, EvidenceError> {
-    let entry = keyring::Entry::new(KEY_SERVICE, store_id).map_err(|e| EvidenceError::Seal(e.to_string()))?;
+    let entry = keyring::Entry::new(KEY_SERVICE, store_id)
+        .map_err(|e| EvidenceError::Seal(e.to_string()))?;
     match entry.get_password() {
         Ok(h) => {
-            let bytes = unhex(&h).ok_or_else(|| EvidenceError::Seal("la clave guardada está mal formada".into()))?;
-            let key: [u8; 32] =
-                bytes.try_into().map_err(|_| EvidenceError::Seal("la clave guardada no mide 32 bytes".into()))?;
+            let bytes = unhex(&h)
+                .ok_or_else(|| EvidenceError::Seal("la clave guardada está mal formada".into()))?;
+            let key: [u8; 32] = bytes
+                .try_into()
+                .map_err(|_| EvidenceError::Seal("la clave guardada no mide 32 bytes".into()))?;
             Ok(Some(key))
         }
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -128,5 +142,8 @@ fn unhex(h: &str) -> Option<Vec<u8>> {
     if !h.len().is_multiple_of(2) {
         return None;
     }
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect()
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok())
+        .collect()
 }

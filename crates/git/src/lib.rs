@@ -6,20 +6,24 @@
 //! so a path outside an authorized root is never reached by walking upward.
 
 mod diff;
+pub mod reftable;
 mod search;
 
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-pub use diff::{DiffLimits, commit_diff, range_diff, worktree_diff};
+pub use diff::{DiffLimits, commit_diff, dirty_hash, range_diff, worktree_diff};
 use domain::origin::without_credentials;
 use domain::{
     CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo, Unreadable, UnreadableState,
 };
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
+use github::git::hash::HashAlgo;
 pub use search::{
-    Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
+    BlobText, Location, PatternReport, SearchLimits, SearchReport, SearchRequest, read_texts,
+    search_literals,
 };
 
 // libgit2 exposes owner validation as a process-wide option, not a per-repository
@@ -162,6 +166,18 @@ pub fn diagnose(root: &Path) -> Unreadable {
             root.join(target)
         };
         if !target.is_dir() {
+            if let Some(repository) = moved_with_repository(root, &target) {
+                // Sounding repairs nothing: it names the command that does (BUG-7)
+                return out(
+                    UnreadableState::BrokenGitfile,
+                    &format!(
+                        "linked worktree whose repository moved with it: git -C {} worktree repair {}",
+                        repository.display(),
+                        root.display()
+                    ),
+                    0,
+                );
+            }
             return out(
                 UnreadableState::BrokenGitfile,
                 "the .git file points to a gitdir that is gone",
@@ -205,10 +221,73 @@ pub fn diagnose(root: &Path) -> Unreadable {
     } else {
         out(
             UnreadableState::BrokenRefs,
-            "objects exist but HEAD does not resolve",
+            "objects exist but HEAD, or the history under it, cannot be read",
             objects,
         )
     }
+}
+
+/// The components of `path` as text, for a comparison that does not depend on which slash was written: a `.git`
+/// file holds forward slashes on Windows while the disk gives backslashes. Without case on Windows.
+fn parts(path: &Path) -> Vec<String> {
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| {
+            let text = c.as_os_str().to_string_lossy();
+            if cfg!(windows) {
+                text.to_lowercase()
+            } else {
+                text.into_owned()
+            }
+        })
+        .collect()
+}
+
+/// For a linked worktree at `root` whose `.git` file names `old_gitdir`, a folder that is gone: the repository it
+/// belongs to, when that repository moved together with the worktree (the folder that held both was renamed or
+/// moved). `old_gitdir` must end in `.git`, `worktrees`, `<name>`. Each folder above `root` is tried with each ending
+/// of `old_gitdir` that starts at or above its `.git`; a folder found that way counts only when its own `gitdir`
+/// file, with the old beginning swapped for the folder tried, names this worktree's `.git` file, so a record of the
+/// same name in another repository is never taken. Returns the repository's working folder. Reads only.
+fn moved_with_repository(root: &Path, old_gitdir: &Path) -> Option<PathBuf> {
+    let old: Vec<Component<'_>> = old_gitdir.components().collect();
+    let is = |c: &Component<'_>, name: &str| matches!(c, Component::Normal(s) if s.to_str() == Some(name));
+    let [.., dot_git, worktrees, Component::Normal(_)] = old.as_slice() else {
+        return None;
+    };
+    if !(is(dot_git, ".git") && is(worktrees, "worktrees")) {
+        return None;
+    }
+    // where `.git` is in `old`
+    let dot_git_at = old.len().checked_sub(3)?;
+    let own_gitfile = parts(&root.join(".git"));
+    for above in root.ancestors().skip(1) {
+        let new_prefix = parts(above);
+        // the ending tried grows to the left: `.git/worktrees/<name>`, then `<repo>/.git/worktrees/<name>`, ...
+        for start in (0..=dot_git_at).rev() {
+            let (old_prefix, ending) = old.split_at(start);
+            if !matches!(ending.first(), Some(Component::Normal(_))) {
+                // a drive or the root: no folder below `above` is named by it, nor by anything longer
+                break;
+            }
+            let candidate = above.join(ending.iter().collect::<PathBuf>());
+            let Ok(recorded) = fs::read_to_string(candidate.join("gitdir")) else {
+                continue;
+            };
+            let recorded = parts(Path::new(recorded.trim()));
+            let old_prefix = parts(&old_prefix.iter().collect::<PathBuf>());
+            let Some(rest) = recorded.strip_prefix(old_prefix.as_slice()) else {
+                continue;
+            };
+            if new_prefix.iter().chain(rest).eq(own_gitfile.iter()) {
+                // the folders of the ending before its `.git`: none when `above` is the repository itself
+                let mut repository = above.to_path_buf();
+                repository.extend(ending.iter().take(dot_git_at.saturating_sub(start)));
+                return Some(repository);
+            }
+        }
+    }
+    None
 }
 
 /// Objects in an object database, loose or packed, counted up to a cap (a pack counts as one).
@@ -572,12 +651,23 @@ fn is_searchable_text(path: &str) -> bool {
 }
 
 /// Reads HEAD, references, the HEAD tree's files and up to
-/// `limits.max_commits` commits reachable from HEAD.
+/// `limits.max_commits` commits reachable from HEAD. A repository whose refs are
+/// a reftable is read through [`reftable`]; its changes and stashes are unknown.
 ///
 /// # Errors
 /// Fails when `path` is not a repository or its object database cannot be read.
 pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitError> {
-    let mut repo = open(path)?;
+    let mut repo = match open(path) {
+        Ok(repo) => repo,
+        Err(refused) => {
+            // libgit2 cannot open a reftable repository; libgit2 and this crate's ids are SHA-1
+            let root = canonical_root(path)?;
+            return match reftable::open(&root).filter(|r| r.odb.algo == HashAlgo::Sha1) {
+                Some(repo) => reftable::snapshot(&repo, root, limits),
+                None => Err(refused),
+            };
+        }
+    };
     // a gitdir opened directly whose config says `bare = false` (or says nothing, as git's test fixtures `simple.git`
     // and gitea's `repo_external_tracker.git` do) gets its parent as a working tree from libgit2; the repository is
     // the folder itself, never the folder that holds it (2026-11-14, .scripts/83-D: `cli\git\fixtures`, `org26`)
@@ -602,10 +692,12 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
     };
 
     let refs = read_refs(&repo)?;
+    let mut cut_count = 0;
     let (files, commits, commits_truncated) = match &head {
         Some(id) => {
             let oid = Oid::from_str(id)?;
-            let (commits, truncated) = read_commits(&repo, limits.max_commits)?;
+            let (commits, truncated, cut) = read_history(&repo, oid, limits.max_commits)?;
+            cut_count = cut;
             (read_files(&repo, oid)?, commits, truncated)
         }
         None => (Vec::new(), Vec::new(), false),
@@ -623,10 +715,11 @@ pub fn snapshot(path: &Path, limits: ScanLimits) -> Result<RepoSnapshot, GitErro
         // keeps it unknown instead of calling the copy clean.
         dirty_count: diff::dirty_count(&repo).ok(),
         dirty_hash: diff::dirty_hash(&repo).ok().flatten(),
-        stashes: read_stashes(&mut repo)?,
+        stashes: Some(read_stashes(&mut repo)?),
         linked_worktree: repo.is_worktree(),
         commits,
         commits_truncated,
+        cut_points: cut_count,
     })
 }
 
@@ -699,6 +792,139 @@ fn read_refs(repo: &Repository) -> Result<Vec<RefInfo>, GitError> {
     Ok(out)
 }
 
+/// The commits from HEAD (at most `max`), whether the list stops before the root, and at how many commits the history
+/// stops at a parent that is not there. libgit2's walk fails at such a parent; only then is the history read by a walk
+/// of our own, so a whole history pays nothing for it.
+fn read_history(
+    repo: &Repository,
+    head: Oid,
+    max: usize,
+) -> Result<(Vec<CommitInfo>, bool, usize), GitError> {
+    match read_commits(repo, max) {
+        Ok((commits, truncated)) => Ok((commits, truncated, 0)),
+        Err(GitError::Git(e)) if e.code() == ErrorCode::NotFound => Ok((
+            read_cut_commits(repo, head, max)?,
+            true,
+            cut_points(repo, &[head])?.len(),
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// The commits reachable from `head` through the parents that are there, newest first by committer time (ties by id),
+/// each once, at most `max`.
+///
+/// # Errors
+/// Fails when `head` is not there, or a commit cannot be read for any other reason than being missing.
+fn read_cut_commits(repo: &Repository, head: Oid, max: usize) -> Result<Vec<CommitInfo>, GitError> {
+    let boundary: HashSet<Oid> = shallow_boundary(repo).into_iter().collect();
+    let first = repo.find_commit(head)?;
+    let mut seen = HashSet::from([head]);
+    let mut queue = BinaryHeap::from([(first.committer().when().seconds(), head)]);
+    let mut waiting = HashMap::from([(head, first)]);
+    let mut out = Vec::new();
+    while out.len() < max {
+        let Some((_, id)) = queue.pop() else { break };
+        let Some(commit) = waiting.remove(&id) else {
+            continue;
+        };
+        out.push(commit_info(&commit));
+        if boundary.contains(&id) {
+            continue;
+        }
+        for parent in commit.parent_ids() {
+            if seen.insert(parent)
+                && let Some(found) = present(repo, parent)?
+            {
+                queue.push((found.committer().when().seconds(), parent));
+                waiting.insert(parent, found);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The commit `id`, or `None` when it is not in the repository.
+fn present(repo: &Repository, id: Oid) -> Result<Option<git2::Commit<'_>>, GitError> {
+    match repo.find_commit(id) {
+        Ok(commit) => Ok(Some(commit)),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The commits where a shallow repository's history is marked to stop: the `shallow` file of its common git directory.
+#[must_use]
+pub fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
+    fs::read_to_string(repo.commondir().join("shallow"))
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| Oid::from_str(l.trim()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The commits at which the history under `tips` stops without git's mark: each commit reachable from them that names
+/// a parent that is not in the repository. A boundary of a shallow clone is marked, so it is not one of them. Sorted,
+/// each once. A tip that is not there reaches nothing.
+///
+/// # Errors
+/// Fails when a commit cannot be read for any other reason than being missing.
+pub fn cut_points(repo: &Repository, tips: &[Oid]) -> Result<Vec<Oid>, GitError> {
+    let boundary: HashSet<Oid> = shallow_boundary(repo).into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut missing = HashSet::new();
+    let mut stack = Vec::new();
+    for tip in tips {
+        if seen.insert(*tip) {
+            match present(repo, *tip)? {
+                Some(commit) => stack.push(commit),
+                None => {
+                    missing.insert(*tip);
+                }
+            }
+        }
+    }
+    let mut cut = Vec::new();
+    while let Some(commit) = stack.pop() {
+        // libgit2 gives a marked boundary no parents, except in a linked worktree, where it does not read the mark
+        if boundary.contains(&commit.id()) {
+            continue;
+        }
+        let mut lacks = false;
+        for parent in commit.parent_ids() {
+            if seen.insert(parent) {
+                match present(repo, parent)? {
+                    Some(found) => stack.push(found),
+                    None => {
+                        missing.insert(parent);
+                    }
+                }
+            }
+            lacks |= missing.contains(&parent);
+        }
+        if lacks {
+            cut.push(commit.id());
+        }
+    }
+    cut.sort_unstable();
+    Ok(cut)
+}
+
+fn commit_info(c: &git2::Commit<'_>) -> CommitInfo {
+    let author = c.author();
+    CommitInfo {
+        id: c.id().to_string(),
+        parents: c.parent_ids().map(|p| p.to_string()).collect(),
+        author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
+        author_email: String::from_utf8_lossy(author.email_bytes()).into_owned(),
+        author_time: author.when().seconds(),
+        committer_time: c.committer().when().seconds(),
+        summary: String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned(),
+    }
+}
+
 fn read_commits(repo: &Repository, max: usize) -> Result<(Vec<CommitInfo>, bool), GitError> {
     let mut walk = repo.revwalk()?;
     walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
@@ -708,17 +934,7 @@ fn read_commits(repo: &Repository, max: usize) -> Result<(Vec<CommitInfo>, bool)
         if out.len() == max {
             return Ok((out, true));
         }
-        let c = repo.find_commit(oid?)?;
-        let author = c.author();
-        out.push(CommitInfo {
-            id: c.id().to_string(),
-            parents: c.parent_ids().map(|p| p.to_string()).collect(),
-            author_name: String::from_utf8_lossy(author.name_bytes()).into_owned(),
-            author_email: String::from_utf8_lossy(author.email_bytes()).into_owned(),
-            author_time: author.when().seconds(),
-            committer_time: c.committer().when().seconds(),
-            summary: String::from_utf8_lossy(c.summary_bytes().unwrap_or_default()).into_owned(),
-        });
+        out.push(commit_info(&repo.find_commit(oid?)?));
     }
     Ok((out, false))
 }
@@ -920,14 +1136,11 @@ mod tests {
             Some(status.files.len() as u32),
             "the count is what `sounding status` lists"
         );
-        assert_eq!(snap.stash_count(), 1);
-        assert_eq!(snap.stashes[0].index, 0);
-        assert!(
-            snap.stashes[0].message.contains("wip one"),
-            "{:?}",
-            snap.stashes[0]
-        );
-        assert_eq!(snap.stashes[0].oid.len(), 40);
+        assert_eq!(snap.stash_count(), Some(1));
+        let stashes = snap.stashes.as_deref().expect("stashes");
+        assert_eq!(stashes[0].index, 0);
+        assert!(stashes[0].message.contains("wip one"), "{:?}", stashes[0]);
+        assert_eq!(stashes[0].oid.len(), 40);
         assert_eq!(
             dot_git_bytes(&dir),
             before,
@@ -970,7 +1183,7 @@ mod tests {
         let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
         assert_eq!(snap.origin, None);
         assert_eq!(snap.dirty_count, Some(0));
-        assert_eq!(snap.stash_count(), 0);
+        assert_eq!(snap.stash_count(), Some(0));
         assert!(snap.root_commit.is_some());
         let _ = fs::remove_dir_all(dir);
     }
@@ -991,6 +1204,107 @@ mod tests {
         );
         let whole = snapshot(&dir, ScanLimits::default()).expect("snapshot");
         assert!(whole.root_commit.is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Removes the loose object `id`; git writes them read-only.
+    fn remove_object(dir: &Path, id: &str) {
+        let path = dir
+            .join(".git")
+            .join("objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        let mut perm = fs::metadata(&path).expect("meta").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        fs::set_permissions(&path, perm).expect("perm");
+        fs::remove_file(path).expect("remove object");
+    }
+
+    fn three_commits(name: &str) -> (PathBuf, Vec<String>) {
+        let dir = scratch(name);
+        let repo = Repository::init(&dir).expect("init");
+        let ids = (0..3)
+            .map(|n| {
+                fs::write(dir.join("a.txt"), format!("{n}\n")).expect("write");
+                commit_all(&repo, "step")
+            })
+            .collect();
+        (dir, ids)
+    }
+
+    #[test]
+    fn a_history_cut_without_a_mark_is_read_down_to_the_cut() {
+        let (dir, ids) = three_commits("unmarked");
+        remove_object(&dir, &ids[0]);
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        let read: Vec<&str> = snap.commits.iter().map(|c| c.id.as_str()).collect();
+        // the three share a second or not: the child is always reached before its parent
+        assert_eq!(read, [ids[2].as_str(), ids[1].as_str()]);
+        assert_eq!(snap.cut_points, 1);
+        assert!(snap.commits_truncated);
+        assert_eq!(snap.root_commit, None);
+
+        let limited = snapshot(&dir, ScanLimits { max_commits: 1 }).expect("snapshot");
+        assert_eq!(limited.commits.len(), 1);
+        assert_eq!(limited.cut_points, 1, "counted beyond the limit");
+        assert!(limited.commits_truncated);
+
+        remove_object(&dir, &ids[2]);
+        assert!(
+            snapshot(&dir, ScanLimits::default()).is_err(),
+            "HEAD's own commit is missing"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_merge_with_one_parent_missing_follows_the_other() {
+        let (dir, ids) = three_commits("merge-cut");
+        let repo = Repository::open(&dir).expect("open");
+        let tree = repo
+            .find_commit(Oid::from_str(&ids[2]).expect("oid"))
+            .and_then(|c| c.tree())
+            .expect("tree");
+        let gone = repo
+            .commit(None, &sig(), &sig(), "gone", &tree, &[])
+            .expect("gone");
+        let kept = repo
+            .find_commit(Oid::from_str(&ids[2]).expect("oid"))
+            .expect("kept");
+        let side = repo.find_commit(gone).expect("side");
+        let merge = repo
+            .commit(
+                Some("HEAD"),
+                &sig(),
+                &sig(),
+                "merge",
+                &tree,
+                &[&kept, &side],
+            )
+            .expect("merge");
+        drop((side, kept, tree));
+        drop(repo);
+        remove_object(&dir, &gone.to_string());
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.commits.len(), 4, "the merge and the three under it");
+        assert_eq!(snap.cut_points, 1);
+        let repo = Repository::open(&dir).expect("open");
+        assert_eq!(cut_points(&repo, &[merge]).expect("cut"), [merge]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_marked_shallow_history_has_no_cut_points() {
+        let (dir, ids) = three_commits("marked");
+        fs::write(dir.join(".git").join("shallow"), format!("{}\n", ids[1])).expect("shallow");
+        remove_object(&dir, &ids[0]);
+        let snap = snapshot(&dir, ScanLimits::default()).expect("snapshot");
+        assert_eq!(snap.cut_points, 0);
+        assert_eq!(snap.commits.len(), 2);
+        let repo = Repository::open(&dir).expect("open");
+        let head = Oid::from_str(&ids[2]).expect("oid");
+        assert!(cut_points(&repo, &[head]).expect("cut").is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1301,6 +1615,79 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// BUG-7: the folder that holds a repository and its linked worktree is renamed, so the worktree's `.git` file
+    /// names a gitdir that is gone while the repository is beside it as before.
+    #[test]
+    fn a_linked_worktree_whose_repository_moved_with_it_is_named_with_its_repair() {
+        let base = scratch("moved-together");
+        let (old, new) = (base.join("old"), base.join("new"));
+        let main = old.join("m");
+        fs::create_dir_all(&main).expect("mkdir");
+        let repo = Repository::init(&main).expect("init");
+        fs::write(main.join("a.txt"), "one\n").expect("write");
+        commit_all(&repo, "root");
+        repo.worktree("w", &old.join("w"), None).expect("worktree");
+        drop(repo);
+        fs::rename(&old, &new).expect("rename");
+
+        let (main, linked) = (new.join("m"), new.join("w"));
+        let u = diagnose(&linked);
+        assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        assert_eq!(
+            u.detail,
+            format!(
+                "linked worktree whose repository moved with it: git -C {} worktree repair {}",
+                main.display(),
+                linked.display()
+            )
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-7: a folder above the worktree holds a repository with a worktree record of the same name, which names
+    /// another folder: it is not this worktree's repository, and the detail stays the plain one.
+    #[test]
+    fn a_same_named_worktree_record_of_another_repository_is_not_taken() {
+        let base = scratch("moved-other");
+        let (old, new) = (base.join("old"), base.join("new"));
+        let linked = new.join("w");
+        fs::create_dir_all(&linked).expect("mkdir");
+        let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        fs::write(
+            linked.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                slashes(&old.join("m").join(".git").join("worktrees").join("w"))
+            ),
+        )
+        .expect("gitfile");
+        // `new/m` has a record named `w`, of a worktree that was at `old/elsewhere/w`
+        let record = new.join("m").join(".git").join("worktrees").join("w");
+        fs::create_dir_all(&record).expect("mkdir");
+        fs::write(
+            record.join("gitdir"),
+            format!(
+                "{}\n",
+                slashes(&old.join("elsewhere").join("w").join(".git"))
+            ),
+        )
+        .expect("gitdir");
+
+        let u = diagnose(&linked);
+        assert_eq!(u.state, UnreadableState::BrokenGitfile, "{u:?}");
+        assert_eq!(u.detail, "the .git file points to a gitdir that is gone");
+
+        // the same record naming this worktree's `.git` file as it was before the move is taken
+        fs::write(
+            record.join("gitdir"),
+            format!("{}\n", slashes(&old.join("w").join(".git"))),
+        )
+        .expect("gitdir");
+        let u = diagnose(&linked);
+        assert!(u.detail.contains("worktree repair"), "{u:?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn every_unreadable_shape_found_on_f_gets_a_state_not_unknown() {
         let dir = scratch("shapes");
@@ -1527,6 +1914,19 @@ mod tests {
         commit_all(&Repository::open(&sub).expect("open"), "sub two");
         assert_eq!(count(), 1, "a moved submodule is a change of the parent");
         assert!(hash().is_some());
+        let _ = fs::remove_dir_all(parent.parent().expect("above"));
+    }
+
+    #[test]
+    fn worktree_diff_leaves_out_a_submodule_at_its_recorded_commit_with_a_change_of_its_own() {
+        let (parent, sub) = with_submodule("status-sub");
+        fs::write(sub.join("s.txt"), "changed\n").expect("write");
+        let listed = diff::worktree_diff(&parent, diff::DiffLimits::default()).expect("diff");
+        let paths: Vec<&str> = listed.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(
+            paths.is_empty(),
+            "the change is the submodule's own, listed: {paths:?}"
+        );
         let _ = fs::remove_dir_all(parent.parent().expect("above"));
     }
 

@@ -92,4 +92,7 @@ pub struct Report {
     pub nested: Vec<Nested>,
     pub possible_forks: Vec<PossibleFork>,
     pub unclassified: Vec<Unclassified>,
+    /// Index rows left out because their folder no longer exists (see `folder_is_gone`): they take no part in
+    /// anything above. Zero when the caller did not look at the disk.
+    pub gone_rows: usize,
 }

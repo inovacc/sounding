@@ -1,14 +1,15 @@
 //! Destinations whose refs are stored as `extensions.refstorage = reftable`. libgit2 cannot open such a repository, so
 //! the `github` crate (a port of git's reftable backend) reads its refs and objects and writes the refs Organizar adds.
 //!
-//! What it does: [`open`] finds out that a target is one (libgit2 failed and the crate opens it as reftable; any other
-//! failure stays libgit2's), [`import`] copies into the target's object store the objects a branch needs that the target
+//! What it does: [`open`] (from `git::reftable`, with [`refs`]) finds out that a target is one (libgit2 failed and the
+//! crate opens it as reftable; any other failure stays libgit2's), [`import`] copies into the target's object store the objects a branch needs that the target
 //! lacks (reachable from the branch tip, stopping at what the target already has) and creates each ref create-only.
 //! What it does not do: write a reflog (the crate has no log blocks: git shows no history for a ref added here), move or
 //! delete a ref, and bring uncommitted work (`wip`) or tags.
 
-use std::path::Path;
+use std::collections::HashSet;
 
+pub(crate) use git::reftable::{open, refs};
 use git2::{Oid, Repository as Git2};
 use github::git::hash::{HashAlgo, ObjectId};
 use github::git::object::ObjectType;
@@ -18,40 +19,9 @@ use github::git::refs::RefCreateError;
 use github::git::repository::Repository;
 use github::git::revision::Pool;
 
-/// The crate's view of the repository at `path` when it stores its refs as reftable; `None` for anything else (a
-/// repository libgit2 can open, a folder that is not a repository, a damaged one).
-pub(crate) fn open(path: &Path) -> Option<Repository> {
-    let dotgit = path.join(".git");
-    let git_dir = if dotgit.is_dir() {
-        dotgit
-    } else {
-        path.to_path_buf()
-    };
-    Repository::open(&git_dir)
-        .ok()
-        .filter(|r| r.refs.is_reftable())
-}
-
 /// The crate's object id for libgit2's.
 pub(crate) fn object_id(oid: Oid, algo: HashAlgo) -> Result<ObjectId, String> {
     ObjectId::from_hex(&oid.to_string(), algo).map_err(|e| e.to_string())
-}
-
-/// `refs/heads/*` tips as `(name after refs/heads/, commit)`, and every ref name (`refs/...`).
-pub(crate) type Refs = (Vec<(String, Oid)>, Vec<String>);
-
-/// The refs of a reftable repository: see [`Refs`].
-pub(crate) fn refs(repo: &Repository) -> Result<Refs, String> {
-    let mut heads = Vec::new();
-    let mut names = Vec::new();
-    for (name, id) in repo.refs.for_each_ref().map_err(|e| e.to_string())? {
-        if let Some(short) = name.strip_prefix("refs/heads/") {
-            let oid = Oid::from_str(&id.to_hex()).map_err(|e| e.to_string())?;
-            heads.push((short.to_owned(), oid));
-        }
-        names.push(name);
-    }
-    Ok((heads, names))
 }
 
 /// The target holds the commit.
@@ -75,6 +45,70 @@ pub(crate) fn reaches(repo: &Repository, tip: Oid, oid: Oid) -> bool {
     let mut pool = Pool::new(repo);
     let (it, io) = (pool.lookup(&t), pool.lookup(&o));
     github::git::commit_reach::in_merge_bases(&mut pool, io, it).unwrap_or(false)
+}
+
+/// Every commit the references of `repo` reach, and the object each reference names. One walk from all the tips; a
+/// reference that does not lead to a commit (a missing object, a tag of a tree) reaches nothing.
+///
+/// # Errors
+/// The crate's words when the references or a commit under them cannot be read.
+pub(crate) fn reached(repo: &Repository) -> Result<(HashSet<Oid>, HashSet<Oid>), String> {
+    let mut pool = Pool::new(repo);
+    let mut named = HashSet::new();
+    let mut tips: Vec<usize> = Vec::new();
+    for (_, id) in repo.refs.for_each_ref().map_err(|e| e.to_string())? {
+        named.insert(Oid::from_str(&id.to_hex()).map_err(|e| e.to_string())?);
+        if let Some(node) = pool
+            .lookup_commit_reference(&id)
+            .map_err(|e| e.to_string())?
+        {
+            tips.push(node);
+        }
+    }
+    let commits = walk(&mut pool, tips, &HashSet::new())?;
+    Ok((commits, named))
+}
+
+/// How many commits `tip` reaches in `repo` that are not in `held`; the walk stops at each held commit.
+///
+/// # Errors
+/// The crate's words when a commit on the way cannot be read.
+pub(crate) fn beyond(repo: &Repository, tip: Oid, held: &HashSet<Oid>) -> Result<u32, String> {
+    let id = object_id(tip, repo.odb.algo)?;
+    let mut pool = Pool::new(repo);
+    let start = pool.lookup(&id);
+    let own = walk(&mut pool, vec![start], held)?;
+    u32::try_from(own.len()).map_err(|_| "más commits de los que se pueden contar".to_owned())
+}
+
+/// The commits reachable from the nodes of `stack`, without those in `stop` and what lies under them.
+fn walk(
+    pool: &mut Pool<'_>,
+    mut stack: Vec<usize>,
+    stop: &HashSet<Oid>,
+) -> Result<HashSet<Oid>, String> {
+    let mut out = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        let oid = Oid::from_str(&pool.oid(node).to_hex()).map_err(|e| e.to_string())?;
+        if stop.contains(&oid) {
+            continue;
+        }
+        if !pool.parse_commit(node) {
+            let said = pool.stderr.trim();
+            return Err(if said.is_empty() {
+                format!("no se pudo leer el commit {oid}")
+            } else {
+                said.to_owned()
+            });
+        }
+        out.insert(oid);
+        stack.extend_from_slice(pool.parents(node));
+    }
+    Ok(out)
 }
 
 /// Whether every branch of `names` (after `refs/heads/`) exists in the target.

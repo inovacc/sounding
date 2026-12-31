@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/domain", "crates/git", "crates/index", "crates/evidence", "crates/organize", "crates/project", "crates/synergy", "crates/aihost", "crates/cli", "crates/app"]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.9"
 edition = "2024"
 license = "BSD-3-Clause"
 publish = false
@@ -40,7 +40,8 @@ base64 = "0.23"
 tokio = { version = "1", features = ["net", "io-util", "sync", "time"] }
 xcap = "0.9"
 getrandom = "0.3"
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_Foundation"] }
+windows-registry = "0.6"
 sha2 = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # CodeGraph's extraction kernel, ported to Rust: github.com/inovacc-shared/codegraph, mounted as a submodule at
@@ -55,6 +56,12 @@ peers = { path = "shared/peers" }
 # The HTTP client every first-party call goes through: github.com/inovacc-shared/net, submodule at shared/net (pinned
 # commit; update it deliberately). testkit is its test CA and scripted HTTPS server, for tests only.
 net = { path = "shared/net/crates/net" }
+serve = { path = "shared/net/crates/serve" }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+tower-service = "0.3"
 testkit = { path = "shared/net/crates/testkit" }
 http = "1"
 url = "2"

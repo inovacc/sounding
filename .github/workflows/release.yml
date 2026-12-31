@@ -121,7 +121,12 @@ jobs:
             Write-Output 'control-plane update route: not configured (SOUNDING_UPDATE_SIGNER_PUBKEY unset)'
           }
           [IO.File]::WriteAllText('release-tauri.json', '{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":true}}', [Text.UTF8Encoding]::new($false))
-          cargo tauri build --bundles nsis --config release-tauri.json
+          # the installer also carries the console program, which a terminal finds by name (BUG-186)
+          cargo build -p cli --bin sounding-cli --release
+          if ($LASTEXITCODE -ne 0) { throw "The console program did not build: exit $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force -Path installer/bin | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'release/sounding-cli.exe') -Destination installer/bin/sounding.exe
+          cargo tauri build --bundles nsis --config installer/tauri.json --config release-tauri.json
 
       - name: Observe the packaged executable startup
         shell: pwsh
@@ -152,7 +157,9 @@ jobs:
           $uiDist = Join-Path $env:GITHUB_WORKSPACE 'inovacc/sounding/ui/dist'
           if (-not (Test-Path -LiteralPath $exe)) { throw "Missing release executable: $exe" }
           if (-not (Test-Path -LiteralPath $uiDist)) { throw "Missing built UI bundle: $uiDist" }
-          $files = @($exe) + @(Get-ChildItem -LiteralPath $uiDist -Recurse -File | ForEach-Object FullName)
+          $console = Join-Path $env:CARGO_TARGET_DIR 'release/sounding-cli.exe'
+          if (-not (Test-Path -LiteralPath $console)) { throw "Missing console program: $console" }
+          $files = @($exe, $console) + @(Get-ChildItem -LiteralPath $uiDist -Recurse -File | ForEach-Object FullName)
           $latin1 = [Text.Encoding]::GetEncoding(28591)
           $hits = 0
           foreach ($file in $files) {

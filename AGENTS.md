@@ -1,42 +1,93 @@
 # Sounding: agent instructions
-<!-- rev:019 (RFC 3339) 2026-11-30T21:27:10Z -->
+<!-- rev:028 (RFC 3339) 2026-12-25T01:47:35Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
 
 ## Layout
 
-A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the one `allow` is the console attach in `crates/app/src/console.rs`:
+A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/cli/src/workspace.rs` (the job that ends a git with its children), `crates/cli/src/user_path.rs` (telling open programs that the PATH changed), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
 
 - `crates/domain`: pure types (commits, diffs, insights);
 - `crates/git`: the read-only git reader (libgit2);
-- `crates/index`: the SQLite index;
+- `crates/index`: the SQLite index; its `text` module is the index of strings: the words of each distinct file
+  content (FTS5), which lead to the files and their paths through `files.blob`. `sounding strings` fills it and
+  `sounding ask "<question>"` answers from it (`crates/cli/src/strings.rs`, `ask.rs`);
 - `crates/organize`: Organizar: the decisions from the index (which repositories are one project, which copy is canonical,
   what each other copy still holds), the destination plan (`plan`) and the step that writes it (`apply`), which writes only
   under the destination tree and never a source;
 - `crates/project`: the projects under the home folder (`<home>\<org>\<repo>`): organizations, where a new project belongs,
   the projects that already look like it, and a new project's bootstrap (`sounding projects`, `sounding new`), feature worktrees (`sounding feature`, `sounding worktrees`) and the branch janitor (`sounding janitor`);
-- `crates/synergy`: projects that hold the same code under other names (`sounding synergy`): a MinHash fingerprint of
+- `crates/synergy`: projects that hold the same code under other names (`sounding synergy`; `--between`, the lines a named set has in common): a MinHash fingerprint of
   each indexed repository's file contents, the pairs alike grouped; reads the index only;
 - `crates/aihost`: Sounding's plugin for Claude Code and Codex by the aihost standard
-  (`B:\platform\inovacc-shared\specsihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
+  (`B:\platform\inovacc-shared\specs\aihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin` so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`, `path`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin`, or by the installer in `<install>\bin`, which it puts on the user's PATH, so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
 ## Commands
 
-| Purpose | Command |
+Every command of this repository is a task of [`Taskfile.yml`](Taskfile.yml); `task --list` names them all.
+
+| Purpose | Task |
 |---|---|
-| Format, lint, test | `cargo fmt --all --check` · `cargo clippy --workspace --all-targets --offline -- -D warnings` · `cargo test --workspace --offline` |
-| Type-check the UI | `npx --prefix ui tsc -b ui` |
-| Run in development | `cargo tauri dev` in `crates/app` |
-| Build the installer | `cargo tauri build --bundles nsis` (output `target\release\bundle\nsis\`) |
+| Format, lint, test (the gate) | `task check` (`fmt:check`, `lint`, `test`, one after another) |
+| One crate or one test | `task test -- -p <crate> <filter>` |
+| Type-check the UI | `task ui:typecheck` |
+| Run the console program from this tree | `task run:cli -- <arguments>` |
+| Install the console program | `task install:cli` (the session sets `CARGO_TARGET_DIR`) |
+| Run the window in development | `task run:dev` |
+| Build the installer | `task package` (the session sets `CARGO_TARGET_DIR`; output `release\bundle\nsis\` in it, without the updater's signature) |
+
+## DLV-1 profile
+
+What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
+
+1. **Product path.** The console program `sounding` in a terminal (`~/.local/bin/sounding.exe`, `crates/cli`). An
+   agent observes it by running it: read-only with `sounding worktrees --repo inovacc/sounding` and `sounding
+   feature <name> --repo inovacc/sounding --kind docs --check`; from a worktree, before anything is installed, with
+   `task run:cli -- <arguments>`. The window (`crates/app`) is observed through Motus in agent mode.
+2. **Ship and rollback.** Ship is `task install:cli` in the base checkout at the merged commit: it builds the
+   console program and copies it over `~/.local/bin/sounding.exe` (`Taskfile.yml:54-66`). The program it replaces
+   stays beside it as `sounding.prev.exe`; no task puts it back ([`docs/BACKLOG.md`](docs/BACKLOG.md) B-68), and the
+   program has no version line that names the installed build (B-69). The window ships only by a `vX.Y.Z` tag, on
+   the operator's go for that release.
+3. **Gate.** `task check` (`Taskfile.yml:37`). Slow: clippy and the tests each compile the workspace; it has not
+   been timed end to end. It runs once per change, by Codex; a narrow run is `task test -- -p <crate> <filter>`.
+   The long-command threshold is 20 minutes. The `github` crate is a path dependency (`Cargo.toml:22`): a build
+   compiles the checkout `B:\platform\inovacc-shared\github` as it stands on disk, another session's uncommitted
+   files included, while a release compiles the commit pinned in `.github/workflows/release.yml:56`
+   ([`docs/BUGS.md`](docs/BUGS.md) BUG-51).
+4. **Real data.** A command that only reads runs on the real repositories and the real index. A proof that writes
+   runs in a scratch home under the session's scratch directory: a bare clone of the real repository as `origin`,
+   a clone of that at `<scratch>\home\<org>\<repo>`, and its own index (`sounding --db <scratch>\index.sqlite
+   projects --set-home <scratch>\home`). A proof that needs GitHub uses the pull request of a real change that is
+   wanted anyway.
+5. **Standing go.** Local install and restart: `~/.claude/CLAUDE.md`, *Only destructive questions* (operator,
+   2026-11-05: an install, a restart and a relaunch are done, then reported). Pull requests and merges of this
+   repository: the operator, 2026-12-04: «Sounding, motus y casement están autorizados a fusionar PRs conforme lo
+   necesiten. Eso no debe ser un impedimento para estas aplicaciones.» A release tag, a publish and anything billed
+   are never covered.
 
 ## Boundaries
 
+- **Sounding keeps the repositories clean, remote and local: a hard rule (operator, 2026-12-04).** Only the default
+  branch stays on the remote and no work is lost. Pull requests, remote branches, local branches, worktrees and base
+  checkouts are inventoried and cleaned through Sounding's own commands (`janitor`, `janitor --remote`, `worktrees`,
+  `feature --done`), never by hand with `gh` or `git`: that is the official way. Where a command is missing, the work
+  done by hand is a row in [`docs/BACKLOG.md`](docs/BACKLOG.md) (B-51) and the gap is closed in Sounding, not repeated.
+  A fork never gets a pull request (it would open against its upstream); its own work is kept as a tag.
+- **`sounding land [--repo <r> | --all] [--apply] [--skip <n>...] [--json]`** (operator, 2026-12-16, B-85 part 7) is the
+  one command that merges the open pull requests without conflict, repository by repository, and cleans up. Without
+  `--apply` it only prints, per pull request, `fusionar` or `deja` with the reason (held by `--skip`, head already in
+  the base, draft, fork, aimed at another branch, conflict, mergeability not yet computed, checks failing or running);
+  the base is the default branch GitHub reports, not the clone's `origin/HEAD`. With `--apply` it merges the
+  `fusionar` ones without marking any draft ready, brings the base checkout up to date and runs the janitor sweep of
+  the branches the base holds and the finished worktrees. A refused merge is printed with GitHub's reason and the run
+  goes on. It never deletes a remote branch or a branch the base does not hold.
 - **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
   analyses; tests run on throwaway copies.
   **Organizar** (`sounding apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
@@ -53,7 +104,10 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   `feat/<name>` and its linked worktree to a repository, and `--done` removes that worktree's folder only when nothing in
   it is uncommitted and its branch only when the base holds it; `janitor --sweep` deletes only branches the base holds
   that no worktree has checked out, and prunes worktree records whose folder is gone. Nothing either removes is held
-  nowhere else.
+  nowhere else. Every new worktree is a workstream (operator, 2026-12-16, B-86): `feature` opens it only with its
+  owner's estimate (`--estimate`, asked on a terminal, refused elsewhere), records it in the index table
+  `workstreams`, and `--done`/`--deliver` close it; past its due time every `feature`, `worktrees` and `janitor` on that
+  repository prints a `reclamo:` line. It refuses nothing for being late.
   **`sounding plugin install|uninstall`** (operator, 2026-11-14) writes only under the person's home: the plugin's own
   folders (`~\.claude\plugins\marketplaces\sounding`, `~\.codex\plugins\sounding`), the `enabledPlugins` entry in
   `~\.claude\settings.json` and Sounding's entry in `~\.agents\plugins\marketplace.json`, each file read and written
@@ -87,5 +141,6 @@ the existing signing key has a password. The release assets are public with the 
 ## Records
 
 Defects to fix: [`docs/BUGS.md`](docs/BUGS.md). Future work: [`docs/BACKLOG.md`](docs/BACKLOG.md). Limitations
-accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). Living Markdown carries a `rev` tag under its H1, bumped on
+accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). How commands are named, and the old names with their dates:
+[`docs/COMMAND-TAXONOMY.md`](docs/COMMAND-TAXONOMY.md). Living Markdown carries a `rev` tag under its H1, bumped on
 every edit.

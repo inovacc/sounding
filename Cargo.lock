@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "aihost"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -173,9 +173,10 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "cli",
  "codegraph",
  "complexity",
@@ -186,6 +187,9 @@ dependencies = [
  "git",
  "git2",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "index",
  "keyring",
@@ -195,6 +199,7 @@ dependencies = [
  "project",
  "serde",
  "serde_json",
+ "serve",
  "sha2 0.10.9",
  "tauri",
  "tauri-build",
@@ -205,6 +210,7 @@ dependencies = [
  "testkit",
  "thiserror 2.0.21",
  "tokio",
+ "tower-service",
  "update",
  "url",
  "windows-sys 0.61.2",
@@ -931,7 +937,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "aihost",
  "anyhow",
@@ -949,6 +955,8 @@ dependencies = [
  "serde_json",
  "synergy",
  "update",
+ "windows-registry",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1043,9 +1051,9 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -1238,7 +1246,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1561,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "domain"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "serde",
 ]
@@ -1832,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "evidence"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -2320,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "git"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "domain",
  "git2",
@@ -2668,6 +2676,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2690,6 +2704,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -2916,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "index"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "domain",
  "rusqlite",
@@ -3682,6 +3697,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "http",
+ "httpdate",
  "hyper-util",
  "reqwest 0.13.5",
  "rustls",
@@ -4186,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "organize"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "domain",
  "git",
@@ -4603,11 +4619,13 @@ dependencies = [
 
 [[package]]
 name = "project"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "git2",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5357,9 +5375,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap 2.14.2",
@@ -5464,6 +5482,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "serve"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -5809,7 +5844,7 @@ dependencies = [
 
 [[package]]
 name = "synergy"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "index",
  "serde",
@@ -6318,6 +6353,7 @@ version = "0.1.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "socket2",
 ]
 
 [[package]]

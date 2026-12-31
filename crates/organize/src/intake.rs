@@ -185,6 +185,17 @@ fn carry(root: &Path, staged: &Path, delete: bool) -> Taken {
         bytes: 0,
         why: Vec::new(),
     };
+    // A `.git` that is a file names a gitdir somewhere else (a submodule's checkout, a linked worktree): the folder
+    // alone is not the repository, and a copy whose relative gitdir points nowhere cannot be read (BUG-153)
+    let dot_git = root.join(".git");
+    if fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        let names = fs::read_to_string(&dot_git).unwrap_or_default();
+        t.why.push(format!(
+            "su .git es un archivo ({}): es el checkout de un submódulo o un worktree y su historia está en otro sitio; no se lleva",
+            names.trim()
+        ));
+        return t;
+    }
     // Beside the copy, the source it came from: a copy made from this same source is brought up to date from it when
     // the source changed after it was copied; anything else already in the intake is never written over.
     let marker = marker_of(staged);

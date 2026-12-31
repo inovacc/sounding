@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:016 (RFC 3339) 2026-11-15T15:19:22Z -->
+<!-- rev:020 (RFC 3339) 2026-12-24T00:20:55Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -137,7 +137,11 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   keeps where each branch came from and ends in the name of the copy's folder. In an existing destination, a missing
   branch of the canonical enters under its own name; if another history holds that name, as
   `copia/<canonical-slug>/<branch>`.
-- R-15 Each stash enters as `copia/<slug>/stash-<n>`, pointing at the stash commit.
+- R-15 Each stash enters as `copia/<slug>/stash-<n>`, pointing at the stash commit: the stashes of every copy, the
+  canonical one too (BUG-193); a repository already in its place gets none.
+- R-15a A commit only a detached `HEAD` of a copy reaches enters as `copia/<slug>/head` (or the next free `head-<n>`),
+  for the canonical copy too, into a new destination as into an existing one; a repository already in its place gets none
+  (BUG-192).
 - R-16 If the copy has uncommitted changes, a commit `wip: cambios sin confirmar en <ruta>` ("uncommitted changes in
   <path>") is built. Its tree is the copy's working tree (modified tracked files and untracked files that are not
   ignored), its parent is the copy's HEAD, its author and committer are `Sounding Organizar <organizar@sounding.local>`,
@@ -146,7 +150,10 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
 - R-17 The canonical's branches keep their names. A `copia/<slug>/<branch>` whose target is already reachable from a
   branch of the canonical is created anyway (it is cheap and leaves a record), marked *redundant* in the report.
 - R-18 Idempotence: an existing ref with the same target is skipped; one with a different target is not touched and is
-  reported.
+  reported. A `wip` branch counts as already brought only when one of that copy's `wip` branches carries the same
+  fingerprint (`Sounding-Dirty-Hash`); otherwise the newer work enters under the next free name.
+- R-18a A repository already in its place (the source is the target) gets no `wip` branch: its uncommitted work is where
+  the person left it (BUG-190).
 
 ### 3.6 Application report
 

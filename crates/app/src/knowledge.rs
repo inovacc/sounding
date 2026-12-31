@@ -294,17 +294,31 @@ pub(crate) fn ensure_graph(
     Ok(graph)
 }
 
+/// Whether Sounding may publish repository material to the platform's vector store. Never today: the applications
+/// contract gives Sounding query and read only, and publishing derived evidence needs a separate Platform write grant
+/// that does not exist (`docs/platform-knowledge/2026-12-04-audit.md`, F-2, plan step 2). The person's confirmation is
+/// not that grant. Checked before anything is read or sent.
+pub(crate) fn ingest_allowed() -> Result<(), String> {
+    Err("La indexación semántica está detenida: Sounding solo puede consultar y leer la base de conocimiento de la \
+         plataforma, y publicar rutas o firmas de código necesita un permiso de escritura de Platform que todavía no \
+         existe. Lo ya indexado sigue disponible para buscar; los repositorios y commits nuevos no se indexan."
+        .to_owned())
+}
+
 /// Indexes declaration signatures in the platform's managed vector database after explicit confirmation.
 /// Source files and the knowledge graph remain local; the platform receives bounded symbol text and paths.
+/// Refused while [`ingest_allowed`] refuses.
 ///
 /// # Errors
-/// Returns an error when confirmation, API credentials/configuration, or the platform is unavailable.
+/// Returns an error when publishing is not allowed, or confirmation, API credentials/configuration, or the platform
+/// is unavailable.
 pub(crate) fn index_embeddings(
     app: &AppHandle,
     repo_id: i64,
     scope_path: &str,
     source_upload_confirmed: bool,
 ) -> Result<Value, String> {
+    ingest_allowed()?;
     if !source_upload_confirmed {
         return Err("Confirma primero el envío de rutas y firmas de código a api.inovacc.dev para crear los embeddings.".to_owned());
     }
@@ -915,6 +929,12 @@ pub(crate) fn ignored_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishing_to_the_platform_vector_store_is_refused_without_a_write_grant() {
+        let refusal = ingest_allowed().expect_err("no Platform write grant exists");
+        assert!(refusal.contains("permiso de escritura"), "{refusal}");
+    }
 
     /// Builds the graph of a real repository at its HEAD and prints what the view would get, next to what the
     /// kernel extracts from the same files. Run by hand:

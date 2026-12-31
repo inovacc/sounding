@@ -81,11 +81,17 @@ mod tests {
     #[test]
     fn relative_to_a_scan_root() {
         assert_eq!(
-            slug(r"B:\projects\laptop\projects\omni", Some(r"B:\projects\laptop")),
+            slug(
+                r"B:\projects\laptop\projects\omni",
+                Some(r"B:\projects\laptop")
+            ),
             "projects-omni"
         );
         assert_eq!(
-            slug(r"B:\projects\laptop\projects\omni", Some(r"B:\projects\lap")),
+            slug(
+                r"B:\projects\laptop\projects\omni",
+                Some(r"B:\projects\lap")
+            ),
             "projects-laptop-projects-omni",
             "a scan root that is only a text prefix is not a parent"
         );

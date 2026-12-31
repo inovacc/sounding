@@ -148,7 +148,8 @@ fn stacks_of(repo: &Path) -> Vec<Stack> {
 const STOP: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "into", "una", "uno", "los", "las", "del",
     "que", "con", "para", "por", "sus", "como", "una", "este", "esta", "eso", "todo", "app",
-    "tool", "project", "proyecto", "repo", "rust", "go", "cli", "lib",
+    "tool", "project", "proyecto", "repo", "rust", "go", "cli", "lib", "one", "its", "own", "each",
+    "every",
 ];
 
 /// The words of `text` that can tell two projects apart: lowercase, three letters or more, no stop words.
@@ -192,15 +193,72 @@ pub struct Suggestion {
     pub reasons: Vec<String>,
 }
 
+/// Below this many projects, the words an organization's projects share say nothing about the organization.
+const MIN_PROJECTS_WITH_OWN_WORDS: usize = 4;
+
+/// How much more the projects of organization `at` use the brief's words than the projects of the others do. A
+/// word's advantage is the share of its projects that use it less the share among all the others', never below zero.
+/// The answer is the second-best word's, so one word in common gives nothing, with the phrase that says it.
+fn own_words(
+    repos: &[Vec<BTreeSet<String>>],
+    at: usize,
+    mine: &BTreeSet<String>,
+) -> Option<(f64, String)> {
+    let here = &repos[at];
+    if here.len() < MIN_PROJECTS_WITH_OWN_WORDS {
+        return None;
+    }
+    let others = || {
+        repos
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != at)
+            .flat_map(|(_, r)| r)
+    };
+    let elsewhere = others().count().max(1);
+    let mut best: Vec<(f64, usize, &str)> = mine
+        .iter()
+        .filter_map(|w| {
+            let said = here.iter().filter(|r| r.contains(w)).count();
+            let said_elsewhere = others().filter(|r| r.contains(w)).count();
+            #[allow(clippy::cast_precision_loss)]
+            let advantage =
+                said as f64 / here.len() as f64 - said_elsewhere as f64 / elsewhere as f64;
+            (advantage > 0.0).then_some((advantage, said, w.as_str()))
+        })
+        .collect();
+    best.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(b.2)));
+    let [first, second, ..] = best.as_slice() else {
+        return None;
+    };
+    Some((
+        second.0,
+        format!(
+            "{} de {} proyectos dicen «{}» y {} «{}»",
+            first.1,
+            here.len(),
+            first.2,
+            second.1,
+            second.2
+        ),
+    ))
+}
+
 /// The organizations ranked for `brief`, best first. An organization scores by its project most like the brief (the
 /// share of words in common), a quarter of the next two (so a large organization of loosely related projects does not
-/// win by size), and half the share of its projects built with the same stack. Every organization is listed, with score 0 when nothing matches.
+/// win by size), half the share of its projects built with the same stack, and what `own_words` says of the brief's
+/// words. Every organization is listed, with score 0 when nothing matches.
 #[must_use]
 pub fn suggest(orgs: &[OrgInfo], brief: &Brief) -> Vec<Suggestion> {
     let mine = brief_words(brief);
+    let said: Vec<Vec<BTreeSet<String>>> = orgs
+        .iter()
+        .map(|o| o.repos.iter().map(repo_words).collect())
+        .collect();
     let mut out: Vec<Suggestion> = orgs
         .iter()
-        .map(|o| {
+        .enumerate()
+        .map(|(at, o)| {
             let mut alike: Vec<(f64, &str)> = o
                 .repos
                 .iter()
@@ -223,13 +281,18 @@ pub fn suggest(orgs: &[OrgInfo], brief: &Brief) -> Vec<Suggestion> {
             let total = o.repos.len().max(1);
             let best = alike.first().map_or(0.0, |(j, _)| *j);
             let rest: f64 = alike.iter().skip(1).map(|(j, _)| j).sum();
+            let own = own_words(&said, at, &mine);
             #[allow(clippy::cast_precision_loss)]
-            let score = best + 0.25 * rest + 0.5 * same_stack as f64 / total as f64;
+            let score = best
+                + 0.25 * rest
+                + 0.5 * same_stack as f64 / total as f64
+                + own.as_ref().map_or(0.0, |(advantage, _)| *advantage);
             let mut reasons = Vec::new();
             if !alike.is_empty() {
                 let names: Vec<&str> = alike.iter().map(|(_, n)| *n).collect();
                 reasons.push(format!("se parece a {}", names.join(", ")));
             }
+            reasons.extend(own.map(|(_, phrase)| phrase));
             reasons.push(format!(
                 "{same_stack} de {} proyectos en {}",
                 o.repos.len(),
@@ -425,5 +488,66 @@ mod tests {
         assert_eq!(sim[0].name, "vpn-tunnel", "{sim:#?}");
         assert!(sim.iter().all(|x| x.name != "shop"));
         let _ = fs::remove_dir_all(h);
+    }
+
+    /// `n` projects of `org` that describe themselves as `about`, the first `rust` of them in Rust.
+    fn many(h: &Path, org: &str, n: usize, rust: usize, about: &str) {
+        for i in 0..n {
+            let mut files = vec![("README.md", about)];
+            if i < rust {
+                files.push(("Cargo.toml", ""));
+            }
+            repo(h, org, &format!("p{i}"), &files);
+        }
+    }
+
+    #[test]
+    fn the_words_an_organization_says_of_itself_beat_a_stack_and_one_name() {
+        let h = home("own-words");
+        many(&h, "core", 10, 2, "The domain of the platform.\n");
+        many(&h, "shared", 9, 9, "A library.\n");
+        repo(&h, "shared", "platform", &[("Cargo.toml", "")]);
+        let s = suggest(
+            &orgs(&h),
+            &brief(
+                "platform domain that connects external services",
+                Stack::Rust,
+            ),
+        );
+        assert_eq!(s[0].org, "core", "{s:#?}");
+        assert!(
+            s[0].reasons
+                .iter()
+                .any(|r| r == "10 de 10 proyectos dicen «domain» y 10 «platform»"),
+            "{s:#?}"
+        );
+        assert!(
+            !s[1].reasons.iter().any(|r| r.contains("dicen")),
+            "one word in common says nothing: {s:#?}"
+        );
+        let _ = fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn an_organization_of_fewer_than_four_projects_has_no_words_of_its_own() {
+        for (n, says) in [(3, false), (4, true)] {
+            let h = home(&format!("few-{n}"));
+            many(&h, "few", n, 0, "The domain of the platform.\n");
+            many(&h, "other", 5, 0, "A library.\n");
+            let s = suggest(
+                &orgs(&h),
+                &brief(
+                    "platform domain that connects external services",
+                    Stack::Rust,
+                ),
+            );
+            assert_eq!(s[0].org, "few", "{s:#?}");
+            assert_eq!(
+                s[0].reasons.iter().any(|r| r.contains("dicen")),
+                says,
+                "{n}: {s:#?}"
+            );
+            let _ = fs::remove_dir_all(h);
+        }
     }
 }

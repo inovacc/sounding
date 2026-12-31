@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use domain::origin::{normalize_origin, without_credentials};
 use domain::{RefKind, UnreadableState};
 use git2::{ObjectType, Oid, Repository};
-use index::{Index, RepositoryRow};
+use index::{Index, RepositoryRow, UnreadableRow};
 use serde::Serialize;
 
 use crate::report::{Copy, Nested, PossibleFork, Verdict};
@@ -105,6 +105,8 @@ pub enum AddKind {
     Branch,
     /// A stash entry, kept as a ref to its commit.
     Stash,
+    /// A commit only a detached `HEAD` of the source reaches, kept as `copia/<slug>/head`.
+    Head,
     /// The uncommitted work of a copy, committed over its HEAD on the destination side.
     Wip,
     /// A commit tip recovered from a source with objects and no refs: `recuperado/<12 characters of the id>`.
@@ -124,13 +126,32 @@ pub struct BranchAdd {
     pub kind: AddKind,
     /// The source repository it comes from.
     pub source: String,
-    /// The source ref (`refs/heads/x`); `None` for a stash or the uncommitted work.
+    /// The source ref (`refs/heads/x`, or `HEAD` for [`AddKind::Head`]); `None` for a stash or the uncommitted work.
     pub source_ref: Option<String>,
     /// The commit as the index knew it; apply reads the source again.
     pub oid: Option<String>,
     /// For [`AddKind::Advance`]: the branch the commit gets when it does not descend from the target's branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// For [`AddKind::Wip`]: the fingerprint the scan read for the uncommitted work ([`RepositoryRow::dirty_hash`]),
+    /// which apply writes in the commit ([`DIRTY_HASH_TRAILER`]); `None` when unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dirty_hash: Option<String>,
+}
+
+/// The trailer of a wip commit that carries the fingerprint of the uncommitted work it was made for.
+pub(crate) const DIRTY_HASH_TRAILER: &str = "Sounding-Dirty-Hash: ";
+
+/// The fingerprint a commit message carries in its [`DIRTY_HASH_TRAILER`] line (the last one, if several). The subject
+/// is never read as a trailer.
+fn dirty_hash_trailer(message: &str) -> Option<&str> {
+    message
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.strip_prefix(DIRTY_HASH_TRAILER))
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .last()
 }
 
 /// A copy of the project other than the canonical one.
@@ -200,6 +221,10 @@ pub struct PlanOptions {
     /// (`--under`). The rest of the index is not read: a plan of one folder no longer costs a plan of every disk
     /// (BUG-13). `None` plans everything.
     pub only: Option<PathBuf>,
+    /// The person's projects home (`sounding projects --set-home`). A destination equal to it is accepted even when an
+    /// indexed repository sits at its root (R-12 skips only that repository); any other destination inside an indexed
+    /// repository stays refused.
+    pub home: Option<PathBuf>,
 }
 
 impl Default for PlanOptions {
@@ -208,6 +233,7 @@ impl Default for PlanOptions {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: Vec::new(),
             only: None,
+            home: None,
         }
     }
 }
@@ -222,16 +248,36 @@ impl PlanOptions {
     }
 }
 
+/// Why a repository whose refs are a reftable is not read as a copy: `apply` opens every source with libgit2.
+const REFTABLE_SOURCE: &str = "sus referencias son un reftable: Organizar no la lee como copia";
+
+/// Whether `row` is a reftable repository. A scan leaves the stashes of one unread, so no other row is opened.
+fn is_reftable_source(row: &RepositoryRow) -> bool {
+    row.stash_count.is_none() && reftable::open(Path::new(&row.root)).is_some()
+}
+
 /// The plan for everything the index holds, with the default options.
 ///
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
+    plan_progress(index, dest, &mut |_| {})
+}
+
+/// [`plan`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_progress(
+    index: &Index,
+    dest: &Path,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     let mut opts = PlanOptions::default();
     if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
         opts.owner = owner;
     }
-    plan_with(index, dest, &opts)
+    plan_with_progress(index, dest, &opts, progress)
 }
 
 /// The plan of the projects with a repository under `folder` (a disk too), each with all its copies: [`plan`] limited
@@ -240,12 +286,28 @@ pub fn plan(index: &Index, dest: &Path) -> Result<Plan, OrganizeError> {
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    plan_under_progress(index, dest, folder, &mut |_| {})
+}
+
+/// [`plan_under`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_under_progress(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     let mut opts = PlanOptions::default();
     if let Some(owner) = index.setting(index::SETTING_OWNER_WITHOUT_ORIGIN)? {
         opts.owner = owner;
     }
     opts.only = Some(folder.to_path_buf());
-    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+    Ok(crate::scoped(
+        &plan_with_progress(index, dest, &opts, progress)?,
+        folder,
+    ))
 }
 
 /// [`plan_under`] for a move into `dest`: every project goes under `dest`, the person's own organizations too, whose
@@ -254,6 +316,34 @@ pub fn plan_under(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Org
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, OrganizeError> {
+    plan_into_home(index, dest, folder, None)
+}
+
+/// [`plan_into`] knowing the person's projects `home`: a `dest` equal to it is accepted although an indexed repository
+/// sits at its root.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_into_home(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    home: Option<&Path>,
+) -> Result<Plan, OrganizeError> {
+    plan_into_home_progress(index, dest, folder, home, &mut |_| {})
+}
+
+/// [`plan_into_home`] telling `progress` each step ([`plan_with_progress`]).
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_into_home_progress(
+    index: &Index,
+    dest: &Path,
+    folder: &Path,
+    home: Option<&Path>,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     // refused before anything is planned or written: a source under the destination is judged only from its intake
     if let Err(why) = crate::release::source_allowed(folder, dest) {
         return Ok(Plan {
@@ -281,7 +371,11 @@ pub fn plan_into(index: &Index, dest: &Path, folder: &Path) -> Result<Plan, Orga
         opts.homes.push((opts.owner.clone(), dest.to_path_buf()));
     }
     opts.only = Some(folder.to_path_buf());
-    Ok(crate::scoped(&plan_with(index, dest, &opts)?, folder))
+    opts.home = home.map(Path::to_path_buf);
+    Ok(crate::scoped(
+        &plan_with_progress(index, dest, &opts, progress)?,
+        folder,
+    ))
 }
 
 /// The rows of the projects with a repository under `folder`: those rows, every row that shares an origin or a root
@@ -339,17 +433,48 @@ fn related(rows: Vec<RepositoryRow>, folder: &Path) -> Vec<RepositoryRow> {
         .collect()
 }
 
+/// A step of [`plan_with_progress`], handed to its callback before the step runs (BUG-113 a: the plan said nothing
+/// until it returned).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanProgress {
+    /// Checking that this many indexed folders are still on disk and still hold a Git tree.
+    Checking(usize),
+    /// Reading the histories of the repositories that have one.
+    ReadingHistories,
+    /// Planning this many projects.
+    Planning(usize),
+    /// `(planned, total)`: one more project is planned.
+    Planned(usize, usize),
+}
+
 /// [`plan`] with options. Decides from the index; reads the disk only for the two things in the module doc.
 ///
 /// # Errors
 /// Fails when the index cannot be read.
 pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan, OrganizeError> {
+    plan_with_progress(index, dest, opts, &mut |_| {})
+}
+
+/// [`plan_with`] telling `progress` each stage before it runs and, per project, how many are planned of the total.
+/// The callback is a parameter, not a field of [`PlanOptions`], which is `Clone` and rebuilt inside.
+///
+/// # Errors
+/// Fails when the index cannot be read.
+pub fn plan_with_progress(
+    index: &Index,
+    dest: &Path,
+    opts: &PlanOptions,
+    progress: &mut dyn FnMut(PlanProgress),
+) -> Result<Plan, OrganizeError> {
     // A folder that is no longer on disk (moved or removed since it was indexed) is not a source: nothing can be read
     // from it. Operator, 2026-11-13: D:\Github and Downloads\mirror were moved under D:\repos\_origen and indexed there.
-    let rows: Vec<_> = index
-        .repositories()?
+    // BUG-9: nor is a folder that no longer holds a Git tree (its contents were moved away after the scan): reading it
+    // would fail with «is not a git repository».
+    let indexed = index.repositories()?;
+    progress(PlanProgress::Checking(indexed.len()));
+    let rows: Vec<_> = indexed
         .into_iter()
-        .filter(|r| Path::new(&r.root).exists())
+        .filter(|r| Path::new(&r.root).exists() && crate::place::holds_git_tree(Path::new(&r.root)))
         .collect();
     let loaded;
     let opts = if opts.homes.is_empty() {
@@ -361,6 +486,7 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 .map(|(o, r)| (o, PathBuf::from(r)))
                 .collect(),
             only: opts.only.clone(),
+            home: opts.home.clone(),
         };
         &loaded
     } else {
@@ -377,13 +503,31 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         possible_forks: Vec::new(),
     };
     // R-12: never plan a destination inside a repository Sounding reads.
-    if let Some(row) = rows.iter().find(|r| is_inside(dest, &r.root)) {
+    // The projects home is the one exception: a repository at its root (the documents repository) does not make the
+    // home a refused destination; a row whose root is exactly the home is skipped, and only when dest is the home.
+    let same = |a: &Path, b: &Path| {
+        is_inside(a, &b.to_string_lossy()) && is_inside(b, &a.to_string_lossy())
+    };
+    let dest_is_home = opts.home.as_deref().is_some_and(|h| same(dest, h));
+    let is_home_root = |root: &str| {
+        dest_is_home
+            && opts
+                .home
+                .as_deref()
+                .is_some_and(|h| same(Path::new(root), h))
+    };
+    if let Some(row) = rows
+        .iter()
+        .find(|r| is_inside(dest, &r.root) && !is_home_root(&r.root))
+    {
         plan.refused = Some(format!(
             "el destino está dentro del repositorio indexado {}",
             row.root
         ));
         return Ok(plan);
     }
+    // A folder indexed before it broke keeps its row, and its own item already brings it: it is not planned twice.
+    let with_row: HashSet<String> = rows.iter().map(|r| norm(&r.root)).collect();
     let rows = match &opts.only {
         Some(folder) => related(rows, folder),
         None => rows,
@@ -399,6 +543,9 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 Class::LinkedWorktree,
                 "worktree enlazado: sus ramas viven en el repositorio principal",
             ));
+        } else if is_reftable_source(&row) {
+            // never canonical and never a source of refs: one such copy would make its whole project fail to apply
+            items.push(left_out(&row.root, Class::Unknown, REFTABLE_SOURCE));
         } else if row.head.is_none() && row.commits == 0 {
             unborn.push(row);
         } else {
@@ -407,6 +554,7 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
     }
 
     let mut namer = Namer::default();
+    progress(PlanProgress::ReadingHistories);
     let report = group_min(&eligible, plan.generated_at.clone(), 1, |row| {
         history_of(index, row)
     })?;
@@ -443,8 +591,17 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         }
     }
     candidates.sort_by(|a, b| a.key.cmp(&b.key));
+    let total = candidates.len().saturating_add(unborn.len());
+    progress(PlanProgress::Planning(total));
+    if total == 0 {
+        // Nothing to plan still ends with the final count, «0 de 0».
+        progress(PlanProgress::Planned(0, 0));
+    }
+    let mut planned = 0usize;
     for c in &candidates {
         items.push(project_item(index, c, dest, opts, &mut namer));
+        planned = planned.saturating_add(1);
+        progress(PlanProgress::Planned(planned, total));
     }
 
     let mut unborn_sorted = unborn;
@@ -459,6 +616,8 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
         items.push(no_history_item(
             index, &row.root, org, origin, dest, opts, &mut namer,
         ));
+        planned = planned.saturating_add(1);
+        progress(PlanProgress::Planned(planned, total));
     }
 
     for u in index
@@ -481,20 +640,28 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
             UnreadableState::PartialRecoverable => {
                 recoverable_item(index, &u.root, &u.detail, u.objects, dest, opts, &mut namer)
             }
-            UnreadableState::BrokenRefs => {
-                let mut item = left_out(
-                    &u.root,
-                    Class::Recoverable,
-                    &format!(
-                        "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
-                        u.objects, u.detail
-                    ),
-                );
-                item.action = Action::Recoverable;
-                item.org = Some(opts.owner.clone());
-                item.repo = Some(folder_name(&u.root).to_owned());
-                item
-            }
+            // A folder already in the destination, or in the place of an organization of the person, is never copied to a
+            // second place there: it is named and left as it is.
+            UnreadableState::BrokenRefs => match whole_refs(Path::new(&u.root))
+                .filter(|_| !with_row.contains(&norm(&u.root)))
+                .filter(|_| !in_a_home(&u.root, dest, opts))
+            {
+                Some(whole) => broken_source_item(index, &u, &whole, dest, opts, &mut namer),
+                None => {
+                    let mut item = left_out(
+                        &u.root,
+                        Class::Recoverable,
+                        &format!(
+                            "recuperable, esta clase (refs rotas) aún no se recupera ({} objetos): {}",
+                            u.objects, u.detail
+                        ),
+                    );
+                    item.action = Action::Recoverable;
+                    item.org = Some(opts.owner.clone());
+                    item.repo = Some(folder_name(&u.root).to_owned());
+                    item
+                }
+            },
             UnreadableState::BrokenGitfile => left_out(&u.root, Class::BrokenGitfile, &u.detail),
             _ => left_out(
                 &u.root,
@@ -502,6 +669,21 @@ pub fn plan_with(index: &Index, dest: &Path, opts: &PlanOptions) -> Result<Plan,
                 &format!("estado desconocido: {}", u.detail),
             ),
         });
+    }
+
+    // BUG-111, BUG-112: a target that would be created below a link out of its root, or inside another Git tree, is a
+    // conflict: nothing is written for it.
+    for item in &mut items {
+        let creates = item.action == Action::Create
+            || (item.action == Action::Recoverable && item.target.is_some());
+        let Some(target) = item.target.as_deref().filter(|_| creates) else {
+            continue;
+        };
+        let org = item.org.clone().unwrap_or_default();
+        let root = opts.root_for(dest, &org);
+        if let Some(reason) = crate::place::refusal(root, Path::new(target), true) {
+            *item = conflict(item.clone(), reason);
+        }
     }
 
     items.sort_by(|a, b| {
@@ -798,6 +980,19 @@ impl DestRepo {
         })
     }
 
+    /// The target is the repository at `root` itself.
+    fn is_at(&self, root: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo.workdir().is_some_and(|w| {
+                // a junction gives one folder two spellings
+                crate::release::same(&w.to_string_lossy(), root)
+                    || fs::canonicalize(w)
+                        .is_ok_and(|w| fs::canonicalize(root).is_ok_and(|r| r == w))
+            }),
+            Backend::Reftable(_) => false,
+        }
+    }
+
     /// The refs are reftable: libgit2 cannot write them, and uncommitted work is not brought in.
     fn is_reftable(&self) -> bool {
         matches!(self.backend, Backend::Reftable(_))
@@ -831,6 +1026,36 @@ impl DestRepo {
             refs,
             reachable: std::cell::OnceCell::new(),
         })
+    }
+
+    /// The tips of the branches `copia/<slug>/wip` and `copia/<slug>/wip-<n>`.
+    fn wip_tips(&self, slug: &str) -> Vec<Oid> {
+        let wip = format!("copia/{slug}/wip");
+        self.heads
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_prefix(&wip).is_some_and(|rest| {
+                    rest.is_empty()
+                        || rest
+                            .strip_prefix('-')
+                            .is_some_and(|n| n.parse::<u64>().is_ok())
+                })
+            })
+            .map(|(_, &tip)| tip)
+            .collect()
+    }
+
+    /// The commit at `tip` carries `hash` as the fingerprint of the work it holds. A reftable target is never asked:
+    /// uncommitted work is not brought into one.
+    fn carries(&self, tip: Oid, hash: &str) -> bool {
+        match &self.backend {
+            Backend::Libgit(repo) => repo
+                .find_commit(tip)
+                .ok()
+                .and_then(|c| c.message().and_then(dirty_hash_trailer).map(|h| h == hash))
+                .unwrap_or(false),
+            Backend::Reftable(_) => false,
+        }
     }
 
     fn has_commit(&self, oid: Oid) -> bool {
@@ -896,8 +1121,156 @@ fn branch_tip(row_refs: &[domain::RefInfo], row: &RepositoryRow, name: &str) -> 
         })
 }
 
-/// The refs a copy would add to an existing target: its branches with commits of their own, its stashes and its
-/// uncommitted work, minus what the target already has.
+/// Whether the history under the `HEAD` of the source stops without git's mark (BUG-188): `mirror` then leaves out
+/// every branch that passes the cut. Only a truncated row can be cut, so the history of the others is not walked.
+fn head_is_cut(row: &RepositoryRow) -> bool {
+    row.commits_truncated
+        && row.head.as_deref().and_then(parse_oid).is_some_and(|head| {
+            git::open_repository(Path::new(&row.root))
+                .is_ok_and(|repo| git::cut_points(&repo, &[head]).is_ok_and(|c| !c.is_empty()))
+        })
+}
+
+/// Whether a branch of the repository at `root` (with `tags`, a tag too) reaches `oid`. When it cannot be known the
+/// answer is no: one ref more loses nothing.
+pub(crate) fn head_reached(root: &str, oid: Oid, tags: bool) -> bool {
+    let Ok(repo) = git::open_repository(Path::new(root)) else {
+        return false;
+    };
+    let Ok(refs) = repo.references() else {
+        return false;
+    };
+    let Ok(mut walk) = repo.revwalk() else {
+        return false;
+    };
+    for r in refs.flatten() {
+        let counts = r
+            .name()
+            .is_some_and(|n| n.starts_with("refs/heads/") || (tags && n.starts_with("refs/tags/")));
+        if counts && let Ok(commit) = r.peel(ObjectType::Commit) {
+            let _ = walk.push(commit.id());
+        }
+    }
+    walk.map_while(Result::ok).any(|o| o == oid)
+}
+
+/// Every branch name the target has or this plan writes, and those of `mirrored` (the branches a new target gets from
+/// the canonical copy). In lower case: a files-backed ref is a path on Windows.
+fn taken_names(
+    adds: &[BranchAdd],
+    dest: Option<&DestRepo>,
+    mirrored: &[domain::RefInfo],
+) -> Vec<String> {
+    adds.iter()
+        .flat_map(|a| std::iter::once(a.name.as_str()).chain(a.fallback.as_deref()))
+        .chain(
+            dest.into_iter()
+                .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
+        )
+        .chain(
+            mirrored
+                .iter()
+                .filter_map(|r| r.name.strip_prefix("refs/heads/")),
+        )
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The first of `base`, `base-1`, `base-2`… that no name of `taken` holds, equal or as a folder of it.
+fn free_name(base: &str, taken: &[String]) -> Option<String> {
+    let collides = |n: &str| {
+        let n = n.to_lowercase();
+        taken
+            .iter()
+            .any(|t| *t == n || t.starts_with(&format!("{n}/")) || n.starts_with(&format!("{t}/")))
+    };
+    (0..=1000)
+        .map(|i| match i {
+            0 => base.to_owned(),
+            i => format!("{base}-{i}"),
+        })
+        .find(|n| !collides(n))
+}
+
+/// Adds the stashes of the source `row` the target lacks, each as `copia/<slug>/stash-<n>` (R-15), for the canonical
+/// copy as for the others. A stash list shifts when one is dropped, so a name held by another commit gives the next
+/// free one. A repository already in its place keeps its stashes where they are (R-18a).
+fn stash_adds(
+    index: &Index,
+    slug: &str,
+    row: &RepositoryRow,
+    dest: Option<&DestRepo>,
+    mirrored: &[domain::RefInfo],
+    adds: &mut Vec<BranchAdd>,
+) {
+    if !row.stash_count.is_some_and(|n| n > 0) || dest.is_some_and(|d| d.is_at(&row.root)) {
+        return;
+    }
+    for stash in index.stashes(row.id).unwrap_or_default() {
+        // held only when a branch reaches it: an object no reference names is cleaned up by git
+        if dest.is_some_and(|d| parse_oid(&stash.oid).is_some_and(|o| d.represented(o))) {
+            continue;
+        }
+        let base = format!("copia/{slug}/stash-{}", stash.index);
+        let Some(name) = free_name(&base, &taken_names(adds, dest, mirrored)) else {
+            continue;
+        };
+        adds.push(BranchAdd {
+            name,
+            kind: AddKind::Stash,
+            fallback: None,
+            source: row.root.clone(),
+            source_ref: None,
+            oid: Some(stash.oid),
+            dirty_hash: None,
+        });
+    }
+}
+
+/// The commit only the detached `HEAD` of the source `row` holds, as the first free of `copia/<slug>/head`,
+/// `head-1`… (R-15a, BUG-192). `canonical`: a new target mirrors this source, its branches and tags; of any other
+/// copy only the branches come.
+fn head_add(
+    slug: &str,
+    row: &RepositoryRow,
+    row_refs: &[domain::RefInfo],
+    dest: Option<&DestRepo>,
+    canonical: bool,
+    adds: &[BranchAdd],
+) -> Option<BranchAdd> {
+    if row.head_ref.is_some() {
+        return None;
+    }
+    let head = row.head.as_ref()?;
+    let oid = parse_oid(head)?;
+    match dest {
+        // R-18a: a repository already in its place keeps its HEAD where the person left it
+        Some(d) if d.is_at(&row.root) || d.represented(oid) => return None,
+        None if head_reached(&row.root, oid, canonical) => return None,
+        _ => {}
+    }
+    let mirrored = if canonical && dest.is_none() {
+        row_refs
+    } else {
+        &[]
+    };
+    let name = free_name(
+        &format!("copia/{slug}/head"),
+        &taken_names(adds, dest, mirrored),
+    )?;
+    Some(BranchAdd {
+        name,
+        kind: AddKind::Head,
+        fallback: None,
+        source: row.root.clone(),
+        source_ref: Some("HEAD".to_owned()),
+        oid: Some(head.clone()),
+        dirty_hash: None,
+    })
+}
+
+/// The refs a copy would add to an existing target: its branches with commits of their own, its stashes, a commit
+/// only its detached `HEAD` holds and its uncommitted work, minus what the target already has.
 fn copy_adds(
     index: &Index,
     copy: &Copy,
@@ -912,6 +1285,13 @@ fn copy_adds(
     // read once per copy, not once per branch (BUG-1)
     let row_refs = index.refs(row.id).unwrap_or_default();
     for branch in &copy.branches {
+        // grouping names a detached HEAD `HEAD` among a copy's tips; there is no such branch, `head_add` brings it
+        if branch.name == "HEAD"
+            && row.head_ref.is_none()
+            && !row_refs.iter().any(|r| r.name == "refs/heads/HEAD")
+        {
+            continue;
+        }
         let Some(oid) = branch_tip(&row_refs, row, &branch.name) else {
             notes.push(format!(
                 "{}: la rama {} no tiene commit indexado: no se trae",
@@ -919,6 +1299,51 @@ fn copy_adds(
             ));
             continue;
         };
+        // BUG-94: a branch that is already one of Sounding's own (`copia/…`) keeps its name, so a round never adds
+        // another `copia/<slug>/` level. It is skipped when the target has its commit, and takes a free `-<n>` when
+        // its name is held by another history.
+        if branch.name.starts_with("copia/") {
+            if dest.is_some_and(|d| parse_oid(&oid).is_some_and(|o| d.represented(o))) {
+                continue;
+            }
+            let taken = |n: &str| {
+                ref_exists(n)
+                    || adds.iter().any(|a: &BranchAdd| {
+                        a.name == n
+                            || a.name.starts_with(&format!("{n}/"))
+                            || n.starts_with(&format!("{}/", a.name))
+                    })
+                    || dest.is_some_and(|d| {
+                        d.refs
+                            .iter()
+                            .filter_map(|r| r.strip_prefix("refs/heads/"))
+                            .any(|r| {
+                                r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/"))
+                            })
+                    })
+            };
+            let name = if taken(&branch.name) {
+                let Some(free) = (1..=1000)
+                    .map(|k| format!("{}-{k}", branch.name))
+                    .find(|n| !taken(n))
+                else {
+                    continue;
+                };
+                free
+            } else {
+                branch.name.clone()
+            };
+            adds.push(BranchAdd {
+                name,
+                kind: AddKind::Branch,
+                fallback: None,
+                source: copy.root.clone(),
+                source_ref: Some(format!("refs/heads/{}", branch.name)),
+                oid: Some(oid),
+                dirty_hash: None,
+            });
+            continue;
+        }
         let name = format!("copia/{}/{}", copy.slug, branch.name);
         // One of the person's own organizations: a branch the target already has moves forward when it can.
         if own
@@ -934,6 +1359,7 @@ fn copy_adds(
                 source: copy.root.clone(),
                 source_ref: Some(format!("refs/heads/{}", branch.name)),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -952,25 +1378,12 @@ fn copy_adds(
             source: copy.root.clone(),
             source_ref: Some(format!("refs/heads/{}", branch.name)),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
-    if row.stash_count.is_some_and(|n| n > 0) {
-        for stash in index.stashes(row.id).unwrap_or_default() {
-            let name = format!("copia/{}/stash-{}", copy.slug, stash.index);
-            let known = dest.is_some_and(|d| {
-                parse_oid(&stash.oid).is_some_and(|o| d.has_commit(o)) || ref_exists(&name)
-            });
-            if !known {
-                adds.push(BranchAdd {
-                    name,
-                    kind: AddKind::Stash,
-                    fallback: None,
-                    source: copy.root.clone(),
-                    source_ref: None,
-                    oid: Some(stash.oid),
-                });
-            }
-        }
+    stash_adds(index, &copy.slug, row, dest, &[], &mut adds);
+    if let Some(h) = head_add(&copy.slug, row, &row_refs, dest, false, &adds) {
+        adds.push(h);
     }
     if let Some(w) = wip_add(&copy.slug, row, dest, &adds, notes) {
         adds.push(w);
@@ -978,8 +1391,9 @@ fn copy_adds(
     adds
 }
 
-/// The uncommitted work of the source `row` as `copia/<slug>/wip`, when it has some and the target lacks that ref.
-/// The canonical copy's work comes this way too: a move deletes the source, so nothing of it may stay behind.
+/// The uncommitted work of the source `row` as the first free of `copia/<slug>/wip`, `wip-1`…, when it has some and
+/// no `wip` branch of this copy in the target carries its fingerprint (R-18). The canonical copy's work comes this way
+/// too: a move deletes the source, so nothing of it may stay behind.
 fn wip_add(
     slug: &str,
     row: &RepositoryRow,
@@ -990,12 +1404,30 @@ fn wip_add(
     if !row.dirty_count.is_some_and(|n| n > 0) {
         return None;
     }
+    // BUG-190: a repository already in its place holds its own work where the person left it
+    if dest.is_some_and(|d| d.is_at(&row.root)) {
+        return None;
+    }
     if dest.is_some_and(DestRepo::is_reftable) {
         notes.push(format!(
             "{}: trabajo sin confirmar: no se trae a un destino reftable",
             row.root
         ));
         return None;
+    }
+    if let Some(d) = dest {
+        let tips = d.wip_tips(slug);
+        match &row.dirty_hash {
+            Some(hash) if tips.iter().any(|&tip| d.carries(tip, hash)) => return None,
+            None if !tips.is_empty() => {
+                notes.push(format!(
+                    "{}: trabajo sin confirmar: ya hay una rama wip y no se pudo comparar con él: no se trae",
+                    row.root
+                ));
+                return None;
+            }
+            _ => {}
+        }
     }
     // `wip` cannot sit beside a branch `wip/...` of the same copy (git keeps refs as paths: journal
     // 2026-11-13, auditor and api-fixes), so the first free of `wip`, `wip-1`, `wip-2`… is used
@@ -1013,36 +1445,34 @@ fn wip_add(
                 .flat_map(|d| d.refs.iter().filter_map(|r| r.strip_prefix("refs/heads/"))),
         )
         .collect();
-    // a ref already in the target under the same name is R-18 (already brought, below); one this plan writes is taken
+    // taken: a name the target has (an older work stays where it is) or one this plan writes, equal or as a folder
     let collides = |n: &str| {
-        planned.contains(&n)
-            || existing
-                .iter()
-                .any(|r| r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
+        existing
+            .iter()
+            .any(|r| *r == n || r.starts_with(&format!("{n}/")) || n.starts_with(&format!("{r}/")))
     };
     let name = (0..)
         .map(|i| match i {
             0 => format!("copia/{slug}/wip"),
             i => format!("copia/{slug}/wip-{i}"),
         })
-        .find(|n| !collides(n))
-        .unwrap_or_default();
-    let ref_exists = dest.is_some_and(|d| d.refs.contains(&format!("refs/heads/{name}")));
-    (!ref_exists).then(|| BranchAdd {
+        .find(|n| !collides(n))?;
+    Some(BranchAdd {
         name,
         kind: AddKind::Wip,
         fallback: None,
         source: row.root.clone(),
         source_ref: None,
         oid: None,
+        dirty_hash: row.dirty_hash.clone(),
     })
 }
 
 /// BUG-19: each source's `wip` name is chosen against its own adds only, so two sources of one item can plan names
 /// git cannot hold together (`copia/<slug>/wip` beside `copia/<slug>/wip/<branch>`, seen on maildrop 2026-11-15:
 /// `…/wip-1` and `…/wip/acer-projects-maildrop` written, then `…/wip` refused). Once every add of the item is known,
-/// a `wip` whose name another add or a ref of the target takes, equal or as a folder of it, moves to the next free
-/// `-<n>`.
+/// a `wip` (or a stash, or a detached `head`) whose name another add or a ref of the target takes, equal or as a folder of it,
+/// moves to the next free `-<n>`.
 fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
     let on_disk: Vec<String> = dest
         .into_iter()
@@ -1050,7 +1480,7 @@ fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
         .map(str::to_owned)
         .collect();
     for i in 0..adds.len() {
-        if adds[i].kind != AddKind::Wip {
+        if !matches!(adds[i].kind, AddKind::Wip | AddKind::Head | AddKind::Stash) {
             continue;
         }
         let taken: Vec<String> = adds
@@ -1069,8 +1499,13 @@ fn distinct_wip_names(adds: &mut [BranchAdd], dest: Option<&DestRepo>) {
             continue;
         }
         let name = &adds[i].name;
-        let base = match name.rsplit_once("/wip-") {
-            Some((head, n)) if n.chars().all(|c| c.is_ascii_digit()) => format!("{head}/wip"),
+        let base = match name.rsplit_once('-') {
+            Some((stem, n))
+                if (stem.ends_with("/wip") || stem.ends_with("/head"))
+                    && n.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                stem.to_owned()
+            }
             _ => name.clone(),
         };
         if let Some(free) = (1..)
@@ -1123,6 +1558,7 @@ fn canonical_adds(
                 source: row.root.clone(),
                 source_ref: Some(r.name.clone()),
                 oid: Some(oid),
+                dirty_hash: None,
             });
             continue;
         }
@@ -1137,6 +1573,7 @@ fn canonical_adds(
             source: row.root.clone(),
             source_ref: Some(r.name.clone()),
             oid: Some(oid),
+            dirty_hash: None,
         });
     }
     adds
@@ -1234,6 +1671,27 @@ fn project_item(
         Some(d) => canonical_adds(index, row, d, own, &mut notes),
         None => Vec::new(),
     };
+    // its stashes and a commit only its detached HEAD holds, into a new target as into an existing one (R-15, R-15a)
+    let row_refs = index.refs(row.id).unwrap_or_default();
+    let mirrored: &[domain::RefInfo] = if existing.is_none() { &row_refs } else { &[] };
+    stash_adds(
+        index,
+        &slug(&row.root, None),
+        row,
+        existing.as_ref(),
+        mirrored,
+        &mut own_adds,
+    );
+    if let Some(h) = head_add(
+        &slug(&row.root, None),
+        row,
+        &row_refs,
+        existing.as_ref(),
+        true,
+        &own_adds,
+    ) {
+        own_adds.push(h);
+    }
     // the canonical copy's own uncommitted work comes too, into a new target as into an existing one
     if let Some(w) = wip_add(
         &slug(&row.root, None),
@@ -1288,6 +1746,10 @@ fn project_item(
             format!("el destino existe: se añaden {n} refs que le faltan, sin tocar lo demás")
         }
     };
+    if existing.is_none() && head_is_cut(row) {
+        item.reason
+            .push_str("; le falta parte de su historia: las ramas cortadas no se traen");
+    }
     item.action = match (&existing, adds.is_empty()) {
         (None, _) => Action::Create,
         (Some(_), true) => Action::Present,
@@ -1307,6 +1769,157 @@ fn project_item(
         item.reason = format!(
             "ninguna rama de {} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla",
             row.root
+        );
+    }
+    item
+}
+
+/// Whether `root` lies in the destination, or where an organization of the person keeps its repositories.
+fn in_a_home(root: &str, dest: &Path, opts: &PlanOptions) -> bool {
+    crate::release::under(root, &dest.to_string_lossy())
+        || opts
+            .homes
+            .iter()
+            .any(|(org, home)| crate::release::under(root, &home.join(org).to_string_lossy()))
+}
+
+/// What a source that a scan could not read still holds under `refs/heads` and `refs/tags` (BUG-180).
+struct WholeRefs {
+    /// Each branch and tag, with the commit it peels to when it can be read.
+    refs: Vec<(String, Option<Oid>)>,
+    /// Whether `HEAD` names a commit that can be read; when it does, what cannot be read is the history under it.
+    head: bool,
+    /// Branches that peel to a commit.
+    branches: usize,
+    /// `origin`, without credentials.
+    origin: Option<String>,
+}
+
+/// `None` when nothing can be brought branch by branch: the source does not open, is a linked worktree (its refs are
+/// the main repository's, so it is never a project of its own) or has no branch or tag that names a commit.
+fn whole_refs(root: &Path) -> Option<WholeRefs> {
+    let repo = git::open_repository(root).ok()?;
+    if repo.is_worktree() {
+        return None;
+    }
+    let mut refs = Vec::new();
+    for r in repo.references().ok()?.flatten() {
+        let Some(name) = r.name() else { continue };
+        if name.starts_with("refs/heads/") || name.starts_with("refs/tags/") {
+            let commit = r.peel(ObjectType::Commit).ok().map(|o| o.id());
+            refs.push((name.to_owned(), commit));
+        }
+    }
+    if refs.iter().all(|(_, c)| c.is_none()) {
+        return None;
+    }
+    refs.sort_by(|a, b| a.0.cmp(&b.0));
+    let branches = refs
+        .iter()
+        .filter(|(n, c)| n.starts_with("refs/heads/") && c.is_some())
+        .count();
+    let origin = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|r| r.url().map(without_credentials));
+    let head = repo.head().and_then(|h| h.peel_to_commit()).is_ok();
+    Some(WholeRefs {
+        head,
+        refs,
+        branches,
+        origin,
+    })
+}
+
+/// A source whose `HEAD` does not resolve but has branches or tags: apply brings them with the same `mirror` step as any
+/// source, which takes them one at a time when history is missing.
+fn broken_source_item(
+    index: &Index,
+    u: &UnreadableRow,
+    whole: &WholeRefs,
+    dest: &Path,
+    opts: &PlanOptions,
+    namer: &mut Namer,
+) -> Item {
+    let root = u.root.as_str();
+    let org = opts.owner.clone();
+    let repo = folder_name(root).to_owned();
+    let mut item = left_out(root, Class::Recoverable, "");
+    item.key = format!("ruta:{root}");
+    item.org = Some(org.clone());
+    item.repo = Some(repo.clone());
+    item.action = Action::Create;
+    item.mirrored_branches = whole.branches;
+    if !safe_component(&org) || !safe_component(&repo) {
+        return conflict(
+            item,
+            format!("el nombre {org}/{repo} no es una carpeta segura"),
+        );
+    }
+    let key = item.key.clone();
+    // Any one commit, never all of them: a branch with missing history is never brought, so asking for all would make
+    // another `<name>-2` on every plan (BUG-10).
+    let holds_any = |existing: &Path| {
+        DestRepo::open(existing).is_ok_and(|d| {
+            whole
+                .refs
+                .iter()
+                .any(|(_, c)| c.is_some_and(|c| d.has_commit(c)))
+        })
+    };
+    let target = namer.pick(
+        &opts.root_for(dest, &org).join(&org).join(&repo),
+        |existing| {
+            unfinished_create(index, dest, &key) || is_empty_dir(existing) || holds_any(existing)
+        },
+    );
+    item.target = Some(target.to_string_lossy().into_owned());
+    let held = if target.exists() && !is_empty_dir(&target) && !unfinished_create(index, dest, &key)
+    {
+        DestRepo::open(&target).ok()
+    } else {
+        None
+    };
+    if let Some(d) = held {
+        item.action = Action::Present;
+        for (name, commit) in &whole.refs {
+            if !commit.is_some_and(|c| d.has_commit(c)) {
+                item.notes.push(format!("{name}: no está en el destino"));
+            }
+        }
+        // Whether a ref is absent for its missing history or because it is newer is not known here: the count says it,
+        // and `release` keeps the folder.
+        item.reason = if item.notes.is_empty() {
+            "el destino ya tiene las ramas y etiquetas de la fuente".to_owned()
+        } else {
+            format!(
+                "el destino tiene parte de las ramas y etiquetas de la fuente; faltan {}, que no se traen",
+                item.notes.len()
+            )
+        };
+        return item;
+    }
+    item.reason = format!(
+        "{}; se traen sus ramas y etiquetas completas",
+        if whole.head {
+            "le falta parte de su historia"
+        } else {
+            "HEAD no resuelve"
+        }
+    );
+    item.notes
+        .push(format!("el árbol de trabajo de {root} no se trae"));
+    if let Some(url) = &whole.origin {
+        item.notes.push(format!(
+            "su origin {url} no se usa: el proyecto va a {org} sin origin"
+        ));
+    }
+    if refused_for_incomplete_history(index, dest, &item.key, u.seen_at) {
+        item.action = Action::Skip;
+        item.class = Class::IncompleteHistory;
+        item.target = None;
+        item.reason = format!(
+            "ninguna rama de {root} tiene la historia completa en la fuente (apply anterior); no se crea hasta reescanearla"
         );
     }
     item
@@ -1394,6 +2007,7 @@ fn recoverable_item(
             source: root.to_owned(),
             source_ref: None,
             oid: Some(t.oid.to_hex()),
+            dirty_hash: None,
         });
     }
     item.head_ref = rec
@@ -1524,6 +2138,10 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
             ));
             return Ok(plan);
         };
+        if is_reftable_source(row) {
+            plan.refused = Some(format!("{source_s}: {REFTABLE_SOURCE}"));
+            return Ok(plan);
+        }
         let row_refs = index.refs(row.id)?;
         let copy = Copy {
             root: row.root.clone(),
@@ -1543,9 +2161,6 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
             verdict: Verdict::Adds,
             reasons: Vec::new(),
         };
-        if copy.branches.is_empty() && row.head.is_some() {
-            notes.push(format!("{}: HEAD sin rama local: no se trae", row.root));
-        }
         adds.extend(copy_adds(
             index,
             &copy,
@@ -1607,6 +2222,74 @@ pub fn join(index: &Index, target: &Path, sources: &[PathBuf]) -> Result<Plan, O
 mod tests {
     use super::*;
 
+    /// BUG-113 a: the plan tells its three stages in order, then how many projects are planned of the total.
+    #[test]
+    fn plan_with_progress_reports_the_stages_then_each_project() {
+        let dir =
+            std::env::temp_dir().join(format!("sounding-plan-progress-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut idx = Index::open_in_memory().expect("index");
+        for (name, origin) in [("a", "Acme/One"), ("b", "Acme/Two")] {
+            let root = dir.join("src").join(name);
+            std::fs::create_dir_all(&root).expect("mkdir");
+            let repo = git2::Repository::init(&root).expect("init");
+            repo.remote("origin", &format!("https://github.com/{origin}.git"))
+                .expect("remote");
+            std::fs::write(root.join("f.txt"), "1\n").expect("write");
+            let mut gi = repo.index().expect("index");
+            gi.add_path(Path::new("f.txt")).expect("add");
+            gi.write().expect("write index");
+            let tree = repo
+                .find_tree(gi.write_tree().expect("tree"))
+                .expect("find");
+            let sig = git2::Signature::new("t", "t@example.invalid", &git2::Time::new(1_000, 0))
+                .expect("sig");
+            repo.commit(Some("HEAD"), &sig, &sig, "step", &tree, &[])
+                .expect("commit");
+            idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+                .expect("save");
+        }
+        let mut seen = Vec::new();
+        let plan = plan_with_progress(&idx, &dir.join("dest"), &PlanOptions::default(), &mut |p| {
+            seen.push(p)
+        })
+        .expect("plan");
+        assert_eq!(plan.items.len(), 2, "{plan:?}");
+        assert_eq!(
+            seen,
+            [
+                PlanProgress::Checking(2),
+                PlanProgress::ReadingHistories,
+                PlanProgress::Planning(2),
+                PlanProgress::Planned(1, 2),
+                PlanProgress::Planned(2, 2),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// BUG-113 a (Codex, wave 3): an empty index still ends with the final count, «0 de 0».
+    #[test]
+    fn plan_with_progress_of_an_empty_index_ends_with_zero_of_zero() {
+        let idx = Index::open_in_memory().expect("index");
+        let dest = std::env::temp_dir().join(format!(
+            "sounding-plan-progress-empty-{}",
+            std::process::id()
+        ));
+        let mut seen = Vec::new();
+        plan_with_progress(&idx, &dest, &PlanOptions::default(), &mut |p| seen.push(p))
+            .expect("plan");
+        assert_eq!(
+            seen,
+            [
+                PlanProgress::Checking(0),
+                PlanProgress::ReadingHistories,
+                PlanProgress::Planning(0),
+                PlanProgress::Planned(0, 0),
+            ]
+        );
+    }
+
     #[test]
     fn a_name_that_climbs_or_is_not_one_folder_is_not_safe() {
         for bad in ["", ".", "..", "a/b", "a\\b", "c:", "x.", "x "] {
@@ -1623,6 +2306,7 @@ mod tests {
             owner: OWNER_WITHOUT_ORIGIN.to_owned(),
             homes: vec![("inovacc".to_owned(), PathBuf::from(r"B:\platform"))],
             only: None,
+            home: None,
         };
         let dest = Path::new(r"D:\repos");
         assert_eq!(opts.root_for(dest, "InovAcc"), Path::new(r"B:\platform"));
@@ -1659,7 +2343,26 @@ mod tests {
             source: r"D:\src".to_owned(),
             source_ref: None,
             oid: None,
+            dirty_hash: None,
         }
+    }
+
+    #[test]
+    fn the_fingerprint_is_read_from_its_trailer_line_and_never_from_the_subject() {
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\n"),
+            Some("abc")
+        );
+        assert_eq!(dirty_hash_trailer("wip: x\n"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: x\n\nSounding-Dirty-Hash: abc\nSounding-Dirty-Hash: def\n"),
+            Some("def")
+        );
+        assert_eq!(dirty_hash_trailer("Sounding-Dirty-Hash: abc"), None);
+        assert_eq!(
+            dirty_hash_trailer("wip: cambios en D:\\Sounding-Dirty-Hash: abc"),
+            None
+        );
     }
 
     /// BUG-19: a branch `wip/<x>` of the person's own organization that cannot move forward is written under its

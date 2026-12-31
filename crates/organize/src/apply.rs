@@ -59,6 +59,8 @@ pub struct ProjectResult {
     pub refs_verified: usize,
     /// Refs that exist with another target: left as they are.
     pub conflicts: Vec<String>,
+    /// What a step left out on purpose (BUG-100: build output of a copy's uncommitted work), one line per step.
+    pub notes: Vec<String>,
     pub error: Option<String>,
     /// For a project that was not written: why.
     pub reason: Option<String>,
@@ -104,6 +106,7 @@ struct Stats {
     present: usize,
     verified: usize,
     conflicts: Vec<String>,
+    notes: Vec<String>,
     detail: String,
 }
 
@@ -313,6 +316,7 @@ fn apply_tracked(
             refs_present: 0,
             refs_verified: 0,
             conflicts: Vec::new(),
+            notes: Vec::new(),
             error: None,
             reason: None,
         };
@@ -412,6 +416,7 @@ impl Run<'_, '_> {
                 self.r.refs_present += stats.present;
                 self.r.refs_verified += stats.verified;
                 self.r.conflicts.extend(stats.conflicts);
+                self.r.notes.extend(stats.notes);
                 Ok(())
             }
             Err(Stop::Failed(e)) => {
@@ -429,13 +434,15 @@ impl Run<'_, '_> {
         // A target lies under the destination, or under the root of one of the person's own organizations
         // (operator, 2026-11-13: B:\platform); the same safe-path check holds for both.
         let homes = self.index.homes()?;
-        let rel = target
+        let (root, rel) = target
             .strip_prefix(self.dest)
             .ok()
+            .map(|rel| (self.dest, rel))
             .or_else(|| {
-                homes
-                    .iter()
-                    .find_map(|(_, root)| target.strip_prefix(Path::new(root)).ok())
+                homes.iter().find_map(|(_, root)| {
+                    let root = Path::new(root);
+                    target.strip_prefix(root).ok().map(|rel| (root, rel))
+                })
             })
             .ok_or_else(|| {
                 Stop::Failed(format!("{} no está dentro del destino", target.display()))
@@ -450,6 +457,11 @@ impl Run<'_, '_> {
             )));
         }
         if item.action == Action::Create || item.class == Class::Recoverable {
+            // BUG-111, BUG-112: the plan checked this, but the disk may have changed since (a link or a repository
+            // appeared on the way). Nothing is written below a link out of the root or inside another Git tree.
+            if let Some(reason) = crate::place::refusal(root, &target, true) {
+                return Err(Stop::Failed(reason));
+            }
             self.create(&target)?;
         }
         if item.class == Class::Recoverable {
@@ -522,9 +534,11 @@ impl Run<'_, '_> {
             },
         )?;
         let source = item.source.as_str();
-        if item.class == Class::Recoverable {
+        if item.class == Class::Recoverable && item.action == Action::Recoverable {
             return self.recover(Path::new(source), target);
         }
+        // BUG-180: a `crear` of this class is a source a scan could not read: only its whole branches and tags come.
+        let broken = item.class == Class::Recoverable;
         if item.class == Class::NoHistory {
             self.step(
                 "snapshot",
@@ -540,14 +554,20 @@ impl Run<'_, '_> {
         self.step(
             "mirror",
             || mirror_present(source, target),
-            || mirror(source, target),
+            || mirror(source, target, broken),
         )?;
         let head_ref = item.head_ref.as_deref();
         self.step(
             "head",
             || has_head(target),
-            || set_head(source, head_ref, target),
+            || set_head(source, head_ref, target, broken),
         )?;
+        if broken {
+            // said on every run, also when the steps are skipped
+            self.r
+                .notes
+                .push(format!("el árbol de trabajo de {source} no se trae"));
+        }
         if let Some(url) = &item.origin {
             let url = without_credentials(url);
             self.step(
@@ -758,24 +778,13 @@ fn pack(src: &Repository, dst: &Repository, commits: &[Oid], objects: &[Oid]) ->
     carry_shallow(src, dst)
 }
 
-/// The commits where a shallow repository's history stops: the `shallow` file of its common git directory.
-fn shallow_boundary(repo: &Repository) -> Vec<Oid> {
-    fs::read_to_string(repo.commondir().join("shallow"))
-        .map(|s| {
-            s.lines()
-                .filter_map(|l| Oid::from_str(l.trim()).ok())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The boundary commits of a shallow `src` that `dst` holds but does not mark as its own boundary.
 fn shallow_unmarked(src: &Repository, dst: &Repository) -> Vec<Oid> {
     if !src.is_shallow() {
         return Vec::new();
     }
-    let marked = shallow_boundary(dst);
-    shallow_boundary(src)
+    let marked = git::shallow_boundary(dst);
+    git::shallow_boundary(src)
         .into_iter()
         .filter(|o| !marked.contains(o) && dst.find_commit(*o).is_ok())
         .collect()
@@ -790,7 +799,7 @@ fn carry_shallow(src: &Repository, dst: &Repository) -> Result<(), Stop> {
     if add.is_empty() {
         return Ok(());
     }
-    let mut all = shallow_boundary(dst);
+    let mut all = git::shallow_boundary(dst);
     all.extend(add);
     all.sort();
     let text: String = all.iter().map(|o| format!("{o}\n")).collect();
@@ -850,8 +859,19 @@ fn remove_if_without_refs(target: &Path) -> Result<(), Stop> {
     Ok(())
 }
 
-fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
-    let src = git::open_repository(Path::new(source))?;
+/// `broken` (BUG-180): the source was recorded as unreadable, so it may stop opening or lose its refs; then the empty
+/// repository this create made is removed. An ordinary source with no refs still gives an empty mirror.
+fn mirror(source: &str, target: &Path, broken: bool) -> Result<Stats, Stop> {
+    let src = match git::open_repository(Path::new(source)) {
+        Ok(src) => src,
+        Err(e) if broken => {
+            remove_if_without_refs(target)?;
+            return Err(Stop::Failed(format!(
+                "la fuente {source} ya no se abre: {e:#}"
+            )));
+        }
+        Err(e) => return Err(e.into()),
+    };
     let dst = git::open_repository(target)?;
     let refs = mirror_refs(&src)?;
     let commits: Vec<Oid> = refs.iter().filter_map(|(_, _, c)| *c).collect();
@@ -911,6 +931,13 @@ fn mirror(source: &str, target: &Path) -> Result<Stats, Stop> {
             crate::plan::NO_COMPLETE_HISTORY
         )));
     }
+    if broken && wanted.is_empty() {
+        drop(dst);
+        remove_if_without_refs(target)?;
+        return Err(Stop::Failed(format!(
+            "no llegó ninguna rama ni etiqueta de {source}"
+        )));
+    }
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = if incomplete == 0 {
         format!("{} ramas y etiquetas", refs.len())
@@ -929,20 +956,26 @@ fn is_missing_object(error: &str) -> bool {
     error.contains("object not found")
 }
 
-fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats, Stop> {
+fn set_head(
+    source: &str,
+    head_ref: Option<&str>,
+    target: &Path,
+    broken: bool,
+) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
     let complete = |r: &str| {
         dst.find_reference(r)
             .and_then(|x| x.peel(ObjectType::Commit))
             .is_ok()
     };
+    let mut said = None;
     match head_ref.filter(|r| complete(r)) {
         Some(name) => dst.set_head(name)?,
         None => {
             let src = git::open_repository(Path::new(source))?;
             // The source's HEAD may itself name a commit it does not have (BUG-4): then it is not brought either.
             let oid = src.head().and_then(|h| h.peel_to_commit()).map(|c| c.id());
-            if let Ok(oid) = oid
+            if let Ok(oid) = oid.as_ref().copied()
                 && dst.find_commit(oid).is_ok()
             {
                 dst.set_head_detached(oid)?;
@@ -955,7 +988,18 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
                     .filter(|n| n.starts_with("refs/heads/") && complete(n))
                     .min();
                 match first {
-                    Some(name) => dst.set_head(&name)?,
+                    Some(name) => {
+                        dst.set_head(&name)?;
+                        // An ordinary source with no commit yet is not one whose HEAD is broken.
+                        if let Err(e) = &oid
+                            && (broken || e.code() != ErrorCode::UnbornBranch)
+                        {
+                            let short = name.strip_prefix("refs/heads/").unwrap_or(&name);
+                            said = Some(format!(
+                                "HEAD de {source} no resuelve: el destino queda en {short}"
+                            ));
+                        }
+                    }
                     None => {
                         return Ok(Stats {
                             detail:
@@ -968,7 +1012,9 @@ fn set_head(source: &str, head_ref: Option<&str>, target: &Path) -> Result<Stats
             }
         }
     }
-    checkout(target)
+    let mut stats = checkout(target)?;
+    stats.conflicts.extend(said);
+    Ok(stats)
 }
 
 fn checkout(target: &Path) -> Result<Stats, Stop> {
@@ -1096,7 +1142,20 @@ fn copy_files(source: &Path, target: &Path) -> Result<Stats, Stop> {
     })
 }
 
-/// Branches and stashes of one source as refs of the target.
+/// The commit an [`AddKind::Head`] brings. The source is read again, as for a branch: a `HEAD` still detached that
+/// moved on from the planned commit gives the newer one; anywhere else, the planned commit, as a stash does.
+fn head_commit(src: &Repository, planned: Oid) -> Result<Oid, git2::Error> {
+    src.find_commit(planned)?;
+    if src.head_detached()?
+        && let Ok(now) = src.head().and_then(|h| h.peel_to_commit())
+        && src.graph_descendant_of(now.id(), planned).unwrap_or(false)
+    {
+        return Ok(now.id());
+    }
+    Ok(planned)
+}
+
+/// Branches, stashes and a detached `HEAD` of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
     let dst = match git::open_repository(target) {
@@ -1140,6 +1199,18 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(&src, Oid::from_str(oid)?) {
+                Ok(oid) => {
+                    source_of.push((oid, r.clone()));
+                    oid
+                }
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",
@@ -1350,6 +1421,15 @@ fn import_refs_reftable(
                 src.find_commit(oid)?;
                 oid
             }
+            (AddKind::Head, Some(r), Some(oid)) => match head_commit(src, Oid::from_str(oid)?) {
+                Ok(oid) => oid,
+                Err(e) => {
+                    unreadable.push(format!(
+                        "{r}: no se puede leer en la fuente ({e}); no se trae"
+                    ));
+                    continue;
+                }
+            },
             _ => {
                 return Err(Stop::Failed(format!(
                     "{}: el plan no dice de dónde sale",
@@ -1377,6 +1457,7 @@ fn import_refs_reftable(
             done.copied,
             done.already
         ),
+        ..Stats::default()
     })
 }
 
@@ -1385,6 +1466,24 @@ fn sounding_signature() -> Result<Signature<'static>, Stop> {
         "Sounding Organizar",
         "organizar@sounding.local",
     )?)
+}
+
+/// The message of a wip commit: `subject`, and the fingerprint the plan gave as its trailer, so that a later plan
+/// knows this work is brought (R-18). Without a fingerprint, the subject alone; so too when the work of `source` is no
+/// longer the one the scan read, or cannot be read again, since that fingerprint could name work the commit does not
+/// hold: it is brought once more instead. Call it after the commit's tree is made.
+fn wip_message(subject: String, source: &str, add: &BranchAdd) -> String {
+    let Some(planned) = &add.dirty_hash else {
+        return subject;
+    };
+    let now = git::open_repository(Path::new(source)).and_then(|repo| git::dirty_hash(&repo));
+    if !now.is_ok_and(|now| now.as_ref() == Some(planned)) {
+        return subject;
+    }
+    format!(
+        "{subject}\n\n{}{planned}\n",
+        crate::plan::DIRTY_HASH_TRAILER
+    )
 }
 
 /// The uncommitted work of a copy as a commit over its HEAD, written only into the target's object database. The
@@ -1422,80 +1521,8 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         }
         Err(e) => return Err(e),
     }
-    let mut tree_index = git2::Index::new()?;
-    tree_index.read_tree(&head.tree()?)?;
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let mut files = 0usize;
-    for entry in src.statuses(Some(&mut opts))?.iter() {
-        let Some(rel) = entry.path() else { continue };
-        let full = workdir.join(rel);
-        let meta = fs::symlink_metadata(&full);
-        let gone = entry.status().contains(Status::WT_DELETED)
-            || meta
-                .as_ref()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        if gone {
-            let _ = tree_index.remove_path(Path::new(rel));
-            continue;
-        }
-        let Ok(meta) = meta else { continue };
-        if meta.is_dir() {
-            // A submodule that moved to another commit is a change of this repository: its gitlink takes the commit
-            // the submodule's folder is at. Changes inside a submodule are the submodule's own (its repository is
-            // indexed on its own), and an untracked folder is left to its own repository too.
-            if let Some(e) = tree_index.get_path(Path::new(rel), 0)
-                && e.mode == 0o160_000
-                && let Some(at) = git::open_repository(&full)
-                    .ok()
-                    .and_then(|r| r.head().ok().and_then(|h| h.target()))
-                && at != e.id
-            {
-                let moved = IndexEntry {
-                    ctime: IndexTime::new(0, 0),
-                    mtime: IndexTime::new(0, 0),
-                    dev: 0,
-                    ino: 0,
-                    mode: 0o160_000,
-                    uid: 0,
-                    gid: 0,
-                    file_size: 0,
-                    id: at,
-                    flags: e.flags,
-                    flags_extended: 0,
-                    path: e.path.clone(),
-                };
-                tree_index.add(&moved)?;
-                files += 1;
-            }
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
-        let id = dst.blob_path(&full)?;
-        let mode = tree_index
-            .get_path(Path::new(rel), 0)
-            .map_or(0o100_644, |e| e.mode);
-        tree_index.add(&IndexEntry {
-            ctime: IndexTime::new(0, 0),
-            mtime: IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode,
-            uid: 0,
-            gid: 0,
-            file_size: u32::try_from(meta.len()).unwrap_or(u32::MAX),
-            id,
-            flags: u16::try_from(rel.len().min(0x0FFF)).unwrap_or(0x0FFF),
-            flags_extended: 0,
-            path: rel.as_bytes().to_vec(),
-        })?;
-        files += 1;
-    }
-    let tree_id = tree_index.write_tree_to(&dst)?;
+    let (tree_id, files, left_out) =
+        wip_tree_report(&src, workdir, &dst, &head.tree()?, &|p| dst.blob_path(p))?;
     let mut stats = Stats::default();
     if tree_id == head.tree_id() {
         stats.detail = format!("{}: no hay commit", crate::plan::WIP_WITHOUT_CHANGES);
@@ -1507,7 +1534,11 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
         None,
         &sig,
         &sig,
-        &format!("wip: cambios sin confirmar en {source}"),
+        &wip_message(
+            format!("wip: cambios sin confirmar en {source}"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[&parent],
     )?;
@@ -1519,6 +1550,11 @@ fn import_wip_over_head(source: &str, add: &BranchAdd, target: &Path) -> Result<
     };
     verify_refs(&dst, &wanted, &mut stats)?;
     stats.detail = format!("{files} archivos sobre {}", head.id());
+    if !left_out.is_empty() {
+        let summary = left_out_summary(&left_out);
+        stats.detail = format!("{}; {summary}", stats.detail);
+        stats.notes.push(format!("{source}: {summary}"));
+    }
     Ok(stats)
 }
 
@@ -1530,13 +1566,21 @@ fn import_wip_without_head(
     workdir: &Path,
 ) -> Result<Stats, Stop> {
     let mut files = 0usize;
-    let tree_id = tree_of(dst, workdir, &mut files)?.ok_or("la carpeta no tiene archivos")?;
+    // BUG-100: with no HEAD there is no committed `.gitignore`; build output and huge files are still left out
+    let mut left_out = Some(Vec::new());
+    let tree_id = tree_of_in(dst, workdir, workdir, &mut files, &mut left_out)?
+        .ok_or("la carpeta no tiene archivos")?;
+    let left_out = left_out.unwrap_or_default();
     let sig = sounding_signature()?;
     let commit = dst.commit(
         None,
         &sig,
         &sig,
-        &format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+        &wip_message(
+            format!("wip: árbol de trabajo de {source} (su HEAD no se puede leer)"),
+            source,
+            add,
+        ),
         &dst.find_tree(tree_id)?,
         &[],
     )?;
@@ -1550,11 +1594,28 @@ fn import_wip_without_head(
     verify_refs(dst, &wanted, &mut stats)?;
     stats.detail =
         format!("{files} archivos; el HEAD de la fuente no se puede leer, commit sin padre");
+    if !left_out.is_empty() {
+        let summary = left_out_summary(&left_out);
+        stats.detail = format!("{}; {summary}", stats.detail);
+        stats.notes.push(format!("{source}: {summary}"));
+    }
     Ok(stats)
 }
 
 /// A tree of the files under `dir` written into `dst`: no `.git`, none of the skipped folders, no empty folders.
 fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid>, Stop> {
+    tree_of_in(dst, dir, dir, files, &mut None)
+}
+
+/// [`tree_of`] below `root`. With `left_out` set, a file that is build output or over [`WIP_BIG`] stays out of the
+/// tree and its path relative to `root` is recorded there (BUG-100).
+fn tree_of_in(
+    dst: &Repository,
+    root: &Path,
+    dir: &Path,
+    files: &mut usize,
+    left_out: &mut Option<Vec<String>>,
+) -> Result<Option<Oid>, Stop> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
     entries.sort_by_key(fs::DirEntry::file_name);
     let mut builder = dst.treebuilder(None)?;
@@ -1571,11 +1632,23 @@ fn tree_of(dst: &Repository, dir: &Path, files: &mut usize) -> Result<Option<Oid
             if git::is_skipped(&name) {
                 continue;
             }
-            if let Some(sub) = tree_of(dst, &entry.path(), files)? {
+            if let Some(sub) = tree_of_in(dst, root, &entry.path(), files, left_out)? {
                 builder.insert(&name, sub, 0o040_000)?;
                 n += 1;
             }
         } else if ft.is_file() {
+            if let Some(out) = left_out.as_mut() {
+                let rel = entry
+                    .path()
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let len = entry.metadata().map_or(0, |m| m.len());
+                if !rel.is_empty() && is_build_output(&rel, len) {
+                    out.push(rel);
+                    continue;
+                }
+            }
             let blob = dst.blob_path(&entry.path())?;
             builder.insert(&name, blob, 0o100_644)?;
             *files += 1;
@@ -1627,4 +1700,291 @@ fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
     stats.verified = blobs;
     stats.detail = format!("{files} archivos");
     Ok(stats)
+}
+
+/// The tree of the work in `src`'s working tree (`workdir`) laid over `head_tree`: what `sounding join` commits as a
+/// `wip` branch. Blobs and trees are written into `dst`, each blob made by `blob` (`join`: `dst.blob_path`, the file's bytes as they are, since `dst` is not the copy); `keep` passes a handle whose object database has an in-memory
+/// backend first, so that judging a copy writes nothing. Also returns how many files were changed or added.
+pub(crate) fn wip_tree(
+    src: &Repository,
+    workdir: &Path,
+    dst: &Repository,
+    head_tree: &git2::Tree<'_>,
+    blob: &dyn Fn(&Path) -> Result<Oid, git2::Error>,
+) -> Result<(Oid, usize), git2::Error> {
+    wip_tree_report(src, workdir, dst, head_tree, blob).map(|(id, files, _)| (id, files))
+}
+
+/// Largest untracked file a wip commit carries (BUG-100).
+const WIP_BIG: u64 = 100 * 1024 * 1024;
+
+/// Whether an untracked file of `len` bytes at `rel` is build output or too big to carry in a wip commit: a folder
+/// or an extension [`crate::keep::regenerable`] knows, a `.exe`, `.dll` or `.jar`, or a file over [`WIP_BIG`].
+fn is_build_output(rel: &str, len: u64) -> bool {
+    len > WIP_BIG
+        || crate::keep::regenerable(rel)
+        || Path::new(rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| {
+                ["exe", "dll", "jar"]
+                    .iter()
+                    .any(|x| e.eq_ignore_ascii_case(x))
+            })
+}
+
+/// What the step says about the paths a wip tree left out: how many, and at most eight names (a folder once, as
+/// `dist/`), then how many more.
+fn left_out_summary(paths: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for p in paths {
+        let n = p
+            .split_once('/')
+            .map_or_else(|| p.clone(), |(top, _)| format!("{top}/"));
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
+    let mut s = format!("fuera: {} ({}", paths.len(), shown.join(", "));
+    if names.len() > 8 {
+        s.push_str(&format!(", y {} más", names.len() - 8));
+    }
+    s.push(')');
+    s
+}
+
+/// One line of a `.gitignore`.
+struct IgnoreRule {
+    negate: bool,
+    dir_only: bool,
+    anchored: bool,
+    segs: Vec<String>,
+}
+
+fn parse_ignore(text: &str) -> Vec<IgnoreRule> {
+    text.lines()
+        .filter_map(|line| {
+            let mut l = line.trim_end().to_owned();
+            if l.is_empty() || l.starts_with('#') {
+                return None;
+            }
+            let negate = l.starts_with('!');
+            if negate {
+                l.remove(0);
+            }
+            if l.starts_with("\\#") || l.starts_with("\\!") {
+                l.remove(0);
+            }
+            let dir_only = l.ends_with('/');
+            let body = l.trim_end_matches('/');
+            if body.is_empty() {
+                return None;
+            }
+            let anchored = body.contains('/');
+            let body = body.trim_start_matches('/');
+            Some(IgnoreRule {
+                negate,
+                dir_only,
+                anchored,
+                segs: body.split('/').map(str::to_owned).collect(),
+            })
+        })
+        .collect()
+}
+
+impl IgnoreRule {
+    /// Whether the rule matches `parts`, a path below the folder the `.gitignore` is in.
+    fn matches(&self, parts: &[&str], is_dir: bool) -> bool {
+        if self.dir_only && !is_dir {
+            return false;
+        }
+        if self.anchored {
+            seg_match(&self.segs, parts)
+        } else {
+            parts
+                .last()
+                .zip(self.segs.first())
+                .is_some_and(|(name, pat)| glob(pat, name))
+        }
+    }
+}
+
+/// `pat`, a path split in segments with `**` for any number of them, against `parts`.
+fn seg_match(pat: &[String], parts: &[&str]) -> bool {
+    match pat.split_first() {
+        None => parts.is_empty(),
+        Some((p, rest)) if p == "**" => (0..=parts.len()).any(|k| seg_match(rest, &parts[k..])),
+        Some((p, rest)) => parts
+            .split_first()
+            .is_some_and(|(head, tail)| glob(p, head) && seg_match(rest, tail)),
+    }
+}
+
+/// `*` and `?` within one name; a backslash makes the next character literal. Character classes are not read.
+fn glob(pat: &str, name: &str) -> bool {
+    fn go(p: &[char], t: &[char]) -> bool {
+        match p.split_first() {
+            None => t.is_empty(),
+            Some((&'*', rest)) => (0..=t.len()).any(|k| go(rest, &t[k..])),
+            Some((&'?', rest)) => t.split_first().is_some_and(|(_, tail)| go(rest, tail)),
+            Some((&'\\', rest)) if !rest.is_empty() => {
+                t.first() == Some(&rest[0]) && go(&rest[1..], &t[1..])
+            }
+            Some((c, rest)) => t.first() == Some(c) && go(rest, t.get(1..).unwrap_or_default()),
+        }
+    }
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = name.chars().collect();
+    go(&p, &t)
+}
+
+/// The `.gitignore` files committed in a head tree, read when first needed.
+struct HeadIgnore<'a, 'b> {
+    repo: &'a Repository,
+    tree: &'a git2::Tree<'b>,
+    files: BTreeMap<String, Vec<IgnoreRule>>,
+}
+
+impl HeadIgnore<'_, '_> {
+    fn load(&mut self, dir: &str) {
+        if self.files.contains_key(dir) {
+            return;
+        }
+        let path = if dir.is_empty() {
+            ".gitignore".to_owned()
+        } else {
+            format!("{dir}/.gitignore")
+        };
+        let rules = self
+            .tree
+            .get_path(Path::new(&path))
+            .ok()
+            .and_then(|e| self.repo.find_blob(e.id()).ok())
+            .map(|b| parse_ignore(&String::from_utf8_lossy(b.content())))
+            .unwrap_or_default();
+        self.files.insert(dir.to_owned(), rules);
+    }
+
+    /// Whether the `.gitignore` files of the head, the root one and those of the folders on the way, ignore `rel`
+    /// or a folder above it. The last matching rule of a path wins, as git reads them.
+    fn is_ignored(&mut self, rel: &str) -> bool {
+        let parts: Vec<&str> = rel.split('/').collect();
+        for n in 1..=parts.len() {
+            let is_dir = n < parts.len();
+            let mut ignored = false;
+            for d in 0..n {
+                let dir = parts[..d].join("/");
+                self.load(&dir);
+                for rule in self.files.get(&dir).into_iter().flatten() {
+                    if rule.matches(&parts[d..n], is_dir) {
+                        ignored = !rule.negate;
+                    }
+                }
+            }
+            if ignored {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// [`wip_tree`] and the paths it left out (BUG-100): an untracked file, one the head's tree does not hold, stays
+/// out when the head's own `.gitignore` ignores it, when it is build output or when it is over [`WIP_BIG`]. A
+/// tracked file that changed is always carried.
+pub(crate) fn wip_tree_report(
+    src: &Repository,
+    workdir: &Path,
+    dst: &Repository,
+    head_tree: &git2::Tree<'_>,
+    blob: &dyn Fn(&Path) -> Result<Oid, git2::Error>,
+) -> Result<(Oid, usize, Vec<String>), git2::Error> {
+    let mut ignore = HeadIgnore {
+        repo: src,
+        tree: head_tree,
+        files: BTreeMap::new(),
+    };
+    let mut left_out: Vec<String> = Vec::new();
+    let mut tree_index = git2::Index::new()?;
+    tree_index.read_tree(head_tree)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let mut files = 0usize;
+    for entry in src.statuses(Some(&mut opts))?.iter() {
+        let Some(rel) = entry.path() else { continue };
+        let full = workdir.join(rel);
+        let meta = fs::symlink_metadata(&full);
+        let gone = entry.status().contains(Status::WT_DELETED)
+            || meta
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            let _ = tree_index.remove_path(Path::new(rel));
+            continue;
+        }
+        let Ok(meta) = meta else { continue };
+        if meta.is_dir() {
+            // A submodule that moved to another commit is a change of this repository: its gitlink takes the commit
+            // the submodule's folder is at. Changes inside a submodule are the submodule's own (its repository is
+            // indexed on its own), and an untracked folder is left to its own repository too.
+            if let Some(e) = tree_index.get_path(Path::new(rel), 0)
+                && e.mode == 0o160_000
+                && let Some(at) = git::open_repository(&full)
+                    .ok()
+                    .and_then(|r| r.head().ok().and_then(|h| h.target()))
+                && at != e.id
+            {
+                let moved = IndexEntry {
+                    ctime: IndexTime::new(0, 0),
+                    mtime: IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: 0o160_000,
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: at,
+                    flags: e.flags,
+                    flags_extended: 0,
+                    path: e.path.clone(),
+                };
+                tree_index.add(&moved)?;
+                files += 1;
+            }
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        if tree_index.get_path(Path::new(rel), 0).is_none()
+            && (is_build_output(rel, meta.len()) || ignore.is_ignored(rel))
+        {
+            left_out.push(rel.to_owned());
+            continue;
+        }
+        let id = blob(&full)?;
+        let mode = tree_index
+            .get_path(Path::new(rel), 0)
+            .map_or(0o100_644, |e| e.mode);
+        tree_index.add(&IndexEntry {
+            ctime: IndexTime::new(0, 0),
+            mtime: IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: u32::try_from(meta.len()).unwrap_or(u32::MAX),
+            id,
+            flags: u16::try_from(rel.len().min(0x0FFF)).unwrap_or(0x0FFF),
+            flags_extended: 0,
+            path: rel.as_bytes().to_vec(),
+        })?;
+        files += 1;
+    }
+    let tree_id = tree_index.write_tree_to(dst)?;
+    Ok((tree_id, files, left_out))
 }

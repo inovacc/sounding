@@ -58,6 +58,10 @@ tasks:
         msg: set CARGO_TARGET_DIR in the session before this task
     cmds:
       - task: build:cli
+      # a running sounding.exe cannot be overwritten on Windows but can be renamed: the installed one becomes
+      # sounding.prev.exe (the rollback), then the new one is copied in; a first install has nothing to rename
+      - cmd: mv "{{toSlash .USERPROFILE}}/.local/bin/sounding.exe" "{{toSlash .USERPROFILE}}/.local/bin/sounding.prev.exe"
+        ignore_error: true
       - cp "{{toSlash .CARGO_TARGET_DIR}}/release/sounding-cli.exe" "{{toSlash .USERPROFILE}}/.local/bin/sounding.exe"
 
   run:
@@ -82,6 +86,16 @@ tasks:
     cmds:
       - npm run typecheck --prefix ui
 
+  ui:test:
+    desc: Tests of the window's own logic (node --test over ui/test)
+    cmds:
+      - node --test ui/test/*.test.ts {{.CLI_ARGS}}
+
+  ui:build:
+    desc: Build the window's sources into ui/dist (tsc -b, then vite build)
+    cmds:
+      - npm run build --prefix ui
+
   version:show:
     desc: The workspace and UI version (scripts/release-version.ps1)
     cmds:
@@ -101,6 +115,16 @@ tasks:
       - cargo tauri dev
 
   package:
-    desc: The NSIS installer (target\release\bundle\nsis\)
+    desc: The NSIS installer with the console program, in release\bundle\nsis\ of CARGO_TARGET_DIR (needs `task ui:deps` once)
+    dir: crates/app
+    preconditions:
+      - sh: test -n "{{.CARGO_TARGET_DIR}}"
+        msg: set CARGO_TARGET_DIR in the session before this task
     cmds:
-      - cargo tauri build --bundles nsis
+      - task: build:cli
+      - mkdir -p installer/bin
+      - cp "{{toSlash .CARGO_TARGET_DIR}}/release/sounding-cli.exe" installer/bin/sounding.exe
+      # the updater's signature needs the release key, which only the release workflow has
+      - >-
+        cargo tauri build --bundles nsis --config installer/tauri.json
+        --config '{"bundle":{"createUpdaterArtifacts":false}}' -- -j {{.JOBS}}

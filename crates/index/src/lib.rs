@@ -3,8 +3,12 @@
 //! A snapshot is persisted in one transaction, so a reader never sees a
 //! repository half-replaced.
 
+mod text;
+
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use text::{match_query, query_words, words};
 
 use domain::origin::normalize_origin;
 use domain::{CommitInfo, FileEntry, RefInfo, RefKind, RepoSnapshot, StashInfo};
@@ -36,6 +40,8 @@ pub enum IndexError {
     },
     #[error("artifact metadata is invalid")]
     InvalidArtifactMetadata,
+    #[error("workstream due time does not fit in 64 bits")]
+    WorkstreamOverflow,
 }
 
 const MAX_ARTIFACT_BYTES: usize = 32 * 1024 * 1024;
@@ -314,6 +320,24 @@ CREATE TABLE lumi_artifact_revisions (
     PRIMARY KEY (artifact_id, revision)
 );
 ",
+    // The strings of the indexed files: the words of each distinct content (see `text`).
+    text::MIGRATION,
+    // Workstreams: what `sounding feature` opens, with the time its creator estimated. Reopening a branch is a new
+    // row; a closed row keeps its estimate (operator, 2026-12-16).
+    r"
+CREATE TABLE workstreams (
+    id            INTEGER PRIMARY KEY,
+    repo          TEXT NOT NULL,
+    branch        TEXT NOT NULL,
+    owner         TEXT NOT NULL,
+    opened        INTEGER NOT NULL,
+    estimate_secs INTEGER NOT NULL,
+    due           INTEGER NOT NULL,
+    closed        INTEGER,
+    how           TEXT
+);
+CREATE INDEX workstreams_by_branch ON workstreams(repo, branch);
+",
 ];
 
 /// The account Organizar puts a repository with no `origin` under ([`Index::setting`]).
@@ -364,6 +388,34 @@ pub fn default_path() -> std::path::PathBuf {
     dir.join("index.sqlite")
 }
 
+fn workstream_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Workstream> {
+    Ok(Workstream {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        branch: r.get(2)?,
+        owner: r.get(3)?,
+        opened: r.get(4)?,
+        estimate_secs: r.get(5)?,
+        due: r.get(6)?,
+        closed: r.get(7)?,
+        how: r.get(8)?,
+    })
+}
+
+/// A workstream: a branch and its folder opened with an estimate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Workstream {
+    pub id: i64,
+    pub repo: String,
+    pub branch: String,
+    pub owner: String,
+    pub opened: i64,
+    pub estimate_secs: i64,
+    pub due: i64,
+    pub closed: Option<i64>,
+    pub how: Option<String>,
+}
+
 /// Summary row for one indexed repository.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RepositoryRow {
@@ -401,6 +453,8 @@ pub struct UnreadableRow {
     pub state: domain::UnreadableState,
     pub detail: String,
     pub objects: u64,
+    /// When a scan last recorded it, Unix seconds.
+    pub seen_at: i64,
 }
 
 /// One apply run (or one part `I/N` of a parallel run), as `organize_runs` records it.
@@ -1087,13 +1141,85 @@ impl Index {
             let mut stmt = tx.prepare(
                 "INSERT INTO stashes (repo_id, idx, oid, message) VALUES (?1, ?2, ?3, ?4)",
             )?;
-            for st in &snap.stashes {
+            for st in snap.stashes.iter().flatten() {
                 stmt.execute(params![id, st.index as i64, st.oid, st.message])?;
             }
         }
         relink_nested(&tx, id, &root)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Registers a new open workstream of `branch` in `repo`: who opened it, when (seconds since 1970) and the
+    /// estimate in seconds; it is due at `opened + estimate_secs`. A branch opened again is a new row.
+    ///
+    /// # Errors
+    /// Fails when the due time overflows or on any SQLite error.
+    pub fn open_workstream(
+        &mut self,
+        repo: &str,
+        branch: &str,
+        owner: &str,
+        opened: i64,
+        estimate_secs: i64,
+    ) -> Result<i64, IndexError> {
+        let due = opened
+            .checked_add(estimate_secs)
+            .ok_or(IndexError::WorkstreamOverflow)?;
+        self.conn.execute(
+            "INSERT INTO workstreams (repo, branch, owner, opened, estimate_secs, due)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![repo, branch, owner, opened, estimate_secs, due],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Closes the open workstreams of `branch` in `repo` at `closed` with `how`; returns how many were open.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn close_workstreams(
+        &mut self,
+        repo: &str,
+        branch: &str,
+        closed: i64,
+        how: &str,
+    ) -> Result<usize, IndexError> {
+        Ok(self.conn.execute(
+            "UPDATE workstreams SET closed = ?3, how = ?4
+             WHERE repo = ?1 AND branch = ?2 AND closed IS NULL",
+            params![repo, branch, closed, how],
+        )?)
+    }
+
+    /// The open workstreams, of `repo` when given, oldest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn open_workstreams(&self, repo: Option<&str>) -> Result<Vec<Workstream>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, branch, owner, opened, estimate_secs, due, closed, how
+             FROM workstreams WHERE closed IS NULL AND (?1 IS NULL OR repo = ?1) ORDER BY opened, id",
+        )?;
+        let rows = stmt
+            .query_map([repo], workstream_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every workstream of `repo`, open and closed, oldest first.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn workstream_history(&self, repo: &str) -> Result<Vec<Workstream>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, repo, branch, owner, opened, estimate_secs, due, closed, how
+             FROM workstreams WHERE repo = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map([repo], workstream_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Every indexed repository, ordered by root.
@@ -1155,7 +1281,7 @@ impl Index {
     /// Fails on any SQLite error.
     pub fn unreadable(&self) -> Result<Vec<UnreadableRow>, IndexError> {
         let mut stmt = self.conn.prepare(
-            "SELECT root, state, detail, objects FROM unreadable_repositories ORDER BY root",
+            "SELECT root, state, detail, objects, seen_at FROM unreadable_repositories ORDER BY root",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(UnreadableRow {
@@ -1163,6 +1289,7 @@ impl Index {
                 state: domain::UnreadableState::parse(&r.get::<_, String>(1)?),
                 detail: r.get(2)?,
                 objects: r.get::<_, i64>(3)?.max(0) as u64,
+                seen_at: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -1184,6 +1311,18 @@ impl Index {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the repository recorded at `root` (as stored) has stashes nobody could read; `false` without a row.
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn stashes_unknown(&self, root: &str) -> Result<bool, IndexError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM repositories WHERE root = ?1 AND stash_count IS NULL)",
+            [root],
+            |r| r.get(0),
+        )?)
     }
 
     /// Every indexed commit of a repository as a graph node, without the author and summary text.
@@ -1893,6 +2032,92 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[test]
+    fn workstreams_open_close_and_list_round_trip() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let a = idx.open_workstream("o/r", "feat/a", "ana", 1_000, 3_600)?;
+        let b = idx.open_workstream("o/r", "fix/b", "beto", 2_000, 60)?;
+        idx.open_workstream("o/other", "feat/a", "ana", 3_000, 60)?;
+        assert_ne!(a, b);
+        let mine = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(mine.len(), 2);
+        assert_eq!(mine[0].branch, "feat/a");
+        assert_eq!(mine[0].owner, "ana");
+        assert_eq!(mine[0].due, 4_600, "due = opened + estimate");
+        assert_eq!(mine[0].closed, None);
+        assert_eq!(idx.open_workstreams(None)?.len(), 3);
+        assert_eq!(idx.close_workstreams("o/r", "feat/a", 5_000, "done")?, 1);
+        let left = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].branch, "fix/b");
+        assert_eq!(
+            idx.close_workstreams("o/r", "feat/a", 6_000, "merged")?,
+            0,
+            "nothing open is left to close"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_a_branch_is_a_new_row_and_keeps_the_old_estimate() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let first = idx.open_workstream("o/r", "feat/a", "ana", 1_000, 3_600)?;
+        idx.close_workstreams("o/r", "feat/a", 2_000, "done")?;
+        let second = idx.open_workstream("o/r", "feat/a", "ana", 9_000, 120)?;
+        assert_ne!(first, second);
+        let open = idx.open_workstreams(Some("o/r"))?;
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, second);
+        assert_eq!(open[0].estimate_secs, 120);
+        let (est, how): (i64, Option<String>) = idx.conn.query_row(
+            "SELECT estimate_secs, how FROM workstreams WHERE id = ?1",
+            [first],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(est, 3_600, "the closed row keeps its estimate");
+        assert_eq!(how.as_deref(), Some("done"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_due_time_that_overflows_is_refused() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        assert!(idx.open_workstream("o/r", "b", "x", i64::MAX, 1).is_err());
+        assert!(idx.open_workstream("o/r", "b", "x", 1, i64::MAX).is_err());
+        assert!(idx.open_workstream("o/r", "b", "x", 0, i64::MAX).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn the_previous_schema_opens_and_gains_the_workstreams_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("sounding-index-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("old.sqlite");
+        let previous = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path)?;
+            for sql in &MIGRATIONS[..previous] {
+                conn.execute_batch(sql)?;
+            }
+            conn.pragma_update(None, "user_version", previous as i64)?;
+            conn.execute(
+                "INSERT INTO repositories (root, head, head_ref, commits_truncated, scanned_at)
+                 VALUES ('C:/old/repo', 'abc', 'refs/heads/main', 0, 5)",
+                [],
+            )?;
+        }
+        let mut idx = Index::open(&path)?;
+        assert_eq!(idx.repositories()?.len(), 1, "the old row survives");
+        assert!(idx.open_workstreams(None)?.is_empty());
+        idx.open_workstream("o/r", "feat/a", "ana", 10, 60)?;
+        assert_eq!(idx.open_workstreams(None)?.len(), 1);
+        drop(idx);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
     fn snap(head: &str, n: usize) -> RepoSnapshot {
         RepoSnapshot {
             root: PathBuf::from("C:/repo"),
@@ -1920,11 +2145,12 @@ mod tests {
                 })
                 .collect(),
             commits_truncated: false,
+            cut_points: 0,
             origin: None,
             root_commit: None,
             dirty_count: None,
             dirty_hash: None,
-            stashes: Vec::new(),
+            stashes: Some(Vec::new()),
             linked_worktree: false,
         }
     }
@@ -1932,16 +2158,34 @@ mod tests {
     #[test]
     fn several_settings_are_written_together_or_not_at_all() -> Result<(), IndexError> {
         let idx = Index::open_in_memory()?;
-        idx.set_settings(&[(SETTING_DESTINATION, r"D:\repos"), (SETTING_WORKSPACE, r"B:\platform")])?;
-        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
-        assert_eq!(idx.setting(SETTING_WORKSPACE)?.as_deref(), Some(r"B:\platform"));
+        idx.set_settings(&[
+            (SETTING_DESTINATION, r"D:\repos"),
+            (SETTING_WORKSPACE, r"B:\platform"),
+        ])?;
+        assert_eq!(
+            idx.setting(SETTING_DESTINATION)?.as_deref(),
+            Some(r"D:\repos")
+        );
+        assert_eq!(
+            idx.setting(SETTING_WORKSPACE)?.as_deref(),
+            Some(r"B:\platform")
+        );
         // The second write fails (a trigger refuses it): the first one is rolled back with it.
         idx.conn.execute_batch(
             "CREATE TEMP TRIGGER refuse_insert BEFORE INSERT ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;
              CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON settings WHEN NEW.key = 'workspace' BEGIN SELECT RAISE(ABORT, 'no'); END;",
         )?;
-        assert!(idx.set_settings(&[(SETTING_DESTINATION, r"E:\other"), (SETTING_WORKSPACE, r"E:\work")]).is_err());
-        assert_eq!(idx.setting(SETTING_DESTINATION)?.as_deref(), Some(r"D:\repos"));
+        assert!(
+            idx.set_settings(&[
+                (SETTING_DESTINATION, r"E:\other"),
+                (SETTING_WORKSPACE, r"E:\work")
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            idx.setting(SETTING_DESTINATION)?.as_deref(),
+            Some(r"D:\repos")
+        );
         Ok(())
     }
 
@@ -2093,7 +2337,7 @@ mod tests {
         s.origin = origin.map(str::to_owned);
         s.root_commit = Some("c2".to_owned());
         s.dirty_count = Some(4);
-        s.stashes = vec![
+        s.stashes = Some(vec![
             StashInfo {
                 index: 0,
                 oid: "s0".to_owned(),
@@ -2104,8 +2348,23 @@ mod tests {
                 oid: "s1".to_owned(),
                 message: "On dev: try".to_owned(),
             },
-        ];
+        ]);
         s
+    }
+
+    #[test]
+    fn unknown_stashes_are_stored_as_unknown_not_as_none() -> Result<(), IndexError> {
+        let mut idx = Index::open_in_memory()?;
+        let id = idx.save_snapshot(&identified("C:/w/omni", None))?;
+        assert!(!idx.stashes_unknown("C:/w/omni")?);
+        let mut unread = identified("C:/w/omni", None);
+        unread.stashes = None;
+        assert_eq!(idx.save_snapshot(&unread)?, id);
+        assert_eq!(idx.repositories()?[0].stash_count, None);
+        assert!(idx.stashes(id)?.is_empty(), "no stash rows are left");
+        assert!(idx.stashes_unknown("C:/w/omni")?);
+        assert!(!idx.stashes_unknown("C:/w/other")?, "no row, nothing said");
+        Ok(())
     }
 
     #[test]
@@ -2141,7 +2400,7 @@ mod tests {
         let mut idx = Index::open_in_memory()?;
         let id = idx.save_snapshot(&identified("C:/w/omni", Some("https://github.com/a/b")))?;
         let mut again = identified("C:/w/omni", None);
-        again.stashes.truncate(1);
+        again.stashes.iter_mut().for_each(|s| s.truncate(1));
         again.dirty_count = None;
         assert_eq!(idx.save_snapshot(&again)?, id);
         let row = idx.repositories()?.remove(0);

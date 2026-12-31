@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{BranchType, Repository, StatusOptions, WorktreeAddOptions};
+use git2::{BranchType, Oid, Repository, StatusOptions, WorktreeAddOptions};
 use serde::Serialize;
 
 use crate::ProjectError;
@@ -25,13 +25,32 @@ pub const MAX_OPEN: usize = 3;
 /// # Errors
 /// Fails when `path` is in no repository.
 pub fn main_repository(path: &Path) -> Result<Repository, ProjectError> {
-    let repo = Repository::discover(path)?;
+    let repo = Repository::discover(path).map_err(|e| {
+        if e.code() == git2::ErrorCode::Owner {
+            let user = std::env::var("USERNAME").ok();
+            ProjectError::OtherOwner(other_owner_message(path, user.as_deref()))
+        } else {
+            ProjectError::Git(e)
+        }
+    })?;
     if repo.is_worktree() {
         let common = repo.commondir().to_path_buf();
         let top = common.parent().unwrap_or(&common).to_path_buf();
         return Ok(Repository::open(top)?);
     }
     Ok(repo)
+}
+
+/// The text for a folder another Windows account owns (BUG-87, wave 2 item 2.2): names the folder, the account and
+/// the two ways to use it. `user` is the current account's name, `None` when it is not known.
+pub(crate) fn other_owner_message(folder: &Path, user: Option<&str>) -> String {
+    let shown = folder.display().to_string();
+    let slashed = shown.replace('\\', "/");
+    let who = user.map_or_else(|| "esta cuenta".to_string(), str::to_string);
+    format!(
+        "{shown} es de otra cuenta de Windows, no de {who}: git no la abre. Para usarla: \
+         `git config --global --add safe.directory {slashed}`, o tomar la propiedad de la carpeta"
+    )
 }
 
 /// How [`base_choice`] found the base.
@@ -58,14 +77,17 @@ impl BaseSource {
     }
 }
 
-/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when it has a local branch, else
-/// the local branch `main`, else the local branch `master`, else the branch the main checkout is on, else `main`.
+/// The branch new work starts from and how it was chosen: what `origin/HEAD` names when this clone has it, as a local
+/// branch or as `refs/remotes/origin/<name>` alone (BUG-163: a clone made before the default branch changed has no
+/// local branch of the new name), else the local branch `main`, else the local branch `master`, else the branch the
+/// main checkout is on, else `main`. The base may therefore have no local branch: [`base_resolved`] names what to
+/// read.
 #[must_use]
 pub fn base_choice(repo: &Repository) -> (String, BaseSource) {
     if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
         && let Some(t) = r.symbolic_target()
         && let Some(name) = t.strip_prefix("refs/remotes/origin/")
-        && repo.find_branch(name, BranchType::Local).is_ok()
+        && (repo.find_branch(name, BranchType::Local).is_ok() || repo.find_reference(t).is_ok())
     {
         return (name.to_owned(), BaseSource::OriginHead);
     }
@@ -104,6 +126,46 @@ pub fn base_ref(repo: &Repository, base: &str) -> String {
     }
 }
 
+/// The ref to resolve for what [`base_ref`] names: `refs/remotes/origin/<base>` in full when the remote branch is
+/// known, so a tag named `origin/<base>` cannot stand in for it (B-90 b: the short name reads as the tag); else
+/// `base` as it is. [`base_ref`] stays the name to print.
+#[must_use]
+pub fn base_resolved(repo: &Repository, base: &str) -> String {
+    let full = format!("refs/remotes/origin/{base}");
+    if repo.find_reference(&full).is_ok() {
+        full
+    } else {
+        base.to_owned()
+    }
+}
+
+/// The ref to resolve for what [`start_ref`] names: as [`base_resolved`], and a base given as `origin/<x>` that is a
+/// remote branch is read as `refs/remotes/origin/<x>`, never as a tag of that name (B-90 b).
+#[must_use]
+pub fn start_resolved(repo: &Repository, base: &str, given: bool) -> String {
+    if given && repo.find_branch(base, BranchType::Local).is_err() {
+        if base.starts_with("origin/") && repo.find_branch(base, BranchType::Remote).is_ok() {
+            format!("refs/remotes/{base}")
+        } else {
+            base.to_owned()
+        }
+    } else {
+        base_resolved(repo, base)
+    }
+}
+
+/// What a new branch made from `base` starts at, and what `feature` says after «desde» (B-90 d): the default base
+/// from its remote ([`base_ref`]); a base given with `--from` (`given`) from its remote when it names a local branch
+/// the remote holds (BUG-91 a), else as given: a ref (`origin/x`, `refs/...`) or a commit id names no local branch.
+#[must_use]
+pub fn start_ref(repo: &Repository, base: &str, given: bool) -> String {
+    if given && repo.find_branch(base, BranchType::Local).is_err() {
+        base.to_owned()
+    } else {
+        base_ref(repo, base)
+    }
+}
+
 fn repo_name(repo: &Repository) -> String {
     repo.workdir()
         .and_then(|w| w.file_name())
@@ -134,16 +196,49 @@ pub struct Feature {
     pub leftover: bool,
 }
 
-/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature.
+/// Whether `name` addresses this worktree by its git id, its folder, or the suffix used to create the feature. A folder
+/// whose branch says a longer name that only ends in this one (`feat/sso-login` for `login`) is another feature's.
 #[must_use]
 pub fn matches_name(feature: &Feature, name: &str) -> bool {
+    if whole_name(feature, name) {
+        return true;
+    }
+    let (new, old) = (format!("_{name}"), format!("-{name}"));
+    let longer = feature
+        .branch
+        .as_deref()
+        .and_then(|b| b.rsplit('/').next())
+        .is_some_and(|leaf| leaf.ends_with(&new) || leaf.ends_with(&old));
+    !longer && (feature.name.ends_with(&new) || feature.name.ends_with(&old))
+}
+
+/// Whether `name` is the whole name of this worktree: its git id or its folder.
+fn whole_name(feature: &Feature, name: &str) -> bool {
     feature.name == name
         || feature
             .path
             .file_name()
             .is_some_and(|n| n.to_string_lossy() == name)
-        || feature.name.ends_with(&format!("_{name}"))
-        || feature.name.ends_with(&format!("-{name}"))
+}
+
+/// The one worktree of `all` that `name` means, to end or remove it: the one with that whole name, else the only one
+/// [`matches_name`] accepts. `None` with none.
+///
+/// # Errors
+/// Two or more answer to `name` (`feat/login` and `docs/login`): they are listed and none is chosen (BUG-200).
+pub fn named<'a>(all: &'a [Feature], name: &str) -> Result<Option<&'a Feature>, ProjectError> {
+    if let Some(whole) = all.iter().find(|f| whole_name(f, name)) {
+        return Ok(Some(whole));
+    }
+    let hits: Vec<&Feature> = all.iter().filter(|f| matches_name(f, name)).collect();
+    if hits.len() > 1 {
+        let names: Vec<&str> = hits.iter().map(|f| f.name.as_str()).collect();
+        return Err(ProjectError::WorktreeRule(format!(
+            "hay varios worktrees «{name}»: {}; ninguno se tocó: usa el nombre entero de la carpeta",
+            names.join(", ")
+        )));
+    }
+    Ok(hits.first().copied())
 }
 
 impl Feature {
@@ -246,7 +341,21 @@ pub fn open_names(repo: &Repository) -> Result<Vec<String>, ProjectError> {
         .collect())
 }
 
-/// The line `feature` prints when the repository already has open worktrees, `None` when it has none.
+/// The name and the branch of each worktree of `repo` that is open now, as [`open_names`] counts them: the caller
+/// looks up whose each one is by its branch (BUG-136 a).
+///
+/// # Errors
+/// Fails when git cannot list the worktrees.
+pub fn open_branches(repo: &Repository) -> Result<Vec<(String, Option<String>)>, ProjectError> {
+    Ok(list(repo)?
+        .into_iter()
+        .filter(|f| f.state() == "abierto")
+        .map(|f| (f.name, f.branch))
+        .collect())
+}
+
+/// The line `feature` prints when the repository already has open worktrees, `None` when it has none. Each entry of
+/// `names` is printed as given: a worktree's name, with whose it is when the caller knows.
 #[must_use]
 pub fn open_notice(names: &[String]) -> Option<String> {
     if names.is_empty() {
@@ -275,6 +384,50 @@ pub fn start(
 
 /// The kinds of branch Sounding makes: the conventional-commit types, each the prefix of its branches.
 pub const KINDS: [&str; 7] = ["feat", "fix", "chore", "docs", "refactor", "test", "perf"];
+
+/// The kind for `name` when none was given: the one whose branch `<kind>/<name>` exists here or on `origin`, so an
+/// open branch is reopened instead of a new `feat/<name>` made beside it (BUG-152); `feat` when none exists; refused
+/// when more than one does, naming them.
+///
+/// # Errors
+/// [`ProjectError::WorktreeRule`] when several kinds have a branch of that name.
+pub fn kind_for(repo: &Repository, name: &str) -> Result<&'static str, ProjectError> {
+    kind_among(name, &kinds_known(repo, name))
+}
+
+/// The kinds whose branch `<kind>/<name>` this clone knows, local or as of the last fetch of `origin`, in the order
+/// of [`KINDS`].
+#[must_use]
+pub fn kinds_known(repo: &Repository, name: &str) -> Vec<&'static str> {
+    KINDS
+        .into_iter()
+        .filter(|k| {
+            let branch = format!("{k}/{name}");
+            repo.find_reference(&format!("refs/heads/{branch}")).is_ok()
+                || repo
+                    .find_reference(&format!("refs/remotes/origin/{branch}"))
+                    .is_ok()
+        })
+        .collect()
+}
+
+/// The kind for `name` out of the kinds `found` to have a branch of that name: `feat` when none, the one when one.
+///
+/// # Errors
+/// [`ProjectError::WorktreeRule`] when `found` holds several kinds, naming their branches.
+pub fn kind_among(name: &str, found: &[&'static str]) -> Result<&'static str, ProjectError> {
+    match found {
+        [] => Ok("feat"),
+        [one] => Ok(*one),
+        many => Err(ProjectError::WorktreeRule(format!(
+            "hay varias ramas «{name}»: {}; elige una con --kind",
+            many.iter()
+                .map(|k| format!("{k}/{name}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
 
 /// What Sounding answers when asked whether a branch may be made: what it would make, and why not when it may not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -355,12 +508,29 @@ pub fn consult(
     from: Option<&str>,
     root: &Path,
 ) -> Result<Verdict, ProjectError> {
+    consult_with_remote(repo, name, kind, from, root, false)
+}
+
+/// [`consult`] when `origin` is known to hold the branch `<kind>/<name>` although this clone has not fetched it
+/// (`remote_holds`): the branch exists and would be reopened. Nothing is changed.
+///
+/// # Errors
+/// As [`consult`].
+pub fn consult_with_remote(
+    repo: &Repository,
+    name: &str,
+    kind: &str,
+    from: Option<&str>,
+    root: &Path,
+    remote_holds: bool,
+) -> Result<Verdict, ProjectError> {
     if !crate::valid_name(name) {
         return Err(ProjectError::BadName(name.to_owned()));
     }
     if !KINDS.contains(&kind) {
-        return Err(ProjectError::BadName(format!(
-            "{kind} (el tipo es uno de: {})",
+        // a kind is not a name: the refusal says which kinds there are (BUG-65)
+        return Err(ProjectError::WorktreeRule(format!(
+            "el tipo «{kind}» no vale: es uno de {}",
             KINDS.join(", ")
         )));
     }
@@ -370,7 +540,7 @@ pub fn consult(
     let folder = root.join(&worktree);
     let features = list(repo)?;
     let existing = reopen_tip(repo, &branch, &features);
-    let reopen = matches!(existing, Ok(Some(_)));
+    let reopen = matches!(existing, Ok(Some(_))) || (remote_holds && matches!(existing, Ok(None)));
     let refusal = if let Some(why) = refusal(repo, &features) {
         Some(why)
     } else if let Err(why) = existing {
@@ -381,7 +551,12 @@ pub fn consult(
         ))
     } else if folder.exists() {
         Some(format!("la carpeta {} ya existe", folder.display()))
-    } else if !reopen && repo.revparse_single(&base).is_err() {
+    } else if !reopen
+        && repo
+            .revparse_single(&start_resolved(repo, &base, from.is_some()))
+            .is_err()
+    {
+        // read through the full ref: the default base may be on origin only, with no local branch (BUG-163)
         Some(format!("la base {base} no existe en este repositorio"))
     } else {
         None
@@ -451,11 +626,9 @@ pub fn start_kind(
         b
     } else {
         // The base as given with --from; the default base from its remote, never from a local base ahead of it.
-        let start_at = if from.is_some() {
-            base
-        } else {
-            base_ref(repo, &base)
-        };
+        // A branch name given with --from starts at its remote when the remote holds it (BUG-91 a); a ref
+        // (`origin/x`, `refs/...`) or a commit id is taken as given: those do not name a local branch.
+        let start_at = start_resolved(repo, &base, from.is_some());
         let tip = repo.revparse_single(&start_at)?.peel_to_commit()?;
         repo.branch(&branch_name, &tip, false)?
     };
@@ -521,14 +694,69 @@ fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) 
     refs.flatten().filter_map(|r| r.target()).any(reaches)
 }
 
-/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files do not count.
+/// Uncommitted paths of the checkout of `r`: modified, staged, untracked and conflicted; ignored files and submodules'
+/// own state do not count. Counted by git itself (`git status --porcelain`): git refreshes the index's stat data,
+/// libgit2 does not, and on a fresh worktree under `core.autocrlf` its `statuses` reports files as modified that git
+/// calls clean. `None` when the checkout has no working folder, git cannot answer, or a path git reports cannot be
+/// opened: git reports a file another process holds open as modified (` M`, exit 0, seen 2026-12-16), and such a
+/// state is unreadable, not uncommitted work (BUG-146). A file modified only in its line endings is not counted
+/// (BUG-167).
 pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
-    let mut o = StatusOptions::new();
-    o.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false)
-        .exclude_submodules(true);
-    Some(r.statuses(Some(&mut o)).ok()?.len())
+    let dir = r.workdir()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    for line in &lines {
+        // `XY path` or `XY old -> new`; a quoted path is left to git's own reading
+        let Some(path) = line.get(3..).map(|p| p.rsplit(" -> ").next().unwrap_or(p)) else {
+            continue;
+        };
+        let full = dir.join(path.trim_matches('"'));
+        if full.is_file() && std::fs::File::open(&full).is_err() {
+            return None;
+        }
+    }
+    // a file modified only in the working tree whose diff is empty once a CR at the end of a line is ignored is a
+    // line-ending artefact (an attribute that normalises a file committed with CRLF), not work (BUG-167)
+    let line_endings_only = |line: &&str| {
+        line.starts_with(" M ")
+            && line.get(3..).is_some_and(|path| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args([
+                        "diff",
+                        "--ignore-cr-at-eol",
+                        "--quiet",
+                        "--",
+                        path.trim_matches('"'),
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+    };
+    Some(lines.iter().filter(|l| !line_endings_only(l)).count())
+}
+
+/// Uncommitted paths of the checkout of `r`, counted by git (see [`dirty_count`]); `None` when it cannot be read.
+#[must_use]
+pub fn uncommitted(r: &Repository) -> Option<usize> {
+    dirty_count(r)
 }
 
 /// Ignored folders a build or a package manager makes again whatever is beside them: removing them loses nothing.
@@ -548,10 +776,20 @@ const REGENERABLE: [&str; 9] = [
 /// The config files a Cloudflare Worker's folder holds; the `build/` beside one is `worker-build`'s output.
 const WRANGLER_CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 
+/// The file names Task looks for; the `.task/` beside one is its own cache.
+const TASKFILES: [&str; 6] = [
+    "Taskfile.yml",
+    "Taskfile.yaml",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "Taskfile.dist.yml",
+    "Taskfile.dist.yaml",
+];
+
 /// Whether `rel` (a path under the checkout `root`, as git reports an ignored entry) lies inside a folder that a
 /// build, a package manager or a generator makes again. By rule: the folder's name is a known generated shape AND the
 /// marker that makes it that shape stands beside it: `node_modules` beside a `package.json`; `build` beside a
-/// `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`; `src-tauri/gen` with `src-tauri/tauri.conf.json` or
+/// `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`; `.task` beside a Taskfile; `src-tauri/gen` with `src-tauri/tauri.conf.json` or
 /// `Tauri.toml` (`tauri-build` writes `gen/schemas` at every compile); and the [`REGENERABLE`] names anywhere.
 /// Anything else is work no build brings back.
 fn rebuildable(root: &Path, rel: &str) -> bool {
@@ -563,6 +801,8 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             c if REGENERABLE.contains(&c) => true,
             "node_modules" => has("package.json"),
             "build" => WRANGLER_CONFIGS.iter().any(|f| has(f)),
+            // Task's checksum and fingerprint cache (`sources:`/`generates:`), rebuilt by the next `task` run
+            ".task" => TASKFILES.iter().any(|f| has(f)),
             "gen" => {
                 i > 0
                     && parts[i - 1] == "src-tauri"
@@ -570,9 +810,99 @@ fn rebuildable(root: &Path, rel: &str) -> bool {
             }
             // Vite's default output folder, beside a Vite config
             "dist" if !vite_configs(&beside).is_empty() => true,
-            _ => vite_out_dir(&beside, &parts[i..].join("/")),
+            c => vite_out_dir(&beside, &parts[i..].join("/")) || build_script_out_dir(&beside, c),
         }
     })
+}
+
+/// Whether the `build` script of the `package.json` in `dir` writes the folder `name` (wave 3 item 3.1, BUG-130): the
+/// value of `--outdir`/`-o` (`esbuild … --outdir=dist`), or the folder of the output of a `sass <input> <output>` pair.
+/// A folder the script names only as an input is not its output, and stays work.
+fn build_script_out_dir(dir: &Path, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join("package.json")) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(script) = json
+        .get("scripts")
+        .and_then(|s| s.get("build"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    // the first folder of a path as a script writes it: `./dist/x.css` → `dist`
+    let top = |p: &str| -> Option<String> {
+        p.trim_matches(['"', '\''])
+            .trim_start_matches("./")
+            .split(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let mut outs: Vec<String> = Vec::new();
+    for command in script.split(['&', ';', '|']).map(str::trim) {
+        let mut words: Vec<&str> = command.split_whitespace().collect();
+        // `npx <tool>` runs the same tool
+        if words.first() == Some(&"npx") {
+            words.remove(0);
+        }
+        let tool = words.first().copied().unwrap_or_default();
+        // esbuild's `--outdir` names the folder it writes (its `--outfile` names one file, and another tool's `-o` may too: Codex
+        // review of #137, `tsc -o dist/bundle.js`), so only esbuild's `--outdir` is read
+        if tool == "esbuild" {
+            let mut i = 0;
+            while i < words.len() {
+                let w = words[i];
+                if let Some(v) = w.strip_prefix("--outdir=") {
+                    outs.extend(top(v));
+                } else if w == "--outdir" && i + 1 < words.len() {
+                    outs.extend(top(words[i + 1]));
+                    i += 1;
+                }
+                i += 1;
+            }
+        }
+        // `sass <input>.scss <output>.css`: the output is a `.css` that follows a `.scss`/`.sass` input, so a flag's
+        // separate value (`--load-path dist`) is never taken for it (Codex review of #137)
+        if tool == "sass" {
+            let words: Vec<&str> = words[1..]
+                .iter()
+                .map(|w| w.trim_matches(['"', '\'']))
+                .collect();
+            // the sass options that take their value as the next word: that word is never an input
+            const TAKES_VALUE: [&str; 8] = [
+                "--load-path",
+                "-I",
+                "--style",
+                "-s",
+                "--pkg-importer",
+                "--silence-deprecation",
+                "--fatal-deprecation",
+                "--future-deprecation",
+            ];
+            for (i, pair) in words.windows(2).enumerate() {
+                let (input, output) = (pair[0], pair[1]);
+                // a word that starts with `-` is an option, with or without its value after `=`
+                if input.starts_with('-')
+                    || output.starts_with('-')
+                    || (i > 0 && TAKES_VALUE.contains(&words[i - 1]))
+                {
+                    continue;
+                }
+                if (input.ends_with(".scss") || input.ends_with(".sass"))
+                    && output.ends_with(".css")
+                    && Path::new(output)
+                        .parent()
+                        .is_some_and(|p| !p.as_os_str().is_empty())
+                {
+                    outs.extend(top(output));
+                }
+            }
+        }
+    }
+    outs.iter().any(|o| o == name)
 }
 
 /// The Vite config files in `dir`: `vite.config.<ext>` and `vite.<name>.config.<ext>`.
@@ -669,12 +999,20 @@ fn ignored_work(dir: &Path) -> Option<Vec<String>> {
     })
 }
 
-/// Moves this worktree's ignored analytics into the main repository, then removes only known, ignored build outputs.
-/// The destination is unique per git worktree; a collision or a link is kept for a person to resolve.
-fn preserve_analytics_and_clean_build_outputs(
-    repo: &Repository,
-    f: &Feature,
-) -> Result<(), ProjectError> {
+/// What [`apply_cleanup`] will do with a worktree's folder: where its ignored analytics go, and which known build
+/// outputs it removes. Decided by [`plan_cleanup`] on the folder at its own path, before anything is touched.
+struct Cleanup {
+    /// `<main>/.scripts/analytics/<f.name>`, when the worktree has an ignored `.scripts` to archive.
+    archive: Option<PathBuf>,
+    /// The known build outputs present and ignored, each with whether it is a folder.
+    outputs: Vec<(&'static str, bool)>,
+}
+
+/// Decides, reading only, what [`apply_cleanup`] will do: the worktree's ignored analytics are moved into the main
+/// repository and only known, ignored build outputs are removed. The destination is unique per git worktree
+/// (`<main>/.scripts/analytics/<f.name>`); a collision or a link is kept for a person to resolve. It reads the folder
+/// at `f.path`, where git still knows it as this worktree, so it runs before [`remove_checkout`] renames it aside.
+fn plan_cleanup(repo: &Repository, f: &Feature) -> Result<Cleanup, ProjectError> {
     let checkout = Repository::open(&f.path).map_err(|_| {
         ProjectError::WorktreeKept(format!(
             "no se pudo leer {}: el worktree se queda",
@@ -682,8 +1020,15 @@ fn preserve_analytics_and_clean_build_outputs(
         ))
     })?;
 
+    let mut archive = None;
     let scripts = f.path.join(".scripts");
-    if std::fs::symlink_metadata(&scripts).is_ok() {
+    // a `.scripts` the repository versions is part of the branch, which the remote holds: nothing to archive. An
+    // ignored file beside the versioned ones is still caught by `ignored_work` (BUG-151)
+    let versioned = checkout.index().is_ok_and(|idx| {
+        idx.iter()
+            .any(|e| e.path.starts_with(b".scripts/") || e.path == b".scripts")
+    });
+    if !versioned && std::fs::symlink_metadata(&scripts).is_ok() {
         if !checkout
             .status_should_ignore(Path::new(".scripts"))
             .unwrap_or(false)
@@ -700,27 +1045,15 @@ fn preserve_analytics_and_clean_build_outputs(
             )
         })?;
         let scripts_root = root.join(".scripts");
-        if std::fs::symlink_metadata(&scripts_root).is_ok() && !is_real_dir(&scripts_root) {
-            return Err(ProjectError::WorktreeKept(format!(
-                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
-                scripts_root.display()
-            )));
-        }
-        std::fs::create_dir_all(&scripts_root).map_err(|source| ProjectError::Io {
-            path: scripts_root.clone(),
-            source,
-        })?;
         let analytics_root = scripts_root.join("analytics");
-        if std::fs::symlink_metadata(&analytics_root).is_ok() && !is_real_dir(&analytics_root) {
-            return Err(ProjectError::WorktreeKept(format!(
-                "{} no es una carpeta segura para archivar analítica; el worktree se queda",
-                analytics_root.display()
-            )));
+        for folder in [&scripts_root, &analytics_root] {
+            if std::fs::symlink_metadata(folder).is_ok() && !is_real_dir(folder) {
+                return Err(ProjectError::WorktreeKept(format!(
+                    "{} no es una carpeta segura para archivar analítica; el worktree se queda",
+                    folder.display()
+                )));
+            }
         }
-        std::fs::create_dir_all(&analytics_root).map_err(|source| ProjectError::Io {
-            path: analytics_root.clone(),
-            source,
-        })?;
         let destination = analytics_root.join(&f.name);
         if std::fs::symlink_metadata(&destination).is_ok() {
             return Err(ProjectError::WorktreeKept(format!(
@@ -728,17 +1061,15 @@ fn preserve_analytics_and_clean_build_outputs(
                 destination.display()
             )));
         }
-        std::fs::rename(&scripts, &destination).map_err(|source| ProjectError::Io {
-            path: scripts,
-            source,
-        })?;
+        archive = Some(destination);
     }
 
+    let mut outputs = Vec::new();
     for relative in SOUNDING_BUILD_OUTPUTS {
         let output = f.path.join(relative);
-        if std::fs::symlink_metadata(&output).is_err() {
+        let Ok(metadata) = std::fs::symlink_metadata(&output) else {
             continue;
-        }
+        };
         if !checkout
             .status_should_ignore(Path::new(relative))
             .unwrap_or(false)
@@ -748,10 +1079,6 @@ fn preserve_analytics_and_clean_build_outputs(
                 output.display()
             )));
         }
-        let metadata = std::fs::symlink_metadata(&output).map_err(|source| ProjectError::Io {
-            path: output.clone(),
-            source,
-        })?;
         if metadata.is_dir() {
             if !is_real_dir(&output) {
                 return Err(ProjectError::WorktreeKept(format!(
@@ -759,18 +1086,12 @@ fn preserve_analytics_and_clean_build_outputs(
                     output.display()
                 )));
             }
-            std::fs::remove_dir_all(&output).map_err(|source| ProjectError::Io {
-                path: output,
-                source,
-            })?;
+            outputs.push((relative, true));
         } else if metadata.is_file()
             && !metadata.file_type().is_symlink()
             && !is_reparse_point(&metadata)
         {
-            std::fs::remove_file(&output).map_err(|source| ProjectError::Io {
-                path: output,
-                source,
-            })?;
+            outputs.push((relative, false));
         } else {
             return Err(ProjectError::WorktreeKept(format!(
                 "{} no es un archivo o carpeta segura de compilación; el worktree se queda",
@@ -778,32 +1099,146 @@ fn preserve_analytics_and_clean_build_outputs(
             )));
         }
     }
+    Ok(Cleanup { archive, outputs })
+}
+
+/// Does what [`plan_cleanup`] decided, in `dir`: the worktree's folder after [`remove_checkout`] renamed it aside
+/// (proving no process holds it), or the folder itself when no aside name could be made.
+fn apply_cleanup(c: &Cleanup, dir: &Path) -> Result<(), ProjectError> {
+    if let Some(destination) = &c.archive {
+        if let Some(analytics_root) = destination.parent() {
+            std::fs::create_dir_all(analytics_root).map_err(|source| ProjectError::Io {
+                path: analytics_root.to_path_buf(),
+                source,
+            })?;
+        }
+        let scripts = dir.join(".scripts");
+        std::fs::rename(&scripts, destination).map_err(|source| ProjectError::Io {
+            path: scripts,
+            source,
+        })?;
+    }
+    for (relative, is_dir) in &c.outputs {
+        let output = dir.join(relative);
+        let removed = if *is_dir {
+            std::fs::remove_dir_all(&output)
+        } else {
+            std::fs::remove_file(&output)
+        };
+        removed.map_err(|source| ProjectError::Io {
+            path: output,
+            source,
+        })?;
+    }
     Ok(())
 }
 
-/// How the branch `name` stands against `base`: whether the base holds its tip (locally or on the remote), and how many
+/// How the branch `name` stands against `base`: whether the base holds its tip (the remote base where it exists, else the local one), and how many
 /// commits it has beyond the base on the remote ([`base_ref`]).
 fn against_base(repo: &Repository, name: &str, base: &str) -> (bool, usize) {
-    let local_holds = |t: git2::Oid| {
-        repo.revparse_single(base)
-            .and_then(|o| o.peel_to_commit())
-            .is_ok_and(|b| b.id() == t || repo.graph_descendant_of(b.id(), t).unwrap_or(false))
-    };
+    // `base_ref` is `origin/<base>` where it exists, else the local base: only that one decides (BUG-91 b)
     let (Ok(b), Ok(t)) = (
-        repo.revparse_single(&base_ref(repo, base))
+        repo.revparse_single(&base_resolved(repo, base))
             .and_then(|o| o.peel_to_commit()),
         repo.find_branch(name, BranchType::Local)
             .and_then(|b| b.get().peel_to_commit()),
     ) else {
         return (false, 0);
     };
-    let merged = b.id() == t.id()
-        || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false)
-        || local_holds(t.id());
+    let merged = b.id() == t.id() || repo.graph_descendant_of(b.id(), t.id()).unwrap_or(false);
     let ahead = repo
         .graph_ahead_behind(t.id(), b.id())
         .map_or(0, |(a, _)| a);
     (merged, ahead)
+}
+
+/// Whether the base holds the branch `name` by content though not by ancestry (a squash or a rebase merge made
+/// elsewhere): the branch changes at least one path since its merge base with `base`, merging it into `base` in memory
+/// gives no conflict, and the merged tree is the tree `base` already has (BUG-109, BUG-139 c). A branch that changes
+/// no path (only empty commits) is never held by content. Called only where ancestry did not call the branch merged
+/// ([`done`], [`done_branch_only`]); [`against_base`] stays ancestry-only. `earlier` is the tip `base` had before a
+/// forced update (BUG-118): the merge then starts from the merge base of the branch and that tip, and `base` is the
+/// rewritten one.
+fn held_by_content(repo: &Repository, name: &str, base: &str, earlier: Option<Oid>) -> bool {
+    let check = || -> Result<bool, git2::Error> {
+        let base_commit = repo.revparse_single(base)?.peel_to_commit()?;
+        let tip = repo
+            .find_branch(name, BranchType::Local)?
+            .get()
+            .peel_to_commit()?;
+        let (base_tree, tip_tree) = (base_commit.tree()?, tip.tree()?);
+        let since = repo.find_commit(repo.merge_base(base_commit.id(), tip.id())?)?;
+        let touched = repo.diff_tree_to_tree(Some(&since.tree()?), Some(&tip_tree), None)?;
+        if touched.deltas().len() == 0 {
+            return Ok(false);
+        }
+        let ancestor = match earlier {
+            Some(e) => repo.find_commit(repo.merge_base(e, tip.id())?)?,
+            None => since,
+        };
+        let changes = repo.diff_tree_to_tree(Some(&ancestor.tree()?), Some(&tip_tree), None)?;
+        // A path the branch added and the base holds, changed there afterwards, is an add/add conflict against the
+        // merge base. The merge base the test uses carries the branch's version of such a path, so that later change
+        // merges as one side's edit; a path the base lacks stays out and shows up as a difference. A path is seeded
+        // only when the base's history since the ancestor held the branch's exact blob at it (a squash commit does);
+        // a path the base added on its own with other content is not seeded, so it conflicts and the branch is kept.
+        let history_holds = |path: &Path, blob: Oid| -> Result<bool, git2::Error> {
+            let mut walk = repo.revwalk()?;
+            walk.push(base_commit.id())?;
+            walk.hide(ancestor.id())?;
+            for id in walk {
+                let tree = repo.find_commit(id?)?.tree()?;
+                if tree.get_path(path).is_ok_and(|e| e.id() == blob) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let mut seed = git2::Index::new()?;
+        seed.read_tree(&ancestor.tree()?)?;
+        for delta in changes
+            .deltas()
+            .filter(|d| d.status() == git2::Delta::Added)
+        {
+            let Some(path) = delta.new_file().path() else {
+                continue;
+            };
+            if let (Ok(held), Ok(mine)) = (base_tree.get_path(path), tip_tree.get_path(path))
+                && held.kind() == mine.kind()
+                && history_holds(path, mine.id())?
+            {
+                seed.add(&git2::IndexEntry {
+                    ctime: git2::IndexTime::new(0, 0),
+                    mtime: git2::IndexTime::new(0, 0),
+                    dev: 0,
+                    ino: 0,
+                    mode: u32::try_from(mine.filemode()).unwrap_or(0o100_644),
+                    uid: 0,
+                    gid: 0,
+                    file_size: 0,
+                    id: mine.id(),
+                    flags: 0,
+                    flags_extended: 0,
+                    path: path.to_string_lossy().replace('\\', "/").into_bytes(),
+                })?;
+            }
+        }
+        let seeded = repo.find_tree(seed.write_tree_to(repo)?)?;
+        let mut merged = repo.merge_trees(&seeded, &base_tree, &tip_tree, None)?;
+        if merged.has_conflicts() {
+            return Ok(false);
+        }
+        Ok(merged.write_tree_to(repo)? == base_tree.id())
+    };
+    check().unwrap_or(false)
+}
+
+/// The line `done` gives for a branch the base holds by content whose remote branch no longer holds its tip.
+fn content_kept_line(repo: &Repository, branch: &str, base: &str) -> String {
+    format!(
+        "la rama {branch} ya está en {} por contenido (squash) y origin ya no tiene su punta: se queda",
+        base_ref(repo, base)
+    )
 }
 
 /// The linked worktrees of `repo`, each with its branch and how it stands.
@@ -978,6 +1413,10 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 }
 
 /// Removes the folder of `f` (when it still exists) and its worktree record. The caller has checked [`keep_reason`].
+/// The order is: rename the folder aside first ([`rename_aside`]; a holder refuses it and nothing was touched,
+/// [`ProjectError::Held`]), then archive the analytics and clean build outputs from the renamed folder, then delete
+/// it; on any failure after the rename the folder is renamed back ([`rename_back`]).
+///
 /// The folder goes only when [`foreign_checkout`] finds nothing against it, checked here again just before the
 /// removal; `remove_dir_all` removes a link inside the folder as a link and does not enter it. The record is pruned
 /// without libgit2's working-tree flag, so git removes no folder of its own accord.
@@ -992,6 +1431,18 @@ pub(crate) fn foreign_checkout(repo: &Repository, f: &Feature) -> Option<String>
 /// Fails when the folder is not provably this worktree's, holds something to keep, cannot be removed, or git cannot
 /// prune the record. In the first two cases nothing was removed.
 pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
+    // git refuses to prune a locked worktree, but only after its folder would be gone (BUG-213)
+    if let Some(why) = crate::janitor::locked_by_other(repo, &f.name) {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} está bloqueado{}: el worktree se queda",
+            f.path.display(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({why})")
+            }
+        )));
+    }
     if f.leftover {
         return clear_leftover(repo, f);
     }
@@ -1006,54 +1457,118 @@ pub(crate) fn remove_checkout(repo: &Repository, f: &Feature) -> Result<(), Proj
         if let Some(why) = keep_reason(&as_it_is_now) {
             return Err(ProjectError::WorktreeKept(why));
         }
-        preserve_analytics_and_clean_build_outputs(repo, f)?;
-        delete_folder(&f.path)?;
+        // decided on the folder where git still knows it as this worktree, before anything is touched
+        let cleanup = plan_cleanup(repo, f)?;
+        leave_folder(repo, &f.path);
+        // nothing is archived, cleaned or deleted in place: only from the renamed folder, and any failure puts it back
+        let aside = rename_aside(&f.path)?;
+        if let Err(e) = apply_cleanup(&cleanup, &aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
+        }
+        if let Err(e) = remove_all(&aside) {
+            rename_back(&aside, &f.path)?;
+            return Err(e);
+        }
     }
     let wt = repo.find_worktree(&f.name)?;
+    // only Sounding's own lock can still be there
+    if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+        wt.unlock()?;
+    }
     wt.prune(None)?;
     Ok(())
 }
 
-/// Deletes the folder `path` after proving it can go (BUG-73): the folder is first renamed to a sibling name in the
-/// same parent (never another drive), which a process that holds the folder (a working directory, an open file)
-/// refuses; that refusal stops here with nothing deleted ([`ProjectError::Held`]). Only then are the contents
-/// deleted, from the renamed folder. When the deletion fails part way the folder is renamed back to its name, so the
-/// worktree record still points at it.
-fn delete_folder(path: &Path) -> Result<(), ProjectError> {
+/// Deletes the local branch `name` of a feature that ended, its tip written first to the janitor's log (class
+/// `done`): `git branch <name> <tip>` brings it back.
+///
+/// # Errors
+/// The branch cannot be read or deleted, or the line cannot be written; then it stays.
+fn delete_ended(repo: &Repository, name: &str) -> Result<(), ProjectError> {
+    let mut branch = repo.find_branch(name, BranchType::Local)?;
+    let tip = branch.get().peel_to_commit()?.id().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    crate::janitor::write_log(repo.commondir(), now, &tip, "done", name).map_err(|source| {
+        ProjectError::Io {
+            path: repo.commondir().join("sounding-janitor.log"),
+            source,
+        }
+    })?;
+    branch.delete()?;
+    Ok(())
+}
+
+/// Proves the folder `path` can go (BUG-73) by renaming it to a sibling name in the same parent (never another
+/// drive): a process that holds the folder (a working directory, an open file) refuses the rename, and that refusal
+/// stops [`remove_checkout`] before anything was touched ([`ProjectError::Held`]). Returns the renamed folder. When
+/// no free aside name can be made (no parent, or every name tried is taken) nothing is touched and the folder stays
+/// ([`ProjectError::WorktreeKept`]): the folder is never cleaned or deleted in place.
+fn rename_aside(path: &Path) -> Result<PathBuf, ProjectError> {
+    const TRIES: u32 = 100;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return remove_all(path);
+        return Err(ProjectError::WorktreeKept(format!(
+            "{} no tiene carpeta padre donde apartarla: no se tocó nada",
+            path.display()
+        )));
     };
-    let aside = parent.join(format!(
+    let base = format!(
         ".{}.sounding-removing-{}",
         name.to_string_lossy(),
         std::process::id()
-    ));
-    if aside.exists() {
-        return remove_all(path);
+    );
+    let Some(aside) = (0..TRIES)
+        .map(|n| {
+            if n == 0 {
+                parent.join(&base)
+            } else {
+                parent.join(format!("{base}-{n}"))
+            }
+        })
+        .find(|p| !p.exists())
+    else {
+        return Err(ProjectError::WorktreeKept(format!(
+            "{}: los {TRIES} nombres para apartarla ya existen junto a ella: no se tocó nada",
+            path.display()
+        )));
+    };
+    std::fs::rename(path, &aside).map_err(|e| ProjectError::Held {
+        path: path.to_path_buf(),
+        holders: crate::holders::describe(&crate::holders::holders(path)),
+        why: e.to_string(),
+    })?;
+    Ok(aside)
+}
+
+/// Moves Sounding's own working directory out of `folder` (when it is that folder or inside it) to the main
+/// repository's workdir, so Sounding itself never holds the folder it is about to remove. Best effort.
+fn leave_folder(repo: &Repository, folder: &Path) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    if !cwd.starts_with(folder) {
+        return;
     }
-    if let Err(e) = std::fs::rename(path, &aside) {
-        return Err(ProjectError::Held {
-            path: path.to_path_buf(),
-            why: e.to_string(),
-        });
+    if let Some(home) = repo.workdir() {
+        let _ = std::env::set_current_dir(home);
     }
-    if let Err(e) = remove_all(&aside) {
-        // undo the rename: the folder keeps its own name with whatever was not deleted
-        if let Err(back) = std::fs::rename(&aside, path) {
-            return Err(ProjectError::Io {
-                path: aside,
-                source: std::io::Error::new(
-                    back.kind(),
-                    format!(
-                        "no se pudo devolver la carpeta a {}: {back}",
-                        path.display()
-                    ),
-                ),
-            });
-        }
-        return Err(e);
-    }
-    Ok(())
+}
+
+/// Undoes [`rename_aside`]: the folder keeps its own name with whatever was not deleted, so the worktree record
+/// still points at it.
+fn rename_back(aside: &Path, path: &Path) -> Result<(), ProjectError> {
+    std::fs::rename(aside, path).map_err(|back| ProjectError::Io {
+        path: aside.to_path_buf(),
+        source: std::io::Error::new(
+            back.kind(),
+            format!(
+                "no se pudo devolver la carpeta a {}: {back}",
+                path.display()
+            ),
+        ),
+    })
 }
 
 fn remove_all(path: &Path) -> Result<(), ProjectError> {
@@ -1073,9 +1588,11 @@ fn clear_leftover(repo: &Repository, f: &Feature) -> Result<(), ProjectError> {
             f.path.display()
         )));
     }
+    leave_folder(repo, &f.path);
     if let Err(e) = std::fs::remove_dir_all(&f.path) {
         return Err(ProjectError::LeftoverHeld {
             path: f.path.clone(),
+            holders: crate::holders::describe(&crate::holders::holders(&f.path)),
             why: e.to_string(),
         });
     }
@@ -1095,6 +1612,12 @@ pub struct Done {
     pub deleted_branch: Option<String>,
     /// Why something was kept; empty when everything went.
     pub kept: Vec<String>,
+    /// No worktree answered to the name: only its branch was judged (an earlier `--done` removed the folder).
+    pub branch_only: bool,
+    /// A process holds the folder: nothing was deleted, and the folder, its record and its branch stay (BUG-150 a).
+    pub held: bool,
+    /// The worktree's branch, when it has one.
+    pub branch: Option<String>,
 }
 
 /// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
@@ -1102,20 +1625,35 @@ pub struct Done {
 /// held elsewhere is removed: an uncommitted file keeps the folder, an unmerged commit keeps the branch.
 ///
 /// # Errors
-/// Fails when no such worktree exists or git fails.
+/// Fails when no such worktree exists, when two or more answer to `name`, or git fails.
 pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
+    done_against(repo, name, None)
+}
+
+/// [`done`] when `origin/<base>` was rewritten by a forced update: `earlier` is the tip it had before, and a branch the
+/// rewritten base holds by content is judged from the merge base of the branch and that tip (BUG-118). Nothing is
+/// pulled, merged or moved.
+///
+/// # Errors
+/// Fails when no such worktree exists or git fails.
+pub fn done_against(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
     let all = list(repo)?;
-    let (suffix, old_suffix) = (format!("_{name}"), format!("-{name}"));
-    let f = all
-        .iter()
-        .find(|f| f.name == name || f.name.ends_with(&suffix) || f.name.ends_with(&old_suffix))
-        .ok_or_else(|| git2::Error::from_str(&format!("no hay un worktree «{name}»")))?;
+    let Some(f) = named(&all, name)? else {
+        return done_branch_only(repo, name, earlier);
+    };
     let mut out = Done {
         worktree: f.name.clone(),
         removed_folder: false,
         cleared_leftover: false,
         deleted_branch: None,
         kept: Vec::new(),
+        branch_only: false,
+        held: false,
+        branch: f.branch.clone(),
     };
     if f.leftover {
         match remove_checkout(repo, f) {
@@ -1123,7 +1661,11 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
                 out.removed_folder = true;
                 out.cleared_leftover = true;
             }
-            Err(e @ (ProjectError::LeftoverHeld { .. } | ProjectError::WorktreeKept(_))) => {
+            Err(e @ ProjectError::LeftoverHeld { .. }) => {
+                out.held = true;
+                out.kept.push(e.to_string());
+            }
+            Err(e @ ProjectError::WorktreeKept(_)) => {
                 out.kept.push(e.to_string());
             }
             Err(e) => return Err(e),
@@ -1149,15 +1691,21 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
         }
         // a process holds the folder: nothing was deleted
         Err(e @ ProjectError::Held { .. }) => {
+            out.held = true;
             out.kept.push(e.to_string());
             return Ok(out);
         }
         Err(e) => return Err(e),
     }
     if let Some(b) = &f.branch {
-        if f.merged {
-            repo.find_branch(b, BranchType::Local)?.delete()?;
+        let base_at = base_resolved(repo, &base_branch(repo));
+        let by_content = !f.merged && held_by_content(repo, b, &base_at, earlier);
+        if f.merged || (by_content && crate::janitor::origin_holds(repo, b)) {
+            delete_ended(repo, b)?;
             out.deleted_branch = Some(b.clone());
+        } else if by_content {
+            out.kept
+                .push(content_kept_line(repo, b, &base_branch(repo)));
         } else {
             out.kept.push(format!(
                 "la rama {b} tiene {} commits que {} no tiene: se queda",
@@ -1165,6 +1713,108 @@ pub fn done(repo: &Repository, name: &str) -> Result<Done, ProjectError> {
                 base_ref(repo, &base_branch(repo))
             ));
         }
+    }
+    Ok(out)
+}
+
+/// `done` when no worktree answers to `name` (wave 4 item 4.2, BUG-127 b): an earlier `--done` removed the folder and
+/// kept the branch, and the merge came later. The local branch the name means (`<kind>/<name>`, the only branch that
+/// ends in `/<name>`) is ended by [`done_branch`]; two or more are listed and none is ended.
+fn done_branch_only(
+    repo: &Repository,
+    name: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
+    let tail = format!("/{name}");
+    let mut found: Vec<String> = repo
+        .branches(Some(BranchType::Local))?
+        .flatten()
+        .filter_map(|(b, _)| b.name().ok().flatten().map(str::to_owned))
+        .filter(|n| n.ends_with(&tail))
+        .collect();
+    found.sort();
+    let branch = match found.len() {
+        0 => {
+            return Err(git2::Error::from_str(&format!(
+                "no hay un worktree «{name}» ni una rama que termine en /{name}"
+            ))
+            .into());
+        }
+        1 => found.remove(0),
+        _ => {
+            return Err(git2::Error::from_str(&format!(
+                "no hay un worktree «{name}» y hay varias ramas con ese nombre: {}; ninguna se tocó",
+                found.join(", ")
+            ))
+            .into());
+        }
+    };
+    let mut out = done_branch(repo, &branch, earlier)?;
+    out.worktree = name.to_owned();
+    Ok(out)
+}
+
+/// Ends the local branch `branch`, named whole, that has no folder of its own to remove: it is deleted when the base
+/// holds it, and kept with its line when it does not or when a worktree has it checked out.
+///
+/// # Errors
+/// `branch` is the one the main checkout is on or the base, which are never deleted, or git fails.
+pub fn done_branch(
+    repo: &Repository,
+    branch: &str,
+    earlier: Option<Oid>,
+) -> Result<Done, ProjectError> {
+    // the checked-out branch of the main checkout is never deleted
+    if repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .is_some_and(|h| h == branch)
+    {
+        return Err(git2::Error::from_str(&format!(
+            "la rama {branch} es la del checkout principal: no se borra"
+        ))
+        .into());
+    }
+    let base = base_branch(repo);
+    // the base itself is never ended here (Codex review of #138)
+    if branch == base {
+        return Err(
+            git2::Error::from_str(&format!("la rama {branch} es la base: no se borra")).into(),
+        );
+    }
+    let mut out = Done {
+        worktree: branch.to_owned(),
+        removed_folder: false,
+        cleared_leftover: false,
+        deleted_branch: None,
+        kept: Vec::new(),
+        branch_only: true,
+        held: false,
+        branch: Some(branch.to_owned()),
+    };
+    // a worktree of another name may have it: deleting it would leave that folder on no branch
+    if crate::janitor::checked_out(repo)
+        .iter()
+        .any(|b| b == branch)
+    {
+        out.kept.push(format!(
+            "la rama {branch} está puesta en un worktree: se queda"
+        ));
+        return Ok(out);
+    }
+    let (merged, ahead) = against_base(repo, branch, &base);
+    let by_content = !merged && held_by_content(repo, branch, &base_resolved(repo, &base), earlier);
+    if merged || (by_content && crate::janitor::origin_holds(repo, branch)) {
+        delete_ended(repo, branch)?;
+        out.deleted_branch = Some(branch.to_owned());
+    } else if by_content {
+        out.kept.push(content_kept_line(repo, branch, &base));
+    } else {
+        out.kept.push(format!(
+            "la rama {branch} tiene {ahead} commits que {} no tiene: se queda",
+            base_ref(repo, &base)
+        ));
     }
     Ok(out)
 }
@@ -1179,6 +1829,74 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).expect("mkdir");
         d
+    }
+
+    #[test]
+    fn a_folder_another_windows_account_owns_is_named_with_the_two_ways_to_use_it() {
+        // wave 2 item 2.2 (BUG-87): libgit2's text for code Owner, built the way libgit2 builds it
+        let e = git2::Error::new(
+            git2::ErrorCode::Owner,
+            git2::ErrorClass::Config,
+            "repository path 'B:/platform' is not owned by current user",
+        );
+        assert_eq!(e.code(), git2::ErrorCode::Owner);
+        let text = other_owner_message(Path::new(r"B:\platform"), Some("dyamm"));
+        assert!(
+            text.contains(r"B:\platform es de otra cuenta de Windows, no de dyamm"),
+            "{text}"
+        );
+        assert!(
+            text.contains("`git config --global --add safe.directory B:/platform`"),
+            "{text}"
+        );
+        assert!(text.contains("tomar la propiedad de la carpeta"), "{text}");
+        let anon = other_owner_message(Path::new(r"B:\platform"), None);
+        assert!(anon.contains("no de esta cuenta"), "{anon}");
+        assert!(!text.contains("class=Config"), "{text}");
+    }
+
+    #[test]
+    fn a_folder_the_packages_build_script_writes_is_rebuildable() {
+        // wave 3 item 3.1 (BUG-130): the build scripts of specs' lumi/core/web packages, as they are on
+        // feat/harness-learning
+        let root = scratch("build-script");
+        let pkg = |dir: &str, build: &str| {
+            let d = root.join(dir);
+            fs::create_dir_all(d.join("dist")).expect("dist");
+            fs::create_dir_all(d.join("vendor")).expect("vendor");
+            fs::write(
+                d.join("package.json"),
+                format!("{{\"scripts\":{{\"build\":{}}}}}", serde_json::json!(build)),
+            )
+            .expect("package.json");
+        };
+        pkg(
+            "web/page",
+            "esbuild src/snapshot.ts src/act.ts --bundle --format=esm --target=es2022 --outdir=dist",
+        );
+        pkg(
+            "web/panel",
+            "sass --no-source-map src/panel.scss dist/panel.css && sass --no-source-map src/team.scss dist/team.css",
+        );
+        pkg("web/vendor-in", "esbuild vendor/x.js --outdir=out");
+        pkg("web/plain", "tsc");
+        // Codex review of #137: a sass `--load-path` value is not an output, and `-o` of another tool names a file
+        pkg("web/loadpath", "sass --load-path dist dist/theme.scss");
+        pkg("web/tsc-o", "tsc -o dist/bundle.js");
+        pkg(
+            "web/esb-file",
+            "esbuild src/x.ts -o dist/bundle.js --outfile=dist/b.js",
+        );
+        assert!(!rebuildable(&root, "web/esb-file/dist/"));
+        assert!(!rebuildable(&root, "web/loadpath/dist/"));
+        assert!(!rebuildable(&root, "web/tsc-o/dist/"));
+        assert!(rebuildable(&root, "web/page/dist/"));
+        assert!(rebuildable(&root, "web/panel/dist/"));
+        // a dist no build script names stays work
+        assert!(!rebuildable(&root, "web/plain/dist/"));
+        // a folder named only as an input stays work
+        assert!(!rebuildable(&root, "web/vendor-in/vendor/"));
+        let _ = fs::remove_dir_all(root);
     }
 
     fn commit(repo: &Repository, dir: &Path, file: &str, text: &str) {
@@ -1196,6 +1914,39 @@ mod tests {
             .expect("commit");
     }
 
+    #[test]
+    fn a_file_modified_only_in_its_line_endings_is_not_uncommitted_work() {
+        // BUG-167: a fresh worktree showed ` M cli/tests/.gitattributes`, `git diff --ignore-cr-at-eol` was empty,
+        // and `--done` kept it for «1 archivos sin commit»
+        let base = scratch("crlf");
+        let dir = base.join("app");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let repo = Repository::init(&dir).expect("init");
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", false)
+            .expect("autocrlf");
+        commit(&repo, &dir, "a.txt", "one\r\ntwo\r\n");
+        commit(&repo, &dir, ".gitattributes", "a.txt text eol=lf\n");
+        // the same bytes written again: git now reads the file through the attribute and calls it modified
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(dir.join("a.txt"), "one\r\ntwo\r\n").expect("rewrite");
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["status", "--porcelain=v1"])
+            .output()
+            .expect("git status");
+        assert!(
+            String::from_utf8_lossy(&status.stdout).contains(" M a.txt"),
+            "precondition: git calls it modified"
+        );
+        assert_eq!(dirty_count(&repo), Some(0));
+        fs::write(dir.join("a.txt"), "one\r\nthree\r\n").expect("edit");
+        assert_eq!(dirty_count(&repo), Some(1), "a real change still counts");
+        let _ = fs::remove_dir_all(base);
+    }
+
     fn main_repo(base: &Path) -> (PathBuf, Repository) {
         let dir = base.join("app");
         fs::create_dir_all(&dir).expect("mkdir");
@@ -1204,6 +1955,22 @@ mod tests {
         let r = Repository::init_opts(&dir, &o).expect("init");
         commit(&r, &dir, "a.txt", "a\n");
         (dir, r)
+    }
+
+    #[test]
+    fn a_fresh_worktree_under_autocrlf_counts_no_uncommitted_files() {
+        let base = scratch("autocrlf");
+        let (dir, repo) = main_repo(&base);
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", true)
+            .expect("autocrlf");
+        commit(&repo, &dir, "notes.txt", "one\ntwo\nthree\nfour\n");
+        let f = start_kind(&repo, "crlf", "fix", None, &base.join("wts")).expect("start");
+        assert_eq!(dirty_files(&f.path), Some(0));
+        fs::write(f.path.join("new.txt"), "x\n").expect("write");
+        assert_eq!(dirty_files(&f.path), Some(1));
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -1224,6 +1991,48 @@ mod tests {
         assert!(matches_name(&feature, "team-a_repo-one_motus-fixture"));
         assert!(matches_name(&feature, &feature.name));
         assert!(!matches_name(&feature, "another-feature"));
+        // the end of a longer name is another feature (BUG-200)
+        assert!(!matches_name(&feature, "fixture"));
+    }
+
+    /// BUG-200: two worktrees answer to one name, or one only ends in it: `--done` ends none of them, and the whole
+    /// name of a folder ends that one.
+    #[test]
+    fn done_never_picks_among_worktrees_of_one_name_nor_a_longer_name() {
+        let base = scratch("same-name");
+        let (dir, repo) = main_repo(&base);
+        let at = repo.head().expect("head").peel_to_commit().expect("commit");
+        for (folder, branch) in [
+            ("o_app_login", "docs/login"),
+            ("o_app_x_login", "fix/login"),
+            ("o_app_sso-token", "feat/sso-token"),
+        ] {
+            let b = repo
+                .branch(branch, &at, false)
+                .expect("branch")
+                .into_reference();
+            let mut opts = git2::WorktreeAddOptions::new();
+            opts.reference(Some(&b));
+            repo.worktree(folder, &base.join(folder), Some(&opts))
+                .expect("worktree");
+        }
+        let e = done(&repo, "login").expect_err("two answer").to_string();
+        assert!(
+            e.contains("o_app_login") && e.contains("o_app_x_login"),
+            "{e}"
+        );
+        assert!(done(&repo, "token").is_err());
+        for folder in ["o_app_login", "o_app_x_login", "o_app_sso-token"] {
+            assert!(base.join(folder).exists(), "{folder}");
+        }
+
+        let d = done(&repo, "o_app_x_login").expect("done");
+        assert!(
+            d.removed_folder && !base.join("o_app_x_login").exists(),
+            "{d:#?}"
+        );
+        assert!(base.join("o_app_login").exists() && dir.exists(), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
     }
 
     #[test]
@@ -1309,10 +2118,20 @@ mod tests {
         assert!(!merged);
         assert_eq!(ahead, 1, "counted against origin/main");
 
-        // --from is taken as given
+        // --from <branch> starts at the remote's tip when the remote holds it (BUG-91 a)
         let g = start_kind(&repo, "two", "fix", Some("main"), &base.join("wts")).expect("start");
-        assert_eq!(tip("fix/two"), local);
-        drop((wt, g));
+        assert_eq!(tip("fix/two"), published);
+        // --from <commit id> is taken as given
+        let h = start_kind(
+            &repo,
+            "three",
+            "fix",
+            Some(&local.to_string()),
+            &base.join("wts"),
+        )
+        .expect("start");
+        assert_eq!(tip("fix/three"), local);
+        drop((wt, g, h));
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1492,6 +2311,42 @@ mod tests {
         let acts = crate::janitor::finish(&dir, 0).expect("finish");
         assert!(acts.done.iter().any(|a| a.class == "worktree"), "{acts:#?}");
         assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_locked_worktree_is_not_ended_and_a_deleted_branch_is_in_the_log() {
+        // BUG-213: `--done` deleted the folder of a locked worktree, and only then git refused to prune its record
+        let base = scratch("done-locked");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let tip = repo
+            .find_branch("feat/one", BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id()
+            .to_string();
+        let wt = repo.find_worktree(&f.name).expect("wt");
+        wt.lock(Some("agente en marcha")).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(!ended.removed_folder && ended.deleted_branch.is_none());
+        assert!(
+            ended.kept.iter().any(|k| k.contains("agente en marcha")),
+            "{ended:#?}"
+        );
+        assert!(f.path.join("a.txt").is_file(), "the folder is whole");
+
+        // Sounding's own lock does not hold it
+        wt.unlock().expect("unlock");
+        wt.lock(Some(crate::janitor::HELD_LOCK)).expect("lock");
+        let ended = done(&repo, "one").expect("done");
+        assert!(ended.removed_folder && !f.path.exists(), "{ended:#?}");
+        assert_eq!(ended.deleted_branch.as_deref(), Some("feat/one"));
+        let log = fs::read_to_string(repo.commondir().join("sounding-janitor.log")).expect("log");
+        assert!(log.contains(&format!("{tip}\tdone\tfeat/one")), "{log}");
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1809,6 +2664,270 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// A feature with one commit, then the local `main` moved to its tip (a local merge nobody pushed).
+    fn feature_merged_into_local_main(base: &Path, repo: &Repository) -> PathBuf {
+        let f = start_kind(repo, "fetch-f", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f.txt", "feature\n");
+        let tip = repo
+            .find_branch("docs/fetch-f", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        repo.reference("refs/heads/main", tip, true, "t")
+            .expect("local merge");
+        f.path
+    }
+
+    #[test]
+    fn done_keeps_a_branch_merged_only_into_the_local_base_when_origin_base_exists() {
+        let base = scratch("local-merge-origin");
+        let (_dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k.contains(
+                "la rama docs/fetch-f tiene 1 commits que origin/main no tiene: se queda"
+            )),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_second_done_ends_the_branch_whose_folder_an_earlier_done_removed() {
+        // wave 4 item 4.2 (BUG-127 b): the first `--done` removed the folder and kept the unmerged branch; the
+        // merge came later; a second `--done` stopped at «no hay un worktree»
+        let base = scratch("second-done");
+        let (_dir, repo) = main_repo(&base);
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("ref");
+        let root = base.join("wts");
+        let f = start_kind(&repo, "gone-a", "docs", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "g.txt", "g\n");
+        let first = done(&repo, "gone-a").expect("first done");
+        assert!(
+            first.removed_folder && first.deleted_branch.is_none(),
+            "{first:#?}"
+        );
+        // a branch the base does not hold stays, with today's line
+        let d = done(&repo, "gone-a").expect("second done, not merged");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept
+                .iter()
+                .any(|k| k.contains("docs/gone-a") && k.contains("se queda")),
+            "{d:#?}"
+        );
+        // the remote base moves to the branch's tip (merged on GitHub)
+        let tip = repo
+            .find_branch("docs/gone-a", BranchType::Local)
+            .expect("b")
+            .get()
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        repo.reference("refs/remotes/origin/main", tip, true, "merged")
+            .expect("merge");
+        let d = done(&repo, "gone-a").expect("second done, merged");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/gone-a"), "{d:#?}");
+        // two branches of one name are listed and none is ended
+        let c = repo.head().expect("h").peel_to_commit().expect("c");
+        repo.branch("feat/dup", &c, false).expect("b1");
+        repo.branch("fix/dup", &c, false).expect("b2");
+        // a bare branch named like the argument is not one: only `<kind>/<name>` matches (Codex review of #138)
+        repo.branch("solo", &c, false).expect("bare");
+        assert!(done(&repo, "solo").is_err());
+        assert!(repo.find_branch("solo", BranchType::Local).is_ok());
+        let e = done(&repo, "dup").expect_err("two branches");
+        let text = e.to_string();
+        assert!(
+            text.contains("feat/dup") && text.contains("fix/dup"),
+            "{text}"
+        );
+        assert!(repo.find_branch("feat/dup", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_deletes_a_branch_merged_into_the_local_base_when_there_is_no_origin() {
+        let base = scratch("local-merge-no-origin");
+        let (_dir, repo) = main_repo(&base);
+        let _ = feature_merged_into_local_main(&base, &repo);
+        let d = done(&repo, "fetch-f").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/fetch-f"), "{d:#?}");
+        assert!(repo.find_branch("docs/fetch-f", BranchType::Local).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Runs git in `dir` with an identity, and fails the test when git fails.
+    fn gitc(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A bare remote with `main`, a home clone of it, and a feature `docs/<name>` of two commits on two files, pushed
+    /// with its upstream set. Returns `(base, home, remote, other)`: `other` is a second clone of the remote.
+    fn squash_fixture(tag: &str, name: &str) -> (PathBuf, Repository, PathBuf, PathBuf) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let remote = base.join("remote.git");
+        let mut o = git2::RepositoryInitOptions::new();
+        o.bare(true).initial_head("main");
+        Repository::init_opts(&remote, &o).expect("bare");
+        gitc(
+            &dir,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        );
+        gitc(&dir, &["push", "origin", "main"]);
+        let f = start_kind(&repo, name, "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "f1.txt", "one\n");
+        commit(&wt, &f.path, "f2.txt", "two\n");
+        gitc(&f.path, &["push", "-u", "origin", &format!("docs/{name}")]);
+        let other = base.join("other");
+        gitc(&base, &["clone", &remote.to_string_lossy(), "other"]);
+        (base, repo, remote, other)
+    }
+
+    /// In `other`: squash `docs/<name>` into `main`, optionally a later commit on `f1.txt`, and push `main`.
+    fn squash_elsewhere(other: &Path, name: &str, later: bool) {
+        gitc(other, &["fetch", "origin"]);
+        gitc(
+            other,
+            &["merge", "--squash", &format!("origin/docs/{name}")],
+        );
+        gitc(other, &["commit", "-m", name]);
+        if later {
+            let mut text = fs::read_to_string(other.join("f1.txt")).expect("read");
+            text.push_str("later\n");
+            fs::write(other.join("f1.txt"), text).expect("write");
+            gitc(other, &["commit", "-am", "later"]);
+        }
+        gitc(other, &["push", "origin", "main"]);
+    }
+
+    #[test]
+    fn done_deletes_a_branch_the_base_holds_by_content_when_origin_holds_its_tip() {
+        // wave 1 item 1.1 (BUG-109): squash-merged elsewhere, the branch's tip is no ancestor of origin/main
+        let (base, repo, _remote, other) = squash_fixture("squash-a", "sq-a");
+        squash_elsewhere(&other, "sq-a", false);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-a").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/sq-a"), "{d:#?}");
+        assert!(repo.find_branch("docs/sq-a", BranchType::Local).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_deletes_a_squashed_branch_whose_file_the_base_changed_later() {
+        let (base, repo, _remote, other) = squash_fixture("squash-later", "sq-a");
+        squash_elsewhere(&other, "sq-a", true);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-a").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("docs/sq-a"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_branch_whose_added_file_the_base_added_on_its_own() {
+        // wave 1 item 1.1 (BUG-109, Codex CRITICAL): the base added `x.txt` independently with other content; its
+        // history never held the branch's blob, so the branch is not held by content
+        let (base, repo, _remote, other) = squash_fixture("squash-own", "sq-a");
+        let f = start_kind(&repo, "own", "docs", None, &base.join("wts")).expect("start");
+        let wt = Repository::open(&f.path).expect("wt");
+        commit(&wt, &f.path, "x.txt", "mine\n");
+        gitc(&f.path, &["push", "-u", "origin", "docs/own"]);
+        gitc(&other, &["pull", "origin", "main"]);
+        fs::write(other.join("x.txt"), "theirs\n").expect("write");
+        gitc(&other, &["add", "x.txt"]);
+        gitc(&other, &["commit", "-m", "theirs"]);
+        gitc(&other, &["push", "origin", "main"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "own").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            !d.kept.iter().any(|k| k.contains("por contenido (squash)")),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/own", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_squashed_branch_whose_remote_branch_is_gone_and_says_why() {
+        let (base, repo, _remote, other) = squash_fixture("squash-gone", "sq-b");
+        squash_elsewhere(&other, "sq-b", false);
+        gitc(&other, &["push", "origin", "--delete", "docs/sq-b"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "sq-b").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k
+                == "la rama docs/sq-b ya está en origin/main por contenido (squash) y origin ya no tiene su punta: se queda"),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("docs/sq-b", BranchType::Local).is_ok());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn done_keeps_a_branch_of_one_empty_commit_as_before() {
+        // decision 7: a branch that changes no path is judged by ancestry only
+        let (base, repo, _remote, _other) = squash_fixture("squash-empty", "sq-a");
+        let f = start_kind(&repo, "empty", "docs", None, &base.join("wts")).expect("start");
+        gitc(&f.path, &["commit", "--allow-empty", "-m", "done-signal"]);
+        gitc(&f.path, &["push", "-u", "origin", "docs/empty"]);
+        gitc(
+            repo.workdir().expect("dir"),
+            &["fetch", "--prune", "origin"],
+        );
+        let d = done(&repo, "empty").expect("done");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept
+                .iter()
+                .any(|k| k
+                    == "la rama docs/empty tiene 1 commits que origin/main no tiene: se queda"),
+            "{d:#?}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn done_keeps_ignored_work_and_removes_only_what_a_build_makes_again() {
         let base = scratch("ignored");
@@ -1867,6 +2986,83 @@ mod tests {
         let archived = dir.join(".scripts/analytics").join(&f.name).join("run.log");
         assert!(ignored_work(&dir).expect("ignored work").is_empty());
         assert!(archived.is_file());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_versioned_scripts_folder_is_part_of_the_branch_and_does_not_keep_the_worktree() {
+        let base = scratch("versioned-scripts");
+        let (dir, repo) = main_repo(&base);
+        fs::create_dir_all(dir.join(".scripts")).expect("scripts dir");
+        commit(&repo, &dir, ".scripts/00-A_gates.ps1", "task check\n");
+        let root = base.join("wts");
+        let f = start(&repo, "versioned", None, &root).expect("start");
+        assert!(f.path.join(".scripts/00-A_gates.ps1").is_file());
+
+        let d = done(&repo, "versioned").expect("done");
+
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            !dir.join(".scripts/analytics").exists(),
+            "nothing versioned is archived"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn without_a_kind_the_existing_branch_of_that_name_gives_it() {
+        let base = scratch("kind-for");
+        let (_dir, repo) = main_repo(&base);
+        let head = repo.head().expect("head").peel_to_commit().expect("commit");
+        assert_eq!(kind_for(&repo, "serde").expect("none"), "feat");
+        repo.branch("fix/serde", &head, false).expect("fix branch");
+        assert_eq!(kind_for(&repo, "serde").expect("one"), "fix");
+        // a branch only on origin counts too
+        repo.reference(
+            "refs/remotes/origin/docs/notes",
+            head.id(),
+            false,
+            "remote branch",
+        )
+        .expect("remote ref");
+        assert_eq!(kind_for(&repo, "notes").expect("remote"), "docs");
+        repo.branch("chore/serde", &head, false)
+            .expect("chore branch");
+        let refused = kind_for(&repo, "serde").expect_err("two kinds");
+        assert!(
+            refused.to_string().contains("fix/serde")
+                && refused.to_string().contains("chore/serde"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// BUG-65: a kind that is not one of `KINDS` is named as a kind, with the kinds there are, and no branch is made;
+    /// every kind of `KINDS` passes.
+    #[test]
+    fn an_unknown_kind_is_refused_as_a_kind_and_every_known_kind_passes() {
+        let base = scratch("bad-kind");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let refused = consult(&repo, "x", "wip", None, &root).expect_err("unknown kind");
+        assert!(
+            matches!(refused, ProjectError::WorktreeRule(_)),
+            "es un fallo de regla, no de nombre: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "el tipo «wip» no vale: es uno de feat, fix, chore, docs, refactor, test, perf"
+        );
+        assert!(
+            repo.find_branch("wip/x", BranchType::Local).is_err(),
+            "se hizo una rama de un tipo que no existe"
+        );
+        for kind in KINDS {
+            let v = consult(&repo, "x", kind, None, &root).expect("a known kind");
+            assert_eq!(v.refusal, None, "{kind}");
+            assert_eq!(v.branch, format!("{kind}/x"));
+        }
         let _ = fs::remove_dir_all(base);
     }
 
@@ -1935,6 +3131,11 @@ mod tests {
             !rebuildable(&root, "other/node_modules/"),
             "its marker is not beside it"
         );
+        // .task (Task's cache) needs a Taskfile beside it
+        assert!(!rebuildable(&root, "svc/.task/"));
+        touch(&root, "svc/Taskfile.yml");
+        assert!(rebuildable(&root, "svc/.task/checksum/build"));
+        assert!(!rebuildable(&root, "lone/.task/"), "no Taskfile beside it");
         // build needs a wrangler config beside it, any of the three
         for (i, cfg) in ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
             .iter()
@@ -2289,6 +3490,102 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_held_folder_keeps_its_scripts_and_build_output_and_archives_nothing() {
+        let base = scratch("held-scripts");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "held-a", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", ".scripts/\n/ui/dist/\n");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/note.txt"), "note\n").expect("note");
+        fs::create_dir_all(f.path.join("ui/dist")).expect("dist dir");
+        fs::write(f.path.join("ui/dist/index.html"), "<html>\n").expect("dist file");
+        // the folder itself is held, like a process whose working directory it is
+        let handle = hold(&f.path, true);
+
+        let d = done(&repo, "held-a").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(!d.cleared_leftover && !d.branch_only, "{d:#?}");
+        assert!(d.kept[0].contains("no se borró nada"), "{d:#?}");
+        assert!(
+            f.path.join(".scripts/note.txt").is_file(),
+            "scripts untouched"
+        );
+        assert!(
+            f.path.join("ui/dist/index.html").is_file(),
+            "build output untouched"
+        );
+        assert!(
+            !dir.join(".scripts/analytics").join(&f.name).exists(),
+            "nothing archived"
+        );
+
+        drop(handle);
+        let d = done(&repo, "held-a").expect("done");
+        assert!(d.removed_folder, "once released it goes: {d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("note.txt")
+                .is_file()
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_taken_aside_name_moves_to_the_next_one_and_leaves_it_alone() {
+        let base = scratch("aside-taken");
+        let (dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "aside-a", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, ".gitignore", ".scripts/\n");
+        fs::create_dir_all(f.path.join(".scripts")).expect("scripts dir");
+        fs::write(f.path.join(".scripts/note.txt"), "note\n").expect("note");
+        // the first aside name is already there, with something of someone else's in it
+        let taken = root.join(format!(
+            ".{}.sounding-removing-{}",
+            f.name,
+            std::process::id()
+        ));
+        fs::create_dir_all(&taken).expect("taken");
+        fs::write(taken.join("other.txt"), "other\n").expect("other");
+
+        // held: the next name is refused too, and nothing is archived or cleaned in place
+        let handle = hold(&f.path, true);
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(!d.removed_folder, "{d:#?}");
+        assert!(
+            f.path.join(".scripts/note.txt").is_file(),
+            "scripts untouched"
+        );
+        assert!(
+            !dir.join(".scripts/analytics").join(&f.name).exists(),
+            "nothing archived"
+        );
+        drop(handle);
+
+        let d = done(&repo, "aside-a").expect("done");
+        assert!(d.removed_folder, "{d:#?}");
+        assert!(!f.path.exists());
+        assert!(
+            dir.join(".scripts/analytics")
+                .join(&f.name)
+                .join("note.txt")
+                .is_file()
+        );
+        assert!(
+            taken.join("other.txt").is_file(),
+            "the taken name is left alone"
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
     #[test]
     fn the_notice_names_how_many_worktrees_are_open_and_which() {
         assert_eq!(open_notice(&[]), None);
@@ -2325,6 +3622,169 @@ mod tests {
         )
         .expect("origin head");
         assert_eq!(base_branch(&repo), "monorepo");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The tip of the local branch `branch`.
+    fn local_tip(repo: &Repository, branch: &str) -> Oid {
+        repo.find_branch(branch, BranchType::Local)
+            .expect("branch")
+            .get()
+            .peel_to_commit()
+            .expect("tip")
+            .id()
+    }
+
+    /// A repository whose `main` and `refs/remotes/origin/main` stand on a second commit, with a tag named
+    /// `origin/main` on the first one: the short name `origin/main` reads as the tag. Returns `(base, repository,
+    /// the tag's commit, the remote branch's commit)`.
+    fn tagged_like_the_remote_base(tag: &str) -> (PathBuf, Repository, Oid, Oid) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let old = repo.head().expect("head").peel_to_commit().expect("c").id();
+        commit(&repo, &dir, "b.txt", "published\n");
+        let published = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/main", published, true, "t")
+            .expect("remote branch");
+        repo.reference("refs/tags/origin/main", old, true, "t")
+            .expect("tag");
+        let short = repo
+            .revparse_single("origin/main")
+            .expect("short name")
+            .peel_to_commit()
+            .expect("c")
+            .id();
+        assert_eq!(
+            short, old,
+            "precondition: the short name origin/main reads as the tag"
+        );
+        (base, repo, old, published)
+    }
+
+    /// Wave 2 item 2.1 (B-90 b): a tag named `origin/main` does not stand in for the branch
+    /// `refs/remotes/origin/main` when a creation takes its start from the base.
+    #[test]
+    fn a_tag_named_origin_main_does_not_give_a_new_branch_its_start() {
+        let (base, repo, old, published) = tagged_like_the_remote_base("tag-start");
+        start_kind(&repo, "one", "fix", None, &base.join("wts")).expect("start");
+        let tip = local_tip(&repo, "fix/one");
+        assert_ne!(tip, old, "fix/one started at the tag origin/main");
+        assert_eq!(tip, published, "fix/one starts at refs/remotes/origin/main");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.1 (B-90 b): the readers of [`base_ref`] that judge a branch (`against_base`, and through it
+    /// `done`) measure against `refs/remotes/origin/main`, not against a tag named `origin/main`.
+    #[test]
+    fn a_tag_named_origin_main_does_not_judge_a_branch_in_place_of_the_remote_branch() {
+        let (base, repo, _old, published) = tagged_like_the_remote_base("tag-judge");
+        let at = repo.find_commit(published).expect("commit");
+        repo.branch("fix/two", &at, false).expect("branch");
+        assert_eq!(
+            against_base(&repo, "fix/two", "main"),
+            (true, 0),
+            "fix/two stands on refs/remotes/origin/main and was measured against the tag"
+        );
+        let d = done(&repo, "two").expect("done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("fix/two"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A clone whose `origin/HEAD` names `trunk`: `refs/remotes/origin/trunk` exists and there is no local `trunk`.
+    /// The local `main` stands one commit beyond it. Returns `(base, repository, the tip of origin/trunk, the tip of
+    /// main)`.
+    fn trunk_only_on_origin(tag: &str) -> (PathBuf, Repository, Oid, Oid) {
+        let base = scratch(tag);
+        let (dir, repo) = main_repo(&base);
+        let trunk = repo.head().expect("head").peel_to_commit().expect("c").id();
+        repo.reference("refs/remotes/origin/trunk", trunk, true, "t")
+            .expect("origin/trunk");
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+            true,
+            "t",
+        )
+        .expect("origin head");
+        commit(&repo, &dir, "local.txt", "only on the old local base\n");
+        let main = repo.head().expect("head").peel_to_commit().expect("c").id();
+        assert!(repo.find_branch("trunk", BranchType::Local).is_err());
+        (base, repo, trunk, main)
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): the branch `origin/HEAD` names is the base when only
+    /// `refs/remotes/origin/<name>` exists here, with no local branch of that name.
+    #[test]
+    fn the_base_is_what_origin_head_names_when_there_is_no_local_branch_of_that_name() {
+        let (base, repo, _trunk, _main) = trunk_only_on_origin("trunk-base");
+        let (name, source) = base_choice(&repo);
+        assert_eq!(name, "trunk", "the old local base was kept");
+        assert_eq!(source, BaseSource::OriginHead);
+        assert_eq!(base_branch(&repo), "trunk");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): with the base only on `origin`, a creation is not refused for its base and the new
+    /// branch starts at `refs/remotes/origin/<base>`.
+    #[test]
+    fn a_creation_starts_from_the_remote_default_branch_that_has_no_local_branch() {
+        let (base, repo, trunk, main) = trunk_only_on_origin("trunk-start");
+        let root = base.join("wts");
+        let v = consult(&repo, "trk-a", "fix", None, &root).expect("consult");
+        assert_eq!(v.refusal, None, "{v:#?}");
+        start_kind(&repo, "trk-a", "fix", None, &root).expect("start");
+        let tip = local_tip(&repo, "fix/trk-a");
+        assert_ne!(tip, main, "fix/trk-a started at the local main");
+        assert_eq!(tip, trunk, "fix/trk-a starts at origin/trunk");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163): `done` judges a branch against the base that is only on `origin`: a branch with a
+    /// commit `origin/trunk` lacks stays and the line names `origin/trunk`, though the local `main` holds it; once
+    /// `origin/trunk` holds it, the branch is ended.
+    #[test]
+    fn done_judges_against_the_remote_default_branch_that_has_no_local_branch() {
+        let (base, repo, _trunk, main) = trunk_only_on_origin("trunk-done");
+        let root = base.join("wts");
+        // the branch stands on the commit of the local main: one commit beyond origin/trunk
+        let f = start_kind(&repo, "trk-c", "fix", Some(&main.to_string()), &root).expect("start");
+        let one = &list(&repo).expect("list")[0];
+        assert!(!one.merged, "judged against the local main: {one:#?}");
+        assert_eq!(one.ahead, 1, "{one:#?}");
+        let d = done(&repo, "trk-c").expect("done");
+        assert!(d.removed_folder && !f.path.exists(), "{d:#?}");
+        assert!(d.deleted_branch.is_none(), "{d:#?}");
+        assert!(
+            d.kept.iter().any(|k| k.contains("fix/trk-c")
+                && k.contains("origin/trunk")
+                && k.contains("se queda")),
+            "{d:#?}"
+        );
+        assert!(repo.find_branch("fix/trk-c", BranchType::Local).is_ok());
+        // origin/trunk takes the commit (merged on the remote and fetched): the branch is ended
+        repo.reference("refs/remotes/origin/trunk", main, true, "merged")
+            .expect("merge");
+        let d = done(&repo, "trk-c").expect("second done");
+        assert_eq!(d.deleted_branch.as_deref(), Some("fix/trk-c"), "{d:#?}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Wave 2 item 2.2 (BUG-163), a guard that passes today: an `origin/HEAD` that names a branch this clone has
+    /// neither as a local branch nor as `refs/remotes/origin/<name>` gives no base; the local `main` stays.
+    #[test]
+    fn an_origin_head_that_names_a_branch_this_clone_does_not_have_leaves_the_local_base() {
+        let base = scratch("trunk-ghost");
+        let (_dir, repo) = main_repo(&base);
+        repo.reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/ghost",
+            true,
+            "t",
+        )
+        .expect("origin head");
+        let (name, source) = base_choice(&repo);
+        assert_eq!(name, "main");
+        assert_eq!(source, BaseSource::Main);
         let _ = fs::remove_dir_all(base);
     }
 }

@@ -54,6 +54,8 @@ pub(crate) fn catalogue() -> Value {
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "change": { "type": "string", "minLength": 1 } }, "required": ["repository", "change"] } },
         { "name": "search_code", "description": "Cuenta y ubica textos literales dentro de los archivos de HEAD de un repositorio (donde está algo y cuántas veces): líneas, archivos, carpetas y las primeras ubicaciones archivo:línea. Lee el repositorio en vivo; no devuelve el texto del código.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "patterns": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "minItems": 1, "maxItems": 20, "description": "Textos literales de una línea (no expresiones regulares)." }, "case_sensitive": { "type": "boolean", "description": "Por defecto sí." }, "exclude_dirs": { "type": "array", "items": { "type": "string" }, "description": "Nombres de carpeta que se dejan fuera. Por defecto: node_modules, target, dist, vendor, .git." } }, "required": ["repository", "patterns"] } },
+        { "name": "ask_code", "description": "Responde una pregunta en palabras sobre el código de todos los proyectos («qué aplicaciones usan base64», «dónde se hace encoding»): toma los términos de la pregunta y dice qué proyectos tienen archivos con cada uno, cuántos, en qué carpetas y los primeros archivo:línea. Lee el índice de strings (palabras enteras; «encod*» busca las que empiezan así); no devuelve el texto del código. pending dice cuántos contenidos aún no están en ese índice.",
+          "inputSchema": { "type": "object", "properties": { "question": { "type": "string", "description": "La pregunta, tal como la hizo la persona." }, "terms": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "maxItems": 20, "description": "Los términos exactos que buscar, en lugar de los que salen de la pregunta." }, "organization": { "type": "string", "description": "Solo los proyectos de esta organización." }, "locations": { "type": "integer", "minimum": 0, "maximum": 20, "description": "Archivos que se listan por proyecto y término. Por defecto 3." } } } },
         { "name": "map_repository", "description": "El mapa de un repositorio según el índice local: carpetas y lenguajes por tamaño, manifiestos de compilación, archivos de prueba (heurística), archivos de CI. Con patterns añade el resultado de search_code.",
           "inputSchema": { "type": "object", "properties": { "repository": repo_arg(), "patterns": { "type": "array", "items": { "type": "string", "minLength": 2, "maxLength": 200 }, "maxItems": 20 } }, "required": ["repository"] } },
         { "name": "ask_lumi", "description": "Hace una pregunta a Lumi sobre un repositorio; Lumi responde con lo que sabe de él (rama, commits recientes, cambios).",
@@ -78,6 +80,7 @@ pub(crate) fn label(tool: &str) -> &'static str {
         "github_pull_request_comments" => "Leer comentarios de la pull request",
         "estimate_change" => "Estimar un cambio",
         "search_code" => "Buscar en el código",
+        "ask_code" => "Preguntar al código de los proyectos",
         "map_repository" => "Mapear el repositorio",
         "ask_lumi" => "Preguntar a Lumi",
         _ => "Herramienta desconocida",
@@ -289,6 +292,7 @@ pub(crate) async fn run_as(
             let r = resolve(app, args)?;
             search_in(&r.root, args).await
         }
+        "ask_code" => ask_code(app, args),
         "map_repository" => {
             let r = resolve(app, args)?;
             let files = crate::list_files(state(), r.id)?;
@@ -402,6 +406,51 @@ fn github_repository(row: &index::RepositoryRow) -> crate::github::IndexedReposi
             .as_deref()
             .map(|branch| branch.trim_start_matches("refs/heads/").to_owned()),
     }
+}
+
+/// `ask_code`, for an agent's command and for Lumi's own turn alike: a question in plain words (or the exact
+/// terms) answered from the index of strings, for the projects under the home (`sounding ask`, `cli::strings`).
+/// Projects are named `<org>/<repo>` and files by their path inside the project: no folder path of the machine, no
+/// line of code.
+///
+/// # Errors
+///
+/// No question and no terms, a term that is not text, no home folder set, or no project of the index under it.
+pub(crate) fn ask_code(app: &AppHandle, args: &Value) -> Result<Value, String> {
+    let question = args["question"].as_str().unwrap_or("").trim().to_owned();
+    let terms = match &args["terms"] {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<Vec<String>>>()
+            .ok_or_else(|| "Cada término debe ser un texto.".to_owned())?,
+        _ => return Err("terms es una lista de textos.".to_owned()),
+    };
+    if question.is_empty() && terms.is_empty() {
+        return Err("Falta la pregunta (argumento question) o los términos (terms).".to_owned());
+    }
+    let locations = usize::try_from(args["locations"].as_u64().unwrap_or(3).min(20))
+        .map_err(|e| e.to_string())?;
+    let state = app.state::<AppState>();
+    let home = cli::newproject::home(std::path::Path::new(&state.index_path), None)
+        .map_err(|e| format!("{e:#}"))?;
+    let asked = cli::ask::Ask {
+        question: &question,
+        terms: &terms,
+        org: args["organization"].as_str(),
+        locations,
+        case_sensitive: false,
+    };
+    let idx = state
+        .index
+        .lock()
+        .map_err(|_| "El índice no está disponible.".to_owned())?;
+    let answer = cli::strings::answer(&idx, &home, false, &asked).map_err(|e| format!("{e:#}"))?;
+    Ok(json!({
+        "terms": answer.terms, "projects": answer.projects, "pending": answer.pending,
+        "answers": answer.answers, "source_text_included": false,
+    }))
 }
 
 /// Folder names left out of a code search unless the caller names its own.

@@ -8,11 +8,11 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio as Piped};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use jsonschema::{Draft, Validator};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{EvidenceError, Imported, Store};
 
@@ -78,7 +78,11 @@ pub struct Waiting {
 
 impl Default for Waiting {
     fn default() -> Self {
-        Waiting { poll: Duration::from_secs(5), at_most: Duration::from_secs(30 * 60), page: 100 }
+        Waiting {
+            poll: Duration::from_secs(5),
+            at_most: Duration::from_secs(30 * 60),
+            page: 100,
+        }
     }
 }
 
@@ -104,7 +108,10 @@ pub fn acquire(
             break;
         }
         if until.is_none_or(|u| Instant::now() >= u) {
-            out.limitations.push(format!("sounding dejó de esperar con la ejecución en «{}»", out.status));
+            out.limitations.push(format!(
+                "sounding dejó de esperar con la ejecución en «{}»",
+                out.status
+            ));
             note(&response, &mut out);
             return Ok(out);
         }
@@ -130,9 +137,15 @@ pub fn acquire(
             "motus_operation",
             json!({ "operation_id": id, "records_from": from, "records_limit": waiting.page }),
         )?;
-        let records = page["evidence_records"].as_array().cloned().unwrap_or_default();
+        let records = page["evidence_records"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if records.is_empty() {
-            out.limitations.push(format!("Motus no devolvió registros desde el {from} de {}", out.records_total));
+            out.limitations.push(format!(
+                "Motus no devolvió registros desde el {from} de {}",
+                out.records_total
+            ));
             break;
         }
         let handoff = page["handoff_dir"].as_str().map(Path::new);
@@ -145,11 +158,17 @@ pub fn acquire(
             }
         }
         let n = u64::try_from(records.len()).map_err(|e| AcquireError::Response(e.to_string()))?;
-        from = from.checked_add(n).ok_or_else(|| AcquireError::Response("demasiados registros".into()))?;
+        from = from
+            .checked_add(n)
+            .ok_or_else(|| AcquireError::Response("demasiados registros".into()))?;
     }
     // Motus deletes its copy only when Sounding holds every record; a refused one stays there to be looked at.
     if out.refused.is_empty() && out.stored + out.duplicates > 0 && from >= out.records_total {
-        contract_response(tools, "motus_cancel", json!({ "operation_id": id, "delivered": true }))?;
+        contract_response(
+            tools,
+            "motus_cancel",
+            json!({ "operation_id": id, "delivered": true }),
+        )?;
         out.delivered = true;
     }
     Ok(out)
@@ -167,27 +186,50 @@ pub fn check_request(request: &Value) -> Result<(), AcquireError> {
         .offline()
         .build(&schema)
         .expect("the vendored schema compiles");
-    let errors: Vec<String> = v.iter_errors(request).map(|e| format!("{e} ({})", e.instance_path())).collect();
-    if errors.is_empty() { Ok(()) } else { Err(AcquireError::Request(errors.join("; "))) }
+    let errors: Vec<String> = v
+        .iter_errors(request)
+        .map(|e| format!("{e} ({})", e.instance_path()))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AcquireError::Request(errors.join("; ")))
+    }
 }
 
 /// Calls `tool` and returns the contract response it carries under `acquisition`.
-fn contract_response(tools: &mut dyn Tools, tool: &str, arguments: Value) -> Result<Value, AcquireError> {
+fn contract_response(
+    tools: &mut dyn Tools,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, AcquireError> {
     let report = tools.call(tool, arguments)?;
     let code = report["code"].as_str().unwrap_or("");
     if report["status"].as_str() != Some("completed") || code != "ok" {
-        let code = if code.is_empty() { report.to_string() } else { code.to_owned() };
-        return Err(AcquireError::Refused { tool: tool.to_owned(), code });
+        let code = if code.is_empty() {
+            report.to_string()
+        } else {
+            code.to_owned()
+        };
+        return Err(AcquireError::Refused {
+            tool: tool.to_owned(),
+            code,
+        });
     }
     let response = report.get("acquisition").cloned().unwrap_or(Value::Null);
     if response["protocol_version"] != "acquisition/1" {
-        return Err(AcquireError::Response(format!("{tool} no trae una respuesta acquisition/1")));
+        return Err(AcquireError::Response(format!(
+            "{tool} no trae una respuesta acquisition/1"
+        )));
     }
     Ok(response)
 }
 
 fn text(v: &Value, field: &str) -> Result<String, AcquireError> {
-    v[field].as_str().map(str::to_owned).ok_or_else(|| AcquireError::Response(format!("falta «{field}»")))
+    v[field]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| AcquireError::Response(format!("falta «{field}»")))
 }
 
 fn execution_id(v: &Value) -> Result<String, AcquireError> {
@@ -211,7 +253,9 @@ fn note(response: &Value, out: &mut Outcome) {
     for l in response["limitations"].as_array().into_iter().flatten() {
         out.limitations.push(match l {
             Value::String(s) => s.clone(),
-            other => other["code"].as_str().map_or_else(|| other.to_string(), str::to_owned),
+            other => other["code"]
+                .as_str()
+                .map_or_else(|| other.to_string(), str::to_owned),
         });
     }
 }
@@ -230,13 +274,22 @@ impl StdioMotus {
     ///
     /// # Errors
     /// When the program does not start or does not answer the handshake as Motus within `wait`.
-    pub fn start(program: &Path, home: Option<&Path>, wait: Duration) -> Result<StdioMotus, AcquireError> {
+    pub fn start(
+        program: &Path,
+        home: Option<&Path>,
+        wait: Duration,
+    ) -> Result<StdioMotus, AcquireError> {
         let mut cmd = Command::new(program);
-        cmd.args(["mcp", "stdio"]).stdin(Piped::piped()).stdout(Piped::piped()).stderr(Piped::null());
+        cmd.args(["mcp", "stdio"])
+            .stdin(Piped::piped())
+            .stdout(Piped::piped())
+            .stderr(Piped::null());
         if let Some(h) = home {
             cmd.env("MOTUS_HOME", h);
         }
-        let mut child = cmd.spawn().map_err(|e| AcquireError::Transport(format!("{}: {e}", program.display())))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| AcquireError::Transport(format!("{}: {e}", program.display())))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             return Err(AcquireError::Transport("sin entrada o salida".into()));
@@ -249,7 +302,13 @@ impl StdioMotus {
                 }
             }
         });
-        let mut m = StdioMotus { child, stdin, replies, id: 0, wait };
+        let mut m = StdioMotus {
+            child,
+            stdin,
+            replies,
+            id: 0,
+            wait,
+        };
         let init = m.ask(
             "initialize",
             json!({
@@ -259,30 +318,40 @@ impl StdioMotus {
             }),
         )?;
         if init["result"]["serverInfo"]["name"] != "motus" {
-            return Err(AcquireError::Transport("el programa no se presentó como motus".into()));
+            return Err(AcquireError::Transport(
+                "el programa no se presentó como motus".into(),
+            ));
         }
         m.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
         Ok(m)
     }
 
     fn send(&mut self, message: &Value) -> Result<(), AcquireError> {
-        writeln!(self.stdin, "{message}").and_then(|()| self.stdin.flush()).map_err(|e| AcquireError::Transport(e.to_string()))
+        writeln!(self.stdin, "{message}")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|e| AcquireError::Transport(e.to_string()))
     }
 
     fn ask(&mut self, method: &str, params: Value) -> Result<Value, AcquireError> {
-        self.id = self.id.checked_add(1).ok_or_else(|| AcquireError::Transport("ids agotados".into()))?;
+        self.id = self
+            .id
+            .checked_add(1)
+            .ok_or_else(|| AcquireError::Transport("ids agotados".into()))?;
         let id = self.id;
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         let until = Instant::now() + self.wait;
         loop {
             let left = until
                 .checked_duration_since(Instant::now())
-                .ok_or_else(|| AcquireError::Transport(format!("{method}: sin respuesta a tiempo")))?;
-            let line = self
-                .replies
-                .recv_timeout(left)
-                .map_err(|_| AcquireError::Transport(format!("{method}: sin respuesta a tiempo")))?;
-            let Ok(reply) = serde_json::from_str::<Value>(&line) else { continue };
+                .ok_or_else(|| {
+                    AcquireError::Transport(format!("{method}: sin respuesta a tiempo"))
+                })?;
+            let line = self.replies.recv_timeout(left).map_err(|_| {
+                AcquireError::Transport(format!("{method}: sin respuesta a tiempo"))
+            })?;
+            let Ok(reply) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
             if reply["id"] == json!(id) {
                 if let Some(err) = reply.get("error") {
                     return Err(AcquireError::Transport(format!("{method}: {err}")));
@@ -295,7 +364,10 @@ impl StdioMotus {
 
 impl Tools for StdioMotus {
     fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, AcquireError> {
-        let reply = self.ask("tools/call", json!({ "name": tool, "arguments": arguments }))?;
+        let reply = self.ask(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        )?;
         let body = reply["result"]["content"][0]["text"]
             .as_str()
             .ok_or_else(|| AcquireError::Response(format!("{tool}: la respuesta no trae texto")))?;
@@ -314,7 +386,11 @@ impl Drop for StdioMotus {
 /// Motus's own message; `None` when nothing is asked of the person.
 #[must_use]
 pub fn person_action(out: &Outcome) -> Option<String> {
-    let has = |code: &str| out.errors.iter().any(|e| e == code || e.starts_with(&format!("{code} ")));
+    let has = |code: &str| {
+        out.errors
+            .iter()
+            .any(|e| e == code || e.starts_with(&format!("{code} ")))
+    };
     let what = if has("requester_not_admitted") {
         "Aprueba a Sounding en Motus (motus approvals approve <id>, o en su configuración \
          [acquisition.requesters] sounding = [\"gmail\", \"google_chat\", \"jira\"]) y vuelve a pedir la evidencia."
@@ -324,5 +400,9 @@ pub fn person_action(out: &Outcome) -> Option<String> {
     } else {
         return None;
     };
-    Some(if out.messages.is_empty() { what.to_owned() } else { format!("{what} Motus dice: {}", out.messages.join(" | ")) })
+    Some(if out.messages.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{what} Motus dice: {}", out.messages.join(" | "))
+    })
 }

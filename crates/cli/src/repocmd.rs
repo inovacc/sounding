@@ -218,7 +218,7 @@ fn clone_target(
             target.display()
         );
     }
-    github::gitcli::clone(&plan, &target)?;
+    let upstream_warning = clone_plan(&plan, &target)?;
     let mut seen = ScanOutcome::default();
     store_read(
         idx,
@@ -227,8 +227,13 @@ fn clone_target(
         &mut seen,
     )?;
     let mut s = format!("{full} clonado en {}", target.display());
-    if plan.upstream.is_some() {
-        s.push_str(", con su upstream");
+    match (&plan.upstream, &upstream_warning) {
+        (_, Some(w)) => {
+            use std::fmt::Write as _;
+            let _ = write!(s, "; aviso: {w}");
+        }
+        (Some(_), None) => s.push_str(", con su upstream"),
+        (None, None) => {}
     }
     s.push_str(if seen.indexed > 0 {
         "; indexado"
@@ -236,6 +241,48 @@ fn clone_target(
         "; no se pudo indexar"
     });
     Ok(s)
+}
+
+/// Clones `plan` into `target`. For a fork, the parent is then added as `upstream` and fetched; when that fetch
+/// fails, the clone is kept and the reason comes back as a warning, so the repository is still indexed (BUG-170).
+///
+/// # Errors
+/// The clone itself failed.
+fn clone_plan(plan: &github::repo::ClonePlan, target: &Path) -> Result<Option<String>> {
+    let mut origin_only = plan.clone();
+    let upstream = origin_only.upstream.take();
+    github::gitcli::clone(&origin_only, target)?;
+    let Some(github::repo::RemoteAction::Add { name, url }) = upstream else {
+        return Ok(None);
+    };
+    // git's progress stays on the terminal; only its last error line is kept for the warning
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(target)
+        .args(["remote", "add", "-f", &name, &url])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output();
+    Ok(match out {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let reason = err
+                .lines()
+                .rev()
+                .find(|l| {
+                    l.trim_start().starts_with("error") || l.trim_start().starts_with("fatal")
+                })
+                .unwrap_or("git terminó con error")
+                .trim()
+                .to_owned();
+            Some(format!(
+                "{name} ({url}) no se pudo traer: {reason}; `git -C {} fetch {name}` lo intenta de nuevo",
+                target.display()
+            ))
+        }
+        Err(e) => Some(format!("{name} no se añadió: {e}")),
+    })
 }
 
 /// Resolve a GitHub organization login from a login or its organization URL.
@@ -247,7 +294,11 @@ pub fn organization_owner(input: &str) -> Result<String> {
             bail!("usa el perfil de la organización, por ejemplo https://github.com/usestrix");
         }
         path
-    } else if value.contains("://") || value.contains('/') || value.contains('?') || value.contains('#') {
+    } else if value.contains("://")
+        || value.contains('/')
+        || value.contains('?')
+        || value.contains('#')
+    {
         bail!("solo se aceptan nombres de organización o perfiles https://github.com/<org>");
     } else {
         value
@@ -256,7 +307,9 @@ pub fn organization_owner(input: &str) -> Result<String> {
     let valid = (1..=39).contains(&bytes.len())
         && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
         && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
         && !owner.contains("--");
     if !valid {
         bail!("«{input}» no es un nombre válido de organización de GitHub");
@@ -268,6 +321,19 @@ pub fn organization_owner(input: &str) -> Result<String> {
 /// Existing indexed copies are left in place; occupied targets and per-repository failures are reported without
 /// overwriting anything. A truncated GitHub listing is refused before the first clone.
 pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<String> {
+    add_organization_counted(idx, input, dest).map(|(text, _)| text)
+}
+
+/// [`add_organization`], with the number of repositories that failed, so that the command line can end with a
+/// non-zero exit code after printing the whole report (BUG-170).
+///
+/// # Errors
+/// As [`add_organization`].
+pub fn add_organization_counted(
+    idx: &mut Index,
+    input: &str,
+    dest: &Path,
+) -> Result<(String, usize)> {
     let owner = organization_owner(input)?;
     let client = client()?;
     let listing = client
@@ -291,23 +357,34 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
         })
         .collect();
     let private = repositories.iter().filter(|repo| repo.is_private).count();
-    let public: Vec<_> = repositories.into_iter().filter(|repo| !repo.is_private).collect();
+    let public: Vec<_> = repositories
+        .into_iter()
+        .filter(|repo| !repo.is_private)
+        .collect();
     if public.is_empty() {
-        return Ok(format!(
-            "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
+        return Ok((
+            format!(
+                "@{owner}: no hay repositorios públicos para agregar; se omitieron {private} repositorios privados."
+            ),
+            0,
         ));
     }
 
-    let mut added = Vec::new();
+    let mut added: Vec<String> = Vec::new();
     let mut already = Vec::new();
     let mut failures = Vec::new();
     for remote in public {
         let Ok(repo) = github::repo::parse_clone_target(&remote.name_with_owner, "") else {
-            failures.push(format!("{}: no se pudo interpretar el nombre", remote.name_with_owner));
+            failures.push(format!(
+                "{}: no se pudo interpretar el nombre",
+                remote.name_with_owner
+            ));
             continue;
         };
         match clone_target(idx, &repo, &client, dest) {
             Ok(result) if result.contains("ya está en") => already.push(result),
+            // Codex review of #128: a clone the index could not read was not added
+            Ok(result) if result.contains("; no se pudo indexar") => failures.push(result),
             Ok(result) => added.push(result),
             Err(error) => failures.push(format!("{}: {error:#}", remote.name_with_owner)),
         }
@@ -321,11 +398,14 @@ pub fn add_organization(idx: &mut Index, input: &str, dest: &Path) -> Result<Str
         already.len(),
         failures.len(),
     );
-    for detail in already.into_iter().chain(failures) {
+    let failed = failures.len();
+    // a clone kept with a warning (its upstream could not be fetched) is named too
+    let warned = added.into_iter().filter(|a| a.contains("; aviso: "));
+    for detail in already.into_iter().chain(warned).chain(failures) {
         use std::fmt::Write as _;
         let _ = write!(output, "\n- {detail}");
     }
-    Ok(output)
+    Ok((output, failed))
 }
 
 /// What a move asks of GitHub; the real one is [`GithubTransfer`], the tests' is a fake.
@@ -406,12 +486,19 @@ fn retarget_origin(url: &str, to: &str) -> Option<String> {
     let rest = url.get(host..)?;
     rest.chars().next().filter(|c| matches!(c, '/' | ':'))?;
     let owner = rest[1..].find('/')?;
-    Some(format!("{}{}{to}{}", &url[..host], &rest[..1], &rest[1 + owner..]))
+    Some(format!(
+        "{}{}{to}{}",
+        &url[..host],
+        &rest[..1],
+        &rest[1 + owner..]
+    ))
 }
 
 /// The lowercase, backslash form of `p`, for comparing roots the way Windows does.
 fn folded(p: &str) -> String {
-    p.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    p.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 /// Whether `path` is `root` or inside it.
@@ -424,14 +511,22 @@ fn is_under(path: &str, root: &str) -> bool {
 fn blocked(root: &Path) -> Result<Option<String>> {
     let repo =
         git2::Repository::open(root).with_context(|| format!("abriendo {}", root.display()))?;
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(true).include_ignored(false);
-    let n = repo.statuses(Some(&mut opts))?.len();
-    if n > 0 {
-        return Ok(Some(format!(
-            "{} tiene {n} archivos sin confirmar o sin seguimiento: confírmalos o guárdalos primero",
-            root.display()
-        )));
+    // counted as git counts them, the count the rest of the product uses (BUG-158): libgit2's statuses took a
+    // line-ending artefact for work
+    match project::worktree::uncommitted(&repo) {
+        Some(0) => {}
+        Some(n) => {
+            return Ok(Some(format!(
+                "{} tiene {n} archivos sin confirmar o sin seguimiento: confírmalos o guárdalos primero",
+                root.display()
+            )));
+        }
+        None => {
+            return Ok(Some(format!(
+                "no se pudo leer el estado de {}: no se mueve sin saber si tiene archivos sin confirmar",
+                root.display()
+            )));
+        }
     }
     let linked = repo.worktrees()?;
     if !linked.is_empty() {
@@ -494,13 +589,113 @@ fn mentions(root: &Path, needle: &str, max: usize) -> Vec<String> {
 /// index drops the old rows and reads the new root, and the saved sessions in the old folder are pointed at the new
 /// one. With `dry_run` it only says what it would do. Everything is checked before GitHub is asked.
 ///
+/// A project with several copies on this machine moves its canonical one; see [`move_repo_from`].
+///
 /// # Errors
-/// The repository is not in the index (or more than once), it has uncommitted files or a linked worktree, the target
-/// folder exists, GitHub refuses or does not answer, or a local step fails; the message says what was already done.
+/// The repository is not in the index, it has uncommitted files or a linked worktree, the target folder exists,
+/// GitHub refuses or does not answer, or a local step fails; the message says what was already done.
 pub fn move_repo(
     idx: &mut Index,
     arg: &str,
     to: &str,
+    dry_run: bool,
+    gh: &dyn Transfer,
+) -> Result<String> {
+    move_repo_from(idx, arg, to, None, dry_run, gh)
+}
+
+/// Whether `a` and `b` name one folder: the same text the way Windows compares paths, or the same place on disk.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    folded(&a.to_string_lossy()) == folded(&b.to_string_lossy())
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
+}
+
+/// Which of `copies` (the rows of one project, each with its folder on disk) a move takes, as its position: the one
+/// `from` names; else the only one; else the canonical one, by the preference `sounding duplicates` uses
+/// ([`organize::canonical_of`], asked about these rows only).
+///
+/// # Errors
+/// There is no copy, `from` is not one of them (they are named), or no canonical copy could be chosen.
+fn copy_to_move(
+    idx: &Index,
+    arg: &str,
+    copies: &[index::RepositoryRow],
+    from: Option<&Path>,
+) -> Result<usize> {
+    let named = || {
+        copies
+            .iter()
+            .map(|r| r.root.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if copies.is_empty() {
+        bail!("{arg} no está en el índice de esta máquina (sounding scan)");
+    }
+    if let Some(from) = from {
+        return copies
+            .iter()
+            .position(|r| same_folder(Path::new(&r.root), from))
+            .with_context(|| {
+                format!(
+                    "{} no es una copia de {arg}; sus copias: {}",
+                    from.display(),
+                    named()
+                )
+            });
+    }
+    if copies.len() == 1 {
+        return Ok(0);
+    }
+    let canonical = organize::canonical_of(idx, copies)?;
+    canonical
+        .and_then(|root| copies.iter().position(|r| r.root == root))
+        .with_context(|| {
+            format!(
+                "no se pudo elegir la copia canónica de {arg}; indica una con --from: {}",
+                named()
+            )
+        })
+}
+
+/// One line per copy of the project that is not moved: its folder and the command that points its `origin` at the
+/// new owner `to` (its own address retargeted; `fallback`, the moved copy's new address, when it has none to read).
+/// Nothing is done to those copies.
+fn repoint_lines(others: &[&str], to: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for root in others {
+        let own = git2::Repository::open(root)
+            .ok()
+            .and_then(|r| {
+                r.find_remote("origin")
+                    .ok()
+                    .and_then(|o| o.url().map(str::to_owned))
+            })
+            .and_then(|url| retarget_origin(&url, to));
+        let _ = write!(
+            out,
+            "\n  otra copia, no se mueve ni se toca: `git -C {root} remote set-url origin {}` apunta su origin",
+            own.as_deref().unwrap_or(fallback)
+        );
+    }
+    out
+}
+
+/// [`move_repo`] for a project that may have several copies on this machine (BUG-145). Without `from`, the canonical
+/// copy moves, the one `sounding duplicates` names for the project; with it, the copy at that folder, which must be
+/// one of the project's. The other copies are neither moved nor changed: the answer, and the dry run, name each with
+/// the `git -C <folder> remote set-url origin <new address>` command its `origin` needs.
+///
+/// # Errors
+/// As [`move_repo`]; and `from` is not a copy of the project, refused before GitHub is asked or anything changes.
+pub fn move_repo_from(
+    idx: &mut Index,
+    arg: &str,
+    to: &str,
+    from: Option<&Path>,
     dry_run: bool,
     gh: &dyn Transfer,
 ) -> Result<String> {
@@ -515,12 +710,22 @@ pub fn move_repo(
     if org.eq_ignore_ascii_case(to) {
         bail!("{org}/{repo} ya está en {to}: no hay nada que mover");
     }
-    let roots = local_roots(idx)?.remove(&key_of(arg)).unwrap_or_default();
-    let old = match roots.as_slice() {
-        [one] => PathBuf::from(one),
-        [] => bail!("{arg} no está en el índice de esta máquina (sounding scan)"),
-        many => bail!("{arg} está más de una vez: {}", many.join(", ")),
+    let key = key_of(arg);
+    let copies: Vec<index::RepositoryRow> = idx
+        .repositories()?
+        .into_iter()
+        .filter(|r| r.origin_key.as_deref() == Some(key.as_str()) && Path::new(&r.root).exists())
+        .collect();
+    let moved = copy_to_move(idx, arg, &copies, from)?;
+    let Some(old) = copies.get(moved).map(|r| PathBuf::from(&r.root)) else {
+        bail!("{arg} no está en el índice de esta máquina (sounding scan)");
     };
+    let others: Vec<&str> = copies
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != moved)
+        .map(|(_, r)| r.root.as_str())
+        .collect();
     let (Some(org_dir), Some(base)) = (old.parent(), old.parent().and_then(Path::parent)) else {
         bail!("{} no está en <carpeta>\\<org>\\<repo>", old.display());
     };
@@ -561,10 +766,11 @@ pub fn move_repo(
         .map(|r| (r.id, r.root))
         .collect();
     let sessions = crate::sessions::repoint(idx, &old, &new, false)?;
+    let other_copies = repoint_lines(&others, to, &new_origin);
 
     if dry_run {
         return Ok(format!(
-            "con --dry-run no se cambia nada. Se haría:\n  GitHub: transferir {arg} a {to}\n  carpeta: {} -> {}\n  origin: {origin} -> {new_origin}\n  índice: se olvidan {} filas bajo la carpeta vieja y se lee la nueva\n  sesiones guardadas que apuntarían a la nueva carpeta: {sessions}",
+            "con --dry-run no se cambia nada. Se haría:\n  GitHub: transferir {arg} a {to}\n  carpeta: {} -> {}\n  origin: {origin} -> {new_origin}\n  índice: se olvidan {} filas bajo la carpeta vieja y se lee la nueva\n  sesiones guardadas que apuntarían a la nueva carpeta: {sessions}{other_copies}",
             old.display(),
             new.display(),
             nested.len()
@@ -597,8 +803,8 @@ pub fn move_repo(
         ));
         0
     });
-    if let Err(e) = git2::Repository::open(&new)
-        .and_then(|r| r.remote_set_url("origin", &new_origin))
+    if let Err(e) =
+        git2::Repository::open(&new).and_then(|r| r.remote_set_url("origin", &new_origin))
     {
         failed.push(format!(
             "origin: {e}; se repara con `git -C {} remote set-url origin {new_origin}`",
@@ -658,12 +864,9 @@ pub fn move_repo(
             left.join("\n    ")
         );
     }
+    s.push_str(&other_copies);
     if !failed.is_empty() {
-        let _ = write!(
-            s,
-            "\n  pasos que fallaron:\n    {}",
-            failed.join("\n    ")
-        );
+        let _ = write!(s, "\n  pasos que fallaron:\n    {}", failed.join("\n    "));
     }
     Ok(s)
 }
@@ -698,6 +901,30 @@ mod tests {
         repo.remote("origin", origin).expect("origin");
         let snap = git::snapshot(root, git::ScanLimits::default()).expect("snapshot");
         idx.save_snapshot(&snap).expect("save");
+    }
+
+    #[test]
+    fn a_fork_whose_upstream_cannot_be_fetched_is_kept_cloned_with_a_warning() {
+        // BUG-170: atlassian/xalan-j, kibana and cdnjs were cloned, the upstream fetch failed, and the clone was
+        // neither indexed nor counted as cloned
+        let base = scratch("upstream-fails");
+        let source = base.join("source");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &source, "https://github.com/acme/source.git");
+        let plan = github::repo::ClonePlan {
+            clone_url: source.to_string_lossy().into_owned(),
+            directory: "fork".into(),
+            upstream: Some(github::repo::RemoteAction::Add {
+                name: "upstream".into(),
+                url: base.join("missing.git").to_string_lossy().into_owned(),
+            }),
+            default_branch: None,
+        };
+        let target = base.join("fork");
+        let warning = clone_plan(&plan, &target).expect("the clone stays");
+        assert!(target.join(".git").exists());
+        assert!(warning.is_some_and(|w| w.contains("upstream")));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
@@ -825,15 +1052,17 @@ mod tests {
         // a tracked file that mentions the old address, committed so the tree is clean
         std::fs::write(old.join("a.txt"), "see acme/tool\n").expect("write");
         {
-        let repo = Repository::open(&old).expect("open");
-        let mut ix = repo.index().expect("ix");
-        ix.add_path(Path::new("a.txt")).expect("add");
-        ix.write().expect("write");
-        let tree = repo.find_tree(ix.write_tree().expect("tree")).expect("tree");
-        let parent = repo.head().expect("head").peel_to_commit().expect("c");
-        let sig = Signature::now("t", "t@t").expect("sig");
-        repo.commit(Some("HEAD"), &sig, &sig, "b", &tree, &[&parent])
-            .expect("commit");
+            let repo = Repository::open(&old).expect("open");
+            let mut ix = repo.index().expect("ix");
+            ix.add_path(Path::new("a.txt")).expect("add");
+            ix.write().expect("write");
+            let tree = repo
+                .find_tree(ix.write_tree().expect("tree"))
+                .expect("tree");
+            let parent = repo.head().expect("head").peel_to_commit().expect("c");
+            let sig = Signature::now("t", "t@t").expect("sig");
+            repo.commit(Some("HEAD"), &sig, &sig, "b", &tree, &[&parent])
+                .expect("commit");
         }
         crate::sessions::run(
             &idx,
@@ -936,8 +1165,8 @@ mod tests {
     }
 
     fn session_dirs(idx: &Index) -> std::collections::BTreeMap<String, String> {
-        let text = crate::sessions::run(idx, crate::sessions::Action::List { json: true })
-            .expect("list");
+        let text =
+            crate::sessions::run(idx, crate::sessions::Action::List { json: true }).expect("list");
         let rows: Vec<serde_json::Value> = serde_json::from_str(&text).expect("json");
         rows.iter()
             .filter(|r| r["saved"] == true)
@@ -1010,13 +1239,20 @@ mod tests {
         let mut idx = Index::open_in_memory().expect("index");
         indexed(&mut idx, &old, "https://github.com/acme/tool.git");
         std::fs::write(old.join(".git").join("info").join("exclude"), "sub\n").expect("exclude");
-        indexed(&mut idx, &old.join("sub"), "https://github.com/acme/sub.git");
+        indexed(
+            &mut idx,
+            &old.join("sub"),
+            "https://github.com/acme/sub.git",
+        );
         assert_eq!(roots(&idx).len(), 2);
         move_repo(&mut idx, "acme/tool", "beta", false, &Fake::new(false)).expect("moved");
         let held: Vec<String> = roots(&idx).iter().map(|r| folded(r)).collect();
         assert_eq!(held.len(), 2, "{held:?}");
         assert!(held.iter().all(|r| r.contains(r"beta\tool")), "{held:?}");
-        assert!(held.iter().any(|r| r.ends_with(r"beta\tool\sub")), "{held:?}");
+        assert!(
+            held.iter().any(|r| r.ends_with(r"beta\tool\sub")),
+            "{held:?}"
+        );
     }
 
     #[test]
@@ -1038,5 +1274,104 @@ mod tests {
             ix.write().expect("write");
         }
         assert_eq!(mentions(&root, "acme/tool", 20), ["small.txt:2"]);
+    }
+
+    const TOOL: &str = "https://github.com/acme/tool.git";
+
+    /// Two copies of `acme/tool`, indexed: `repos\acme\tool`, the canonical one because `repos` is the folder of the
+    /// repositories in use, and `old\acme\tool`.
+    fn two_copies(idx: &mut Index, base: &Path) -> (PathBuf, PathBuf) {
+        let canon = base.join("repos").join("acme").join("tool");
+        let other = base.join("old").join("acme").join("tool");
+        indexed(idx, &canon, TOOL);
+        indexed(idx, &other, TOOL);
+        idx.set_setting(
+            index::SETTING_WORKSPACE,
+            &base.join("repos").to_string_lossy(),
+        )
+        .expect("workspace");
+        (canon, other)
+    }
+
+    /// Whether `said` has a line with the command that points the `origin` of the copy ending in `tail` at `beta`.
+    fn names_the_repoint(said: &str, tail: &str) -> bool {
+        said.lines().any(|l| {
+            l.contains("git -C ")
+                && folded(l).contains(&folded(tail))
+                && l.contains("remote set-url origin https://github.com/beta/tool.git")
+        })
+    }
+
+    #[test]
+    fn of_two_copies_the_canonical_one_moves_and_the_other_is_named_with_its_command() {
+        // BUG-145: «error: dyammarcano/rpm está más de una vez: …» named no way on
+        let base = scratch("two-copies");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        let fake = Fake::new(false);
+        let said =
+            move_repo(&mut idx, "acme/tool", "beta", false, &fake).expect("the canonical moves");
+        let new = base.join("repos").join("beta").join("tool");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(new.join("a.txt").exists() && !canon.exists(), "{said}");
+        assert_eq!(origin_of(&new), "https://github.com/beta/tool.git");
+        // the other copy is neither moved nor changed: its command is printed
+        assert!(
+            other.join("a.txt").exists() && !base.join("old").join("beta").exists(),
+            "{said}"
+        );
+        assert_eq!(origin_of(&other), TOOL);
+        assert!(names_the_repoint(&said, r"old\acme\tool"), "{said}");
+        let held: Vec<String> = roots(&idx).iter().map(|r| folded(r)).collect();
+        assert_eq!(held.len(), 2, "{held:?}");
+        assert!(
+            held.iter().any(|r| r.ends_with(r"repos\beta\tool"))
+                && held.iter().any(|r| r.ends_with(r"old\acme\tool")),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn from_names_another_copy_of_the_project_and_that_one_moves() {
+        let base = scratch("from-copy");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        let fake = Fake::new(false);
+        let said = move_repo_from(&mut idx, "acme/tool", "beta", Some(&other), false, &fake)
+            .expect("the named copy moves");
+        let new = base.join("old").join("beta").join("tool");
+        assert_eq!(fake.calls.get(), 1);
+        assert!(new.join("a.txt").exists() && !other.exists(), "{said}");
+        assert_eq!(origin_of(&new), "https://github.com/beta/tool.git");
+        assert!(
+            canon.join("a.txt").exists() && !base.join("repos").join("beta").exists(),
+            "{said}"
+        );
+        assert_eq!(origin_of(&canon), TOOL);
+        assert!(names_the_repoint(&said, r"repos\acme\tool"), "{said}");
+    }
+
+    #[test]
+    fn a_from_that_is_not_a_copy_of_the_project_is_refused_before_anything() {
+        let base = scratch("from-stranger");
+        let mut idx = Index::open_in_memory().expect("index");
+        let (canon, other) = two_copies(&mut idx, &base);
+        // indexed, in the right folder shape, but a copy of another project
+        let stranger = base.join("x").join("acme").join("tool");
+        indexed(&mut idx, &stranger, "https://github.com/acme/other.git");
+        let fake = Fake::new(false);
+        move_repo_from(&mut idx, "acme/tool", "beta", Some(&stranger), false, &fake)
+            .expect_err("refused");
+        assert_eq!(fake.calls.get(), 0);
+        for kept in [&canon, &other, &stranger] {
+            assert!(kept.join("a.txt").exists(), "{} stays", kept.display());
+        }
+        for parent in ["repos", "old", "x"] {
+            assert!(!base.join(parent).join("beta").exists(), "{parent}");
+        }
+        assert_eq!(origin_of(&canon), TOOL);
+        assert_eq!(origin_of(&other), TOOL);
+        assert_eq!(origin_of(&stranger), "https://github.com/acme/other.git");
+        assert_eq!(roots(&idx).len(), 3);
     }
 }

@@ -29,6 +29,35 @@ fn repo_with_commit(dir: &Path) {
 }
 
 #[test]
+fn a_folder_whose_git_is_a_file_stays_where_it_is() {
+    let src = scratch("gitfile");
+    let dest = scratch("gitfile-dest");
+    let p = src.join("shared").join("lib");
+    fs::create_dir_all(&p).expect("mkdir");
+    fs::write(p.join(".git"), "gitdir: ../../.git/modules/shared/lib\n").expect("gitfile");
+    fs::write(p.join("a.txt"), "a").expect("write");
+
+    let t = organize::intake(&src, &dest, std::slice::from_ref(&p), true).expect("intake");
+
+    assert_eq!(t.repos[0].outcome, organize::Carried::Kept, "{:?}", t.repos);
+    assert!(
+        t.repos[0]
+            .why
+            .iter()
+            .any(|w| w.contains("su .git es un archivo")),
+        "{:?}",
+        t.repos[0].why
+    );
+    assert!(p.join("a.txt").exists(), "nothing is deleted");
+    assert!(
+        !organize::staged_path(&dest, &p).exists(),
+        "nothing is copied"
+    );
+    let _ = fs::remove_dir_all(src);
+    let _ = fs::remove_dir_all(dest);
+}
+
+#[test]
 fn a_repository_travels_whole_into_the_intake_and_leaves_where_it_was() {
     let src = scratch("src");
     let dest = scratch("dest");

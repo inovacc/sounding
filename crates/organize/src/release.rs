@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use git2::StatusOptions;
+use git2::{ObjectType, Oid, Repository, StatusOptions};
 use index::Index;
 use serde::Serialize;
 
 use crate::OrganizeError;
+use crate::keep::{
+    own_orgs, reachable_tips, sample, stash_oids, uncommitted_files, worktrees_outside,
+};
 use crate::plan::{Action, Class, Item, Plan};
+use crate::reach::Door;
 
 /// Paths of files outside every repository, and ignored entries per repository, listed before the answer says it
 /// was cut.
@@ -94,7 +98,7 @@ pub fn release(index: &Index, plan: &Plan, folder: &Path) -> Result<Release, Org
     for item in &plan.items {
         for root in roots_of(item) {
             if under(&root, &folder_s) {
-                let r = judge(index, item, &root)?;
+                let r = judge(index, item, &root, &folder_s)?;
                 repos.entry(norm(&root)).or_insert(r);
             }
         }
@@ -170,8 +174,13 @@ pub(crate) fn roots_of(item: &Item) -> Vec<String> {
     out
 }
 
-/// What the destination holds of `root`, one repository of `item`.
-pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoRelease, OrganizeError> {
+/// What the destination holds of `root`, one repository of `item`, when `folder` is what would be let go.
+pub(crate) fn judge(
+    index: &Index,
+    item: &Item,
+    root: &str,
+    folder: &str,
+) -> Result<RepoRelease, OrganizeError> {
     let mut r = RepoRelease {
         root: root.to_owned(),
         project: Some(item.key.clone()),
@@ -182,6 +191,14 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
         ignored_total: 0,
     };
     match item.action {
+        // BUG-180: a recoverable source brought only history, so «ya está» is not «nothing to lose».
+        Action::Present if item.class == Class::Recoverable => {
+            let lost = recoverable_not_held(Path::new(root), item.target.as_deref());
+            if !lost.is_empty() {
+                r.state = RepoState::Missing;
+                r.missing = lost;
+            }
+        }
         Action::Present => {}
         Action::AddBranches => {
             let own: Vec<String> = item
@@ -237,12 +254,96 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
                             .push("worktree enlazado cuyo estado no se leyó".to_owned());
                     }
                 }
+                // a commit only its detached HEAD holds goes with the folder's record: no reference keeps it
+                match detached_head(root) {
+                    Ok(Some(head)) if !crate::plan::head_reached(root, head, true) => {
+                        if r.state != RepoState::Unknown {
+                            r.state = RepoState::Missing;
+                        }
+                        let short: String = head.to_string().chars().take(10).collect();
+                        r.missing.push(format!(
+                            "worktree enlazado con la HEAD suelta en {short}, que ninguna rama tiene: `git branch <nombre> {short}` la guarda"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        r.state = RepoState::Unknown;
+                        r.missing
+                            .push(format!("worktree enlazado cuya HEAD no se pudo leer: {e}"));
+                    }
+                }
             }
             _ => {
                 r.state = RepoState::Unknown;
                 r.missing.push(item.reason.clone());
             }
         },
+    }
+    // BUG-189: the target has every tip, but its history was cut and this copy has what comes before
+    if r.state == RepoState::Kept
+        && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
+        && let Ok(holder) = git::open_repository(Path::new(target))
+        && let Ok(copy) = git::open_repository(Path::new(root))
+        && let Some(line) = cut_line(&copy, &holder, Path::new(target))
+            .or_else(|| unmarked_cut_line(&copy, &holder, Path::new(target)))
+    {
+        r.state = RepoState::Missing;
+        r.missing.push(line);
+    }
+    // BUG-194: the plan says what it would write; only git says what the target holds. A recovered source has its own
+    // check above, and a linked worktree has no references of its own.
+    if r.state == RepoState::Kept
+        && !matches!(item.class, Class::Recoverable | Class::LinkedWorktree)
+        && let Some(target) = item.target.as_deref().filter(|t| !same(t, root))
+    {
+        let owner = index
+            .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
+            .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
+        let own = own_orgs(&index.homes()?, &owner);
+        match not_held(index, Path::new(root), Path::new(target), &own) {
+            Ok(None) => {}
+            Ok(Some(line)) => {
+                r.state = RepoState::Missing;
+                r.missing.push(line);
+            }
+            Err(why) => {
+                r.state = RepoState::Unknown;
+                r.missing.push(why);
+            }
+        }
+    }
+    // BUG-197: a worktree elsewhere keeps its commits here, one its detached HEAD alone holds too; a worktree under
+    // `folder` is judged on its own
+    if r.state == RepoState::Kept
+        && let Ok(repo) = git::open_repository(Path::new(root))
+        && !repo.is_worktree()
+    {
+        match worktrees_outside(&repo, folder) {
+            Ok(outside) if outside.is_empty() => {}
+            Ok(outside) => {
+                r.state = RepoState::Missing;
+                r.missing.push(format!(
+                    "tiene worktrees fuera de su carpeta: {}",
+                    sample(&outside)
+                ));
+            }
+            Err(e) => {
+                r.state = RepoState::Unknown;
+                r.missing
+                    .push(format!("no se pudieron leer sus worktrees: {e}"));
+            }
+        }
+    }
+    // stashes nobody read (a reftable repository, whose working tree is not read either) are not "no stashes": the
+    // copy is never called held, nor empty
+    if matches!(r.state, RepoState::Kept | RepoState::NothingToKeep)
+        && index.stashes_unknown(root)?
+    {
+        r.state = RepoState::Unknown;
+        r.missing.push(
+            "no se sabe si tiene stashes o trabajo sin commit: el escaneo no los pudo leer"
+                .to_owned(),
+        );
     }
     // branches of this copy an apply could not bring for their incomplete history: deleting it would lose them
     for add in item.unbringable.iter().filter(|a| same(&a.source, root)) {
@@ -255,10 +356,232 @@ pub(crate) fn judge(index: &Index, item: &Item, root: &str) -> Result<RepoReleas
     Ok(r)
 }
 
+/// What the repository at `target` lacks of the one at `copy`, as one line, by the check `keep` makes: the branches,
+/// tags, stashes and detached `HEAD` ([`reachable_tips`] against [`Door::reached`], `own` saying whose
+/// remote-tracking branches count) or, for a copy with no commit, the files of its working tree (BUG-195).
+///
+/// # Errors
+/// Why the copy or the target could not be read or compared.
+fn not_held(
+    index: &Index,
+    copy: &Path,
+    target: &Path,
+    own: &HashSet<String>,
+) -> Result<Option<String>, String> {
+    let repo =
+        git::open_repository(copy).map_err(|e| format!("no se pudo abrir la copia: {e:#}"))?;
+    let stashes = stash_oids(&repo)
+        .map_err(|e| format!("no se pudieron leer sus stashes: {}", e.message()))?;
+    let wanted = reachable_tips(&repo, &stashes, own)
+        .map_err(|e| format!("no se pudieron leer sus refs: {}", e.message()))?;
+    let unborn = matches!(repo.head(), Err(e) if e.code() == git2::ErrorCode::UnbornBranch);
+    let files = if wanted.is_empty() && unborn && !repo.is_bare() {
+        // every indexed repository: one nested in this folder is judged on its own, and an unindexed one shows to
+        // git as a folder, never as a file
+        let known: HashSet<String> = index
+            .repositories()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|row| norm(&row.root))
+            .collect();
+        uncommitted_files(&repo, copy, &known)
+            .map_err(|e| format!("no se pudo leer su estado: {}", e.message()))?
+    } else {
+        Vec::new()
+    };
+    if wanted.is_empty() && files.is_empty() {
+        return Ok(None);
+    }
+    let unread = |e: String| format!("no se pudo leer {}: {e}", target.display());
+    let door = Door::open(target).map_err(unread)?;
+    let held = door.reached().map_err(unread)?;
+    if !files.is_empty() {
+        // a file is looked for in the commits' trees, which only libgit2 reads here
+        let Door::Git(holder) = &door else {
+            return Err(format!(
+                "{} guarda sus referencias como reftable: no se pudo comparar el trabajo sin commit",
+                target.display()
+            ));
+        };
+        let lacking: Vec<String> = files
+            .into_iter()
+            .filter(|(path, oid)| !held.holds_file(holder, path, *oid))
+            .map(|(path, _)| path)
+            .collect();
+        return Ok((!lacking.is_empty()).then(|| {
+            format!(
+                "{} no tiene su trabajo sin commit: {}",
+                target.display(),
+                sample(&lacking)
+            )
+        }));
+    }
+    let missing: Vec<String> = wanted
+        .into_iter()
+        .filter(|(_, oid)| !held.holds(*oid))
+        .map(|(name, _)| name)
+        .collect();
+    Ok((!missing.is_empty())
+        .then(|| format!("{} no tiene: {}", target.display(), sample(&missing))))
+}
+
+/// The commit of the detached `HEAD` of the repository at `root`; `None` when `HEAD` is on a branch.
+fn detached_head(root: &str) -> Result<Option<Oid>, String> {
+    let repo = git::open_repository(Path::new(root)).map_err(|e| format!("{e:#}"))?;
+    if !repo.head_detached().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let commit = repo.head().and_then(|h| h.peel_to_commit());
+    Ok(Some(commit.map_err(|e| e.to_string())?.id()))
+}
+
+/// Why `holder` (at `at`) does not hold `copy` although it may have its tips (BUG-189), or `None` when nothing of its
+/// history is cut: a shallow repository ends at its boundary commits, and the copy may have what comes before one; a
+/// partial clone has commits whose files stayed at its remote. A boundary that cannot be read counts as cut.
+pub(crate) fn cut_line(copy: &Repository, holder: &Repository, at: &Path) -> Option<String> {
+    if is_partial(holder) {
+        return Some(format!(
+            "{} es un clon parcial: le faltan archivos de su historia, que esta copia puede tener",
+            at.display()
+        ));
+    }
+    if !holder.is_shallow() {
+        return None;
+    }
+    let boundary = git::shallow_boundary(holder);
+    let cut = boundary.is_empty()
+        || boundary.iter().any(|b| {
+            copy.find_commit(*b)
+                .is_ok_and(|c| has_any(copy, c.parent_ids()))
+        });
+    cut.then(|| history_cut(at, "git fetch --unshallow"))
+}
+
+/// [`cut_line`] for a history that stops without git's mark: a commit under a reference or `HEAD` of `holder` names a
+/// parent that is not there, and the copy has it. A holder that cannot be walked for another reason counts as cut.
+/// `keep` holds the copy without it, because its own walk of such a holder fails, and asks it to say why.
+pub(crate) fn unmarked_cut_line(
+    copy: &Repository,
+    holder: &Repository,
+    at: &Path,
+) -> Option<String> {
+    let cut = lacks_what_copy_has(copy, holder).unwrap_or(true);
+    // `--unshallow` is refused on a repository without the mark
+    cut.then(|| history_cut(at, "git fetch --refetch origin"))
+}
+
+/// Whether `copy` has a parent that `holder` names under its references or `HEAD` and lacks.
+fn lacks_what_copy_has(copy: &Repository, holder: &Repository) -> Result<bool, git::GitError> {
+    let mut tips = Vec::new();
+    for reference in holder.references()? {
+        if let Ok(commit) = reference?.peel_to_commit() {
+            tips.push(commit.id());
+        }
+    }
+    if let Ok(head) = holder.head().and_then(|h| h.peel_to_commit()) {
+        tips.push(head.id());
+    }
+    for point in git::cut_points(holder, &tips)? {
+        let commit = holder.find_commit(point)?;
+        let missing = commit
+            .parent_ids()
+            .filter(|p| holder.find_commit(*p).is_err());
+        if has_any(copy, missing) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `copy` has one of `commits`.
+fn has_any(copy: &Repository, mut commits: impl Iterator<Item = Oid>) -> bool {
+    commits.any(|c| copy.find_commit(c).is_ok())
+}
+
+fn history_cut(at: &Path, command: &str) -> String {
+    format!(
+        "{} tiene la historia recortada y le falta la anterior, que esta copia tiene: `{command}` allí la trae de su origin",
+        at.display()
+    )
+}
+
+/// A clone made with `--filter`: git fetches its missing objects from the remote marked as promisor.
+fn is_partial(repo: &Repository) -> bool {
+    let Ok(config) = repo.config() else {
+        return false;
+    };
+    config.get_string("extensions.partialclone").is_ok()
+        || repo.remotes().is_ok_and(|names| {
+            names.iter().flatten().any(|n| {
+                config
+                    .get_bool(&format!("remote.{n}.promisor"))
+                    .unwrap_or(false)
+            })
+        })
+}
+
+/// What deleting a recoverable source would lose although `target` holds what apply brought from it: its working tree,
+/// and every branch, tag, stash or `HEAD` commit the target lacks or that cannot be read.
+fn recoverable_not_held(root: &Path, target: Option<&str>) -> Vec<String> {
+    let mut lost = Vec::new();
+    // a bare repository is its own gitdir: it has no working tree
+    if !git::is_bare_repository(root) {
+        match fs::read_dir(root) {
+            Ok(mut entries) => {
+                if entries.any(|e| !e.is_ok_and(|e| git::is_git_entry(&e.file_name()))) {
+                    lost.push("su árbol de trabajo no se trae".to_owned());
+                }
+            }
+            Err(e) => lost.push(format!("no se pudo leer la carpeta: {e}")),
+        }
+    }
+    let src = match git::open_repository(root) {
+        Ok(src) => src,
+        Err(e) => {
+            // a folder of objects only lacks HEAD or config and has no refs to lose
+            let dot = root.join(".git");
+            if dot.join("HEAD").is_file() && dot.join("config").is_file() {
+                lost.push(format!("no se pudieron leer sus refs: {e:#}"));
+            }
+            return lost;
+        }
+    };
+    let dst = target.and_then(|t| git::open_repository(Path::new(t)).ok());
+    let held = |oid| dst.as_ref().is_some_and(|d| d.find_commit(oid).is_ok());
+    let refs = match src.references() {
+        Ok(refs) => refs,
+        Err(e) => {
+            lost.push(format!("no se pudieron leer sus refs: {e}"));
+            return lost;
+        }
+    };
+    for r in refs {
+        let Ok(r) = r else {
+            lost.push("no se pudieron leer sus refs".to_owned());
+            continue;
+        };
+        let name = String::from_utf8_lossy(r.name_bytes()).into_owned();
+        if name == "refs/stash" {
+            lost.push("sus stashes no se traen".to_owned());
+        } else if (name.starts_with("refs/heads/") || name.starts_with("refs/tags/"))
+            && !r.peel(ObjectType::Commit).is_ok_and(|c| held(c.id()))
+        {
+            lost.push(format!("{name}: no está en el destino"));
+        }
+    }
+    if let Ok(head) = src.head().and_then(|h| h.peel_to_commit())
+        && !held(head.id())
+    {
+        lost.push("el commit de HEAD no está en el destino".to_owned());
+    }
+    lost
+}
+
 fn add_word(b: &crate::plan::BranchAdd) -> &'static str {
     match b.kind {
         crate::plan::AddKind::Branch => "rama",
         crate::plan::AddKind::Stash => "stash",
+        crate::plan::AddKind::Head => "HEAD suelta",
         crate::plan::AddKind::Wip => "cambios sin commit",
         crate::plan::AddKind::Recovered => "historia recuperada",
         crate::plan::AddKind::Advance => "avance de rama",

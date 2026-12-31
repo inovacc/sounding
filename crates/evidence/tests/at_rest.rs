@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use evidence::{EvidenceError, Imported, Store};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 const KEY: [u8; 32] = [7u8; 32];
@@ -20,7 +20,8 @@ fn scratch(name: &str) -> PathBuf {
 
 fn case() -> String {
     std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/acquisition/cases/evidence-record/valid-text-complete.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("contract/acquisition/cases/evidence-record/valid-text-complete.json"),
     )
     .unwrap()
 }
@@ -28,7 +29,8 @@ fn case() -> String {
 /// Whether `needle` is anywhere in the store's database files.
 fn on_disk(dir: &Path, needle: &str) -> bool {
     ["evidence.sqlite", "evidence.sqlite-wal"].iter().any(|f| {
-        std::fs::read(dir.join(f)).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+        std::fs::read(dir.join(f))
+            .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
     })
 }
 
@@ -42,20 +44,38 @@ fn a_records_locator_and_text_are_not_readable_in_the_files() {
     {
         let mut s = Store::open_with_key(&dir, KEY).unwrap();
         s.import(&record, None).unwrap();
-        assert_eq!(s.list().unwrap()[0].source_locator, locator, "read back in clear");
-        assert_eq!(s.original(v["evidence_id"].as_str().unwrap()).unwrap().as_deref(), Some(record.as_str()));
-        assert!(matches!(s.import(&record, None).unwrap(), Imported::Duplicate { .. }), "found again by its fingerprint");
+        assert_eq!(
+            s.list().unwrap()[0].source_locator,
+            locator,
+            "read back in clear"
+        );
+        assert_eq!(
+            s.original(v["evidence_id"].as_str().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some(record.as_str())
+        );
+        assert!(
+            matches!(s.import(&record, None).unwrap(), Imported::Duplicate { .. }),
+            "found again by its fingerprint"
+        );
         assert!(s.import("{not json", None).is_err());
     }
     for needle in [locator.as_str(), text.as_str(), "not json"] {
-        assert!(!on_disk(&dir, needle), "{needle:?} is readable in the store's files");
+        assert!(
+            !on_disk(&dir, needle),
+            "{needle:?} is readable in the store's files"
+        );
     }
 }
 
 #[test]
 fn another_key_reads_nothing() {
     let dir = scratch("key");
-    Store::open_with_key(&dir, KEY).unwrap().import(&case(), None).unwrap();
+    Store::open_with_key(&dir, KEY)
+        .unwrap()
+        .import(&case(), None)
+        .unwrap();
     let other = Store::open_with_key(&dir, [8u8; 32]).unwrap();
     assert!(matches!(other.list(), Err(EvidenceError::Seal(_))));
 }
@@ -105,10 +125,17 @@ fn a_store_from_before_sealing_is_sealed_in_place() {
         assert_eq!(s.original(id).unwrap().as_deref(), Some(record.as_str()));
         assert_eq!(s.list().unwrap()[0].source_locator, locator);
         assert_eq!(s.object_bytes("ab/abcd").unwrap(), b"PNG clear artifact");
-        assert!(matches!(s.import(&record, None).unwrap(), Imported::Duplicate { .. }));
+        assert!(matches!(
+            s.import(&record, None).unwrap(),
+            Imported::Duplicate { .. }
+        ));
     }
     assert!(!on_disk(&dir, locator));
-    assert!(!std::fs::read(dir.join("objects/ab/abcd")).unwrap().starts_with(b"PNG"));
+    assert!(
+        !std::fs::read(dir.join("objects/ab/abcd"))
+            .unwrap()
+            .starts_with(b"PNG")
+    );
     // opening again changes nothing and loses nothing
     let s = Store::open_with_key(&dir, KEY).unwrap();
     assert_eq!(s.original(id).unwrap().as_deref(), Some(record.as_str()));

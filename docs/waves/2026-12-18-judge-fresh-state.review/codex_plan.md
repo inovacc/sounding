@@ -1,0 +1,7 @@
+[ACCEPTANCE] 1.2: BUG-136’s recorded part (b), the `--repo` form in the printed command, is not covered by this item; the row says it is still pending human confirmation. The item covers part (a) and BUG-76. (2026-12-18-judge-fresh-state.md:36,149; docs/BUGS.md:157)
+
+[PROOF] 3.2: The live `S duplicates` example does not demonstrate the item’s acceptance cases: a branch with two unindexed commits, a branch whose commits are reachable under another branch, or a repository Git cannot read. It records current output and timing, but has no scratch proof for those cases. (2026-12-18-judge-fresh-state.md:211)
+
+[MISSING] The open issue `#1: orchestration aproach` is listed as having no acceptance and is explicitly excluded; no wave or “Not in this run” table row covers it. The register arithmetic otherwise matches: 158 open BUG rows + 89 open backlog rows + 1 issue + 1 filed BUG-173 = 249; the 31 in-run rows and 96 excluded rows plus 122 not reached rows total 249. (2026-12-18-judge-fresh-state.md:69-72,86,95-98)
+
+CLEAN: Read all four wave item lists and blank ledgers, checked the cited register rows individually, and checked the stated register counts. The four wave counts sum to 31 items; the 14 open BUG rows, 23 built rows with proof owed, and 85 backlog rows listed as not reached sum to 122. (2026-12-18-judge-fresh-state.md:35-65,95-98,146-162,177-193,208-222,237-253)

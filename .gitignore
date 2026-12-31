@@ -5,6 +5,7 @@
 /ui/out/selfcheck
 *.tsbuildinfo
 /crates/app/gen
+/crates/app/installer/bin
 /ui/vendor/graphify
 /ui/vendor/codegraph
 /ui/vendor/understand-anything/homepage

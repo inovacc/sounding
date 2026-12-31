@@ -10,6 +10,8 @@
 //! Candidates come from 64 bands of 2 slots ([`BANDS`]): a pair at 0.4 is missed about once in 70 000, one at 0.3 about
 //! once in 400; below that the report does not promise to find it.
 
+pub mod lines;
+
 use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;

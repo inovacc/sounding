@@ -279,6 +279,43 @@ pub fn search_literals(
     Ok(report)
 }
 
+/// What [`read_texts`] found for one content id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobText<'a> {
+    /// The bytes of a text file.
+    Text(&'a [u8]),
+    /// Binary, or larger than the limit: not text to read.
+    Skipped,
+    /// The repository does not hold it (the index is older than the repository), or the id is not one.
+    Gone,
+}
+
+/// Reads file contents by id from the object database of the repository at `path`, handing each to `each` in the
+/// order given.
+///
+/// # Errors
+///
+/// Fails when `path` is not a repository; a content that cannot be read is reported to `each` as [`BlobText::Gone`].
+pub fn read_texts(
+    path: &Path,
+    blobs: &[String],
+    max_bytes: usize,
+    mut each: impl FnMut(&str, BlobText<'_>),
+) -> Result<(), GitError> {
+    let repo = open(path)?;
+    for id in blobs {
+        let blob = git2::Oid::from_str(id)
+            .ok()
+            .and_then(|oid| repo.find_blob(oid).ok());
+        match &blob {
+            None => each(id, BlobText::Gone),
+            Some(b) if b.size() > max_bytes || b.is_binary() => each(id, BlobText::Skipped),
+            Some(b) => each(id, BlobText::Text(b.content())),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
