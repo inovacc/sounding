@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:030 (RFC 3339) 2026-12-31T03:54:30Z -->
+<!-- rev:031 (RFC 3339) 2026-12-31T07:20:03Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -9,11 +9,11 @@ from Sounding's GitHub releases.
 
 ## Install
 
-Run `Sounding_0.1.1_windows_x64-setup.exe` from the Sounding release page (`github.com/inovacc/sounding`), after checking
+Run `Sounding_<version>_windows_x64-setup.exe` from the Sounding release page (`github.com/inovacc/sounding`), after checking
 it against its `.sha256` file; the build is not code-signed. It installs per user and needs WebView2,
 which Windows 11 ships.
 
-The installer also puts the console program in `%LOCALAPPDATA%\Sounding\bin` and adds that folder to your PATH, so a
+From the release after 0.1.8, the installer also puts the console program in `%LOCALAPPDATA%\Sounding\bin` and adds that folder to your PATH, so a
 new terminal finds `sounding`; uninstalling takes that entry out and leaves the rest of your PATH as it is.
 `sounding path` says whether the folder is there and which `sounding` a new terminal finds first.
 
@@ -110,15 +110,15 @@ The check navigates the UI and reads rendered text/layout only; it does not invo
 
 ## Build
 
-`cargo tauri build` in `crates/app` (needs Rust stable and Node). Development: `cargo tauri dev` in `crates/app`.
-Releases: [`docs/RELEASING.md`](docs/RELEASING.md).
+`task package` makes the installer and `task run:dev` opens the window in development (Rust stable and Node; `task ui:deps`
+once). `task --list` names the rest. Releases: [`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Known limitations
 
 See [`docs/ISSUES.md`](docs/ISSUES.md): Lumi keeps no
 conversation history and takes no actions, an agent pairs by an eight-digit code over a plaintext local link, **Buscar** does not look inside files (only an agent's `search_code` does), and very
 large diffs and histories are capped.
-# Lumi app and agent mentions (PROPOSED, Q-26.39)
+## Lumi app and agent mentions (PROPOSED, Q-26.39)
 
 The shared Lumi panel proposal uses `@app/<id>` and `@agent/<id>` from a host-declared catalogue. Mentions are routing
 hints; they do not run an app or agent or grant authority. Actual use must be represented by Lumi's recorded tool
