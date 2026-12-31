@@ -41,7 +41,7 @@ fn read(repo: &Repository, since: i64) -> Option<RepoNow> {
     let head = repo.head().ok().and_then(|h| h.target());
     let lacking = head.map_or_else(Vec::new, |head| beyond_base(repo, head, &base));
     let alone = head.map_or_else(Vec::new, |head| unpushed(repo, head));
-    let (uncommitted, changed) = uncommitted(repo, &root, since);
+    let (uncommitted, changed) = uncommitted(repo, &root, since).unwrap_or_default();
     Some(RepoNow {
         name: github_name(repo),
         branch: branch(repo),
@@ -120,9 +120,9 @@ fn unpushed(repo: &Repository, head: Oid) -> Vec<Commit<'_>> {
     walk(repo, head, &tips)
 }
 
-/// How many files are changed or untracked since `since`, ignored ones left out, and when the oldest of them changed; none
+/// How many files are changed or untracked since `since`, ignored ones left out, and when the oldest of them changed; `None`
 /// when the state cannot be read. A deleted file has no time of its own and is left out.
-fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64>) {
+fn uncommitted(repo: &Repository, root: &Path, since: i64) -> Option<(usize, Option<i64>)> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -132,9 +132,7 @@ fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64
         // the index on disk stays as it is
         .update_index(false)
         .no_refresh(true);
-    let Ok(found) = repo.statuses(Some(&mut options)) else {
-        return (0, None);
-    };
+    let found = repo.statuses(Some(&mut options)).ok()?;
     let times: Vec<i64> = found
         .iter()
         .filter_map(|s| {
@@ -147,7 +145,7 @@ fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64
         })
         .filter(|&at| at >= since)
         .collect();
-    (times.len(), times.iter().copied().min())
+    Some((times.len(), times.iter().copied().min()))
 }
 
 /// When the newest of `commits` that touched a Markdown file was made. A merge is passed over: against its first
@@ -178,7 +176,7 @@ pub(super) fn only_documents(scope: &[PathBuf], since: i64) -> bool {
         else {
             continue;
         };
-        if uncommitted(&repo, root, since).0 > 0 {
+        if uncommitted(&repo, root, since).is_none_or(|(files, _)| files > 0) {
             return false;
         }
         let recent = |c: &Commit<'_>| c.time().seconds() >= since;
@@ -189,20 +187,22 @@ pub(super) fn only_documents(scope: &[PathBuf], since: i64) -> bool {
         if commits.len() == WALK && commits.iter().all(recent) {
             return false;
         }
-        for c in commits.iter().filter(|c| recent(c) && c.parent_count() < 2) {
-            let markdown = changed(&repo, c)
-                .is_some_and(|files| !files.is_empty() && files.iter().all(|f| is_markdown(f)));
-            if !markdown {
+        for c in commits.iter().filter(|c| recent(c)) {
+            let Some(files) = written(&repo, c) else {
+                return false;
+            };
+            if !files.iter().all(|f| is_markdown(f)) {
                 return false;
             }
-            found = true;
+            // an empty commit opens a branch and writes nothing
+            found |= !files.is_empty();
         }
     }
     found
 }
 
 fn touches_markdown(repo: &Repository, commit: &Commit<'_>) -> bool {
-    changed(repo, commit).is_some_and(|files| files.iter().any(|f| is_markdown(f)))
+    changed(repo, commit, 0).is_some_and(|files| files.iter().any(|f| is_markdown(f)))
 }
 
 fn is_markdown(file: &Path) -> bool {
@@ -210,12 +210,24 @@ fn is_markdown(file: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
 }
 
-/// The files `commit` changes against its first parent, both names of a renamed one; `None` when it cannot be read.
-fn changed(repo: &Repository, commit: &Commit<'_>) -> Option<Vec<PathBuf>> {
+/// The files `commit` itself wrote: those that differ from every parent, so what a merge only brings is left out.
+/// `None` when it cannot be read.
+fn written(repo: &Repository, commit: &Commit<'_>) -> Option<Vec<PathBuf>> {
+    let mut files = changed(repo, commit, 0)?;
+    for parent in 1..commit.parent_count() {
+        let other = changed(repo, commit, parent)?;
+        files.retain(|f| other.contains(f));
+    }
+    Some(files)
+}
+
+/// The files `commit` changes against its parent number `parent`, both names of a renamed one; `None` when it cannot
+/// be read.
+fn changed(repo: &Repository, commit: &Commit<'_>, parent: usize) -> Option<Vec<PathBuf>> {
     let tree = commit.tree().ok()?;
     let before = match commit.parent_count() {
         0 => None,
-        _ => Some(commit.parent(0).and_then(|p| p.tree()).ok()?),
+        _ => Some(commit.parent(parent).and_then(|p| p.tree()).ok()?),
     };
     let diff = repo
         .diff_tree_to_tree(before.as_ref(), Some(&tree), None)
@@ -424,6 +436,22 @@ mod tests {
         let code = commit(&repo, Some("b.rs"), 300, &[]);
         track(&repo, "main", code);
         assert!(!docs(200), "code");
+        // a merge that brings documents and writes code of its own
+        let head = repo.find_commit(code).expect("head");
+        let side = {
+            let sig = Signature::new("t", "t@example.invalid", &Time::new(50, 0)).expect("sig");
+            repo.commit(None, &sig, &sig, "s", &head.tree().expect("tree"), &[])
+                .expect("side")
+        };
+        let brings = commit(&repo, None, 400, &[side]);
+        track(&repo, "main", brings);
+        assert!(!docs(400), "nothing written");
+        let doc = commit(&repo, Some("README.md"), 401, &[]);
+        track(&repo, "main", doc);
+        assert!(docs(400), "a merge that writes nothing");
+        let evil = commit(&repo, Some("a.rs"), 402, &[side]);
+        track(&repo, "main", evil);
+        assert!(!docs(400), "a merge that writes code");
         assert!(!only_documents(&[dir.join("absent")], 0));
         drop(repo);
         let _ = std::fs::remove_dir_all(dir);

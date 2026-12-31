@@ -1211,7 +1211,7 @@ pub fn cut_history_line(points: usize) -> String {
 
 /// The repository (its main folder) of the one worktree `name` means: `given` when it is one, else the only one that
 /// has a worktree of that name among the indexed repositories under `home` and those of an indexed worktree whose
-/// folder ends in it; when none of these has it, among all the others. Asking every repository of a slow disk took
+/// folder ends in it; when none under `home` has it, the others are asked too. Asking every repository of a slow disk took
 /// minutes (BUG-222).
 ///
 /// # Errors
@@ -1245,12 +1245,17 @@ fn worktree_owner(
             .collect()
     };
     let mut owners = owners_among(&roots(first), name)?;
-    if owners.is_empty() && !rest.is_empty() {
+    let at_home = |o: &PathBuf| home.is_some_and(|h| workspace::is_under(o, h));
+    if !owners.iter().any(at_home) && !rest.is_empty() {
         eprintln!(
             "«{name}» no está en la carpeta principal: lo busco en los otros {} repositorios",
             rest.len()
         );
-        owners = owners_among(&roots(rest), name)?;
+        for o in owners_among(&roots(rest), name)? {
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
+        }
     }
     match owners.as_slice() {
         [owner] => Ok(owner.clone()),
