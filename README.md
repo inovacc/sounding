@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:028 (RFC 3339) 2026-12-24T13:02:29Z -->
+<!-- rev:029 (RFC 3339) 2026-12-25T01:47:35Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -12,6 +12,10 @@ from Sounding's GitHub releases.
 Run `Sounding_0.1.1_windows_x64-setup.exe` from the Sounding release page (`github.com/inovacc/sounding`), after checking
 it against its `.sha256` file; the build is not code-signed. It installs per user and needs WebView2,
 which Windows 11 ships.
+
+The installer also puts the console program in `%LOCALAPPDATA%\Sounding\bin` and adds that folder to your PATH, so a
+new terminal finds `sounding`; uninstalling takes that entry out and leaves the rest of your PATH as it is.
+`sounding path` says whether the folder is there and which `sounding` a new terminal finds first.
 
 ## Use
 

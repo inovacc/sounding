@@ -206,7 +206,7 @@ copies with an index of its own; a copy of the live index is read, never the liv
 * **Done-signal:** in a virtual machine, after the installer, a new PowerShell runs `sounding path`, waits for it and has its output and exit code; after the uninstaller, the user's PATH is what it was.
 * **Real data:** the installer the wave builds (`task package`), run in a Planchet virtual machine; the tests write to a scratch registry key and never to the user's PATH.
 * **Needs the operator:** nothing for the wave. A release, for any other machine to get it.
-* **Gate:** - · **Judge:** -
+* **Gate:** `task check` at fcb66b2, through Quilate: exit 0; 783 passed, 0 failed, 1 ignored; only documents changed after it · **Judge:** Codex, read only: at 77fbd90 one IMPORTANT, kept with its reason (pull request #177); at fcb66b2 one MINOR, kept
 
 | Item | Row | Change (seam) | Test to add | Proof on real data → line expected |
 |---|---|---|---|---|
@@ -219,10 +219,10 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 5.1 | - | - | - | - |
-| 5.2 | - | - | - | - |
-| 5.3 | - | - | - | - |
-| 5.4 | - | - | - | - |
+| 5.1 | - | the installer of fcb66b2 carries `bin\sounding.exe`, same sha256 as the program built | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
+| 5.2 | - | the tests of `crates/cli/src/user_path.rs`, in the gate | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
+| 5.3 | - | none in the repository | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
+| 5.4 | - | - | not in pull request #177 | open |
 
 ## Amendments
 

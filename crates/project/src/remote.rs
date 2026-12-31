@@ -208,6 +208,10 @@ pub fn verdict(pr: &OpenPr, default_branch: &str, check: &PrCheck) -> Verdict {
     if pr.head.is_empty() {
         return list("viene de otro repositorio");
     }
+    // its author has not finished it, whatever its checks say (BUG-142)
+    if pr.draft {
+        return list("borrador");
+    }
     if pr.base != default_branch {
         return list("apilado: su base no es la rama principal");
     }
@@ -396,6 +400,9 @@ mod tests {
             Verdict::Merge => panic!("merged {p:?} with {c:?}"),
         };
         assert!(listed(&pr("", "main", "t"), &ok).contains("otro repositorio"));
+        let mut draft = pr("feat/x", "main", "t");
+        draft.draft = true;
+        assert_eq!(listed(&draft, &ok), "borrador");
         assert!(listed(&pr("feat/x", "feat/base", "t"), &ok).contains("apilado"));
         assert!(
             listed(

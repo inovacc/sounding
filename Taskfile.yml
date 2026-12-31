@@ -115,6 +115,16 @@ tasks:
       - cargo tauri dev
 
   package:
-    desc: The NSIS installer (target\release\bundle\nsis\)
+    desc: The NSIS installer with the console program, in release\bundle\nsis\ of CARGO_TARGET_DIR (needs `task ui:deps` once)
+    dir: crates/app
+    preconditions:
+      - sh: test -n "{{.CARGO_TARGET_DIR}}"
+        msg: set CARGO_TARGET_DIR in the session before this task
     cmds:
-      - cargo tauri build --bundles nsis
+      - task: build:cli
+      - mkdir -p installer/bin
+      - cp "{{toSlash .CARGO_TARGET_DIR}}/release/sounding-cli.exe" installer/bin/sounding.exe
+      # the updater's signature needs the release key, which only the release workflow has
+      - >-
+        cargo tauri build --bundles nsis --config installer/tauri.json
+        --config '{"bundle":{"createUpdaterArtifacts":false}}' -- -j {{.JOBS}}
