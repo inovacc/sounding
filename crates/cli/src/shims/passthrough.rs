@@ -357,7 +357,7 @@ fn append_line(log: &Path, line: &str) {
 
 /// Runs `to` with `args`, standard streams inherited, and returns its exit code (127 when `to` does not exist, 126 when
 /// it cannot be started). One line goes to `log` afterwards.
-pub fn run(tool: &str, to: &Path, args: &[OsString], log: &Path) -> i32 {
+pub(super) fn run(tool: &str, to: &Path, args: &[OsString], log: &Path) -> i32 {
     let depth_in = std::env::var(DEPTH_VAR)
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
@@ -368,7 +368,7 @@ pub fn run(tool: &str, to: &Path, args: &[OsString], log: &Path) -> i32 {
         );
         return 126;
     }
-    let depth = depth_in.checked_add(1).unwrap_or(u32::MAX);
+    let depth = depth_in.saturating_add(1);
     let started = Instant::now();
     let classified = classify(tool, args);
     let code = if to.is_file() {
@@ -471,7 +471,7 @@ fn summarize(text: &str, since: Option<i64>) -> Vec<Row> {
 }
 
 /// `sounding shims report`: the list of what was called, as text or JSON.
-pub fn report(log: &Path, since_days: Option<u32>, json: bool) -> Result<String> {
+pub(super) fn report(log: &Path, since_days: Option<u32>, json: bool) -> Result<String> {
     let text = match std::fs::read_to_string(log) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
