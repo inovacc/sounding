@@ -313,7 +313,7 @@ enum Cmd {
         /// tip is written to `%LOCALAPPDATA%\Sounding\remote-janitor.log` first. A branch with work and no pull request
         /// gets one; a pull request is merged (the method the repository allows, its branch deleted, the pull requests stacked on it moved
         /// to the default branch first) only when GitHub can merge it, its checks passed and the leak scan of its diff
-        /// is clean, and it is not a `copia/` one; any other is left open and listed with its reason. A branch the
+        /// is clean, and it is neither a draft nor a `copia/` one; any other is left open and listed with its reason. A branch the
         /// default branch holds is deleted; one with no history in common is kept as a tag `archive/<name>`. On a fork
         /// no pull request is ever opened: its own branches become tags and the upstream's are deleted.
         #[arg(long, requires = "remote")]
