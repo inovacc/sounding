@@ -8,6 +8,7 @@ mod app_install;
 pub mod ask;
 mod between;
 pub mod newproject;
+mod notary;
 mod old_forms;
 pub mod plugin;
 pub mod remote;
@@ -40,6 +41,52 @@ struct Cli {
     db: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum NotaryPlanCmd {
+    /// Hand in the plan of a session, or a corrected one: YAML from `--file` or from the standard input. It says what
+    /// it lacks when it is not accepted, and the plan before it stays in force.
+    Submit {
+        /// The session's name or its identifier.
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// The plan in force, or an example when there is none.
+    Show {
+        #[arg(long)]
+        session: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum NotaryCmd {
+    /// Each session of Claude open now: its plan, how long since its last test in Quilate and its last action.
+    Status,
+    /// Ask for a plan before a session changes anything: one session by name, or `--all`.
+    On {
+        session: Option<String>,
+        #[arg(long, conflicts_with = "session")]
+        all: bool,
+    },
+    /// Stop asking: one session by name, or every one when none is named.
+    Off {
+        session: Option<String>,
+        #[arg(long, conflicts_with = "session")]
+        all: bool,
+    },
+    /// A session's plan: hand it in or read it.
+    Plan {
+        #[command(subcommand)]
+        cmd: NotaryPlanCmd,
+    },
+    /// The last actions of a session and what the notary answered to each.
+    Log { session: String },
+    /// What Claude Code runs before every tool call; it reads the call from the standard input.
+    #[command(hide = true)]
+    Hook,
 }
 
 #[derive(Subcommand)]
@@ -428,6 +475,11 @@ enum Cmd {
     Shims {
         #[command(subcommand)]
         cmd: ShimsCmd,
+    },
+    /// The notary: a session hands in its plan before it changes anything, and Sounding writes down what it does.
+    Notary {
+        #[command(subcommand)]
+        cmd: NotaryCmd,
     },
     /// List indexed repositories.
     Repos,
@@ -2055,6 +2107,16 @@ fn execute(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    // Asked before every tool call of every session: it never opens the index.
+    if let Cmd::Notary { cmd } = &cli.cmd {
+        if matches!(cmd, NotaryCmd::Hook) {
+            notary::hook();
+        } else {
+            print!("{}", notary::run(cmd)?);
+        }
+        return Ok(());
+    }
+
     // The PATH is the machine's, not the index's: the installer runs this before there is an index.
     if let Cmd::Path { add, remove } = &cli.cmd {
         let act = match (add, remove) {
@@ -2082,6 +2144,9 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Path { .. } => {
             anyhow::bail!("sounding path is handled before opening the index")
+        }
+        Cmd::Notary { .. } => {
+            anyhow::bail!("sounding notary is handled before opening the index")
         }
         Cmd::Shims { .. } => {
             anyhow::bail!("sounding shims is handled before opening the index")
