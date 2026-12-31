@@ -112,7 +112,7 @@ fn init_failure(error: &git2::Error, target: &Path, user: Option<&str>) -> Strin
     let who = user.unwrap_or("esta cuenta");
     format!(
         "{shown} es de otra cuenta de Windows, no de {who}: git no la abre. Para usarla: \
-         `git config --global --add safe.directory {slashed}`, o tomar la propiedad de la carpeta"
+         `git config --global --add safe.directory \"{slashed}\"`, o tomar la propiedad de la carpeta"
     )
 }
 
@@ -2023,9 +2023,11 @@ mod tests {
             ErrorClass::Config,
             "repository path is not owned by current user",
         );
-        let text = init_failure(&e, Path::new(r"C:\casa\org\repo"), Some("ana"));
-        assert!(text.starts_with(r"C:\casa\org\repo es de otra cuenta de Windows, no de ana:"));
-        assert!(text.contains("`git config --global --add safe.directory C:/casa/org/repo`"));
+        let text = init_failure(&e, Path::new(r"C:\mi casa\org\repo"), Some("ana"));
+        assert!(text.starts_with(r"C:\mi casa\org\repo es de otra cuenta de Windows, no de ana:"));
+        assert!(
+            text.contains("`git config --global --add safe.directory \"C:/mi casa/org/repo\"`")
+        );
         assert!(text.contains("tomar la propiedad de la carpeta"));
         assert!(!text.contains("not owned by current user"));
     }

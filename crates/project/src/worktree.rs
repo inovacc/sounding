@@ -49,7 +49,7 @@ pub(crate) fn other_owner_message(folder: &Path, user: Option<&str>) -> String {
     let who = user.map_or_else(|| "esta cuenta".to_string(), str::to_string);
     format!(
         "{shown} es de otra cuenta de Windows, no de {who}: git no la abre. Para usarla: \
-         `git config --global --add safe.directory {slashed}`, o tomar la propiedad de la carpeta"
+         `git config --global --add safe.directory \"{slashed}\"`, o tomar la propiedad de la carpeta"
     )
 }
 
@@ -1867,7 +1867,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("`git config --global --add safe.directory B:/platform`"),
+            text.contains("`git config --global --add safe.directory \"B:/platform\"`"),
             "{text}"
         );
         assert!(text.contains("tomar la propiedad de la carpeta"), "{text}");
