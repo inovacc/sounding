@@ -2264,7 +2264,8 @@ fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<S
         Some(w) => format!("{w}\n{said}"),
         None => said,
     };
-    let clean = worktree::uncommitted(main) == Some(0);
+    let changes = worktree::uncommitted_paths(main);
+    let clean = changes.as_ref().is_ok_and(Vec::is_empty);
     let on_base = main
         .head()
         .ok()
@@ -2278,14 +2279,16 @@ fn update_base(main: &git2::Repository, main_dir: &Path, base: &str) -> Result<S
         )));
     }
     let said = if !(clean && on_base) {
-        format!(
-            "checkout base: se salta, {}",
-            if clean {
-                format!("no está en {base}")
-            } else {
-                "tiene cambios sin commit".to_owned()
+        // BUG-143: which file, and an unreadable state (BUG-146) is not called uncommitted work
+        let why = match changes.as_deref() {
+            Err(e) => format!("no se pudo leer su estado: {e}"),
+            Ok([]) => format!("no está en {base}"),
+            Ok([first]) => format!("tiene cambios sin commit: {first}"),
+            Ok([first, rest @ ..]) => {
+                format!("tiene cambios sin commit: {first} (y {} más)", rest.len())
             }
-        )
+        };
+        format!("checkout base: se salta, {why}")
     } else if fetched {
         let step = git_in(main_dir, &["merge", "--ff-only", &remote_base])
             .and_then(|_| git_in(main_dir, &["submodule", "update", "--init"]));
@@ -5345,6 +5348,23 @@ mod tests {
         commit(&repo, &dir, "local.txt");
         fs::write(dir.join("nota.txt"), "n").expect("untracked");
         (base, dir)
+    }
+
+    /// BUG-143: a base checkout with changes is skipped, and the line says which file.
+    #[test]
+    fn a_skipped_base_checkout_names_the_file_with_changes() {
+        let (base, dir, _wt, _remote) = delivery("skip-names");
+        let repo = git2::Repository::open(&dir).expect("open");
+        fs::write(dir.join("a.txt"), "changed by hand").expect("edit");
+        let said = update_base(&repo, &dir, "main").expect("update");
+        assert_eq!(
+            said,
+            "checkout base: se salta, tiene cambios sin commit: a.txt"
+        );
+        fs::write(dir.join("b.txt"), "n").expect("untracked");
+        let said = update_base(&repo, &dir, "main").expect("update");
+        assert!(said.ends_with("sin commit: a.txt (y 1 más)"), "{said}");
+        let _ = fs::remove_dir_all(base);
     }
 
     /// Wave 1 item 1.3 (BUG-141): `worktrees` and `janitor` name a base checkout apart from its remote and its

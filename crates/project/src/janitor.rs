@@ -1034,7 +1034,7 @@ fn judged_tip(repo: &Repository, base: &str) -> Option<Oid> {
 }
 
 /// The commit the local branch `name` points at.
-fn tip_of(repo: &Repository, name: &str) -> Option<Oid> {
+pub(crate) fn tip_of(repo: &Repository, name: &str) -> Option<Oid> {
     repo.refname_to_id(&format!("refs/heads/{name}")).ok()
 }
 
@@ -1346,6 +1346,12 @@ pub fn remove_worktrees(
             );
             continue;
         }
+        // a commit or a switch since the listing: what let it go may no longer hold (BUG-47)
+        let still = |fresh: &crate::worktree::Feature| !f.merged || fresh.merged;
+        if let Some(why) = crate::worktree::changed_since_listed(&repo, &f, Some(tip), still) {
+            out.refuse(&label, why);
+            continue;
+        }
         let field = format!("{branch}@{}", f.path.display());
         match log_then_remove(&repo, &f, tip, &field, now) {
             Ok(()) => out.done.push(Act {
@@ -1361,8 +1367,9 @@ pub fn remove_worktrees(
 /// Removes the worktrees of `path` whose feature is delivered (`Feature::finished`: nothing uncommitted, and the
 /// remote holds the branch, or the base holds it and its remote branch is gone) and the records whose folder is gone
 /// (class `worktree-record`). An open worktree is left alone and not named. A finished one that is locked, not
-/// provably this record's, or holding something to keep is refused with its reason. Logged as [`remove_worktrees`]
-/// logs; the branches stay. No-op on a bare repository.
+/// provably this record's, or holding something to keep is refused with its reason. Each one is read again just before
+/// it is removed, and stays when it changed since it was listed. Logged as [`remove_worktrees`] logs; the branches
+/// stay. No-op on a bare repository.
 ///
 /// # Errors
 /// Fails when `path` is not a repository or its worktrees cannot be listed.
@@ -1432,7 +1439,8 @@ pub fn finish(path: &Path, now: i64) -> Result<Acts, ProjectError> {
             continue;
         };
         let field = format!("{branch}@{}", f.path.display());
-        remove_finished(&repo, &f, tip, field, &label, now, &mut out);
+        let holds = crate::worktree::Feature::finished;
+        remove_finished(&repo, &f, tip, field, holds, now, &mut out);
     }
     Ok(out)
 }
@@ -1497,7 +1505,8 @@ pub fn finish_named(path: &Path, name: &str, now: i64) -> Result<Acts, ProjectEr
         return Ok(out);
     };
     let field = format!("{branch}@{}", f.path.display());
-    remove_finished(&repo, &f, tip, field, &label, now, &mut out);
+    let holds = crate::worktree::Feature::delivered;
+    remove_finished(&repo, &f, tip, field, holds, now, &mut out);
     Ok(out)
 }
 
@@ -1621,15 +1630,25 @@ fn lock_held(
 
 /// Removes a finished worktree for [`finish`] and [`finish_named`]: the act done, or refused with its reason; a
 /// folder held by another process is locked with [`HELD_LOCK`] so it no longer blocks a new worktree.
+///
+/// `f` and `tip` are what the listing read. Before the lock is lifted or anything is logged, the worktree is read
+/// again ([`crate::worktree`]'s `changed_since_listed`): it goes only when its branch and tip are still those and
+/// `holds` (the condition the caller judged it by) still holds, else it is refused and stays (BUG-47). The remote is
+/// not asked: «pushed» is the local remote-tracking reference.
 fn remove_finished(
     repo: &Repository,
     f: &crate::worktree::Feature,
     tip: Oid,
     field: String,
-    label: &str,
+    holds: fn(&crate::worktree::Feature) -> bool,
     now: i64,
     out: &mut Acts,
 ) {
+    let label = &format!("worktree {} ({})", f.name, f.path.display());
+    if let Some(why) = crate::worktree::changed_since_listed(repo, f, Some(tip), holds) {
+        out.refuse(label, why);
+        return;
+    }
     // Sounding's own lock from an earlier held attempt is lifted for this one; any other lock was refused before
     if let Ok(wt) = repo.find_worktree(&f.name)
         && matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_)))
@@ -2861,6 +2880,66 @@ mod tests {
             format!("{NOW}\t{c1}\tworktree\t{field}\n{NOW}\t{c1}\tworktree-refused\t{field}\n"),
             "the line of the act, then the line that says it was not done"
         );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(wt);
+    }
+
+    #[test]
+    fn a_worktree_that_changed_after_the_listing_is_not_removed_as_finished() {
+        // BUG-47: `--finish` judged the listing; a change made before the removal lost its folder
+        let (dir, repo, c1) = with_main("wt-changed");
+        let first = repo.find_commit(c1).expect("c");
+        repo.branch("done-ok", &first, false).expect("branch");
+        drop(first);
+        upstream(&repo, "done-ok", c1, true);
+        let wt = beside(&dir, "wt");
+        add_worktree(&repo, "w-ok", &wt, "done-ok");
+        // Sounding's own lock of a held attempt: it is lifted only when the removal goes on
+        lock_for_holder(&repo, "w-ok").expect("lock");
+        let listed = list(&repo).expect("list")[0].clone();
+        assert!(listed.finished(), "{listed:#?}");
+        let finished = crate::worktree::Feature::finished;
+        let attempt = |f: &crate::worktree::Feature, tip: Oid| {
+            let mut out = Acts::default();
+            let field = format!("done-ok@{}", f.path.display());
+            remove_finished(&repo, f, tip, field, finished, NOW, &mut out);
+            out
+        };
+        let stays = |out: &Acts| {
+            assert!(out.done.is_empty(), "{out:#?}");
+            assert!(
+                reasons(out).contains("cambió desde que se leyó"),
+                "{out:#?}"
+            );
+            assert!(waits_for_holder(&repo, "w-ok"), "the lock stays");
+            assert_eq!(log_of(&dir), "", "nothing was announced");
+        };
+
+        // a file written after the listing
+        fs::write(wt.join("late.txt"), "work").expect("write");
+        stays(&attempt(&listed, c1));
+        assert!(wt.join("late.txt").is_file(), "the file stays");
+        fs::remove_file(wt.join("late.txt")).expect("rm");
+
+        // a commit after the listing
+        let linked = Repository::open(&wt).expect("open");
+        let c2 = commit_at(&linked, &wt, "late", NOW);
+        drop(linked);
+        stays(&attempt(&listed, c1));
+        // pushed and in the base too: it still reads finished, and is not the tip that was listed
+        upstream(&repo, "done-ok", c2, true);
+        repo.reference("refs/heads/main", c2, true, "t")
+            .expect("main");
+        assert!(list(&repo).expect("list")[0].finished());
+        stays(&attempt(&listed, c1));
+        assert!(wt.join("late").is_file(), "the folder stays");
+        assert_eq!(tip_of(&repo, "done-ok"), Some(c2), "and so does the commit");
+
+        // listed again and unchanged: it goes
+        let again = list(&repo).expect("list")[0].clone();
+        let out = attempt(&again, c2);
+        assert_eq!(out.done.len(), 1, "{out:#?}");
+        assert!(!wt.exists(), "{out:#?}");
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(wt);
     }
