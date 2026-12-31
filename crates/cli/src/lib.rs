@@ -3825,7 +3825,14 @@ mod tests {
     fn the_destination_of_a_clone_is_made_absolute() {
         let Cmd::Repo {
             cmd: RepoCmd::Clone { dest, .. },
-        } = parsed(&["repo", "clone", "acme/tool", "--dest", "somewhere"])
+        } = parsed(&[
+            "sounding",
+            "repo",
+            "clone",
+            "acme/tool",
+            "--dest",
+            "somewhere",
+        ])
         else {
             panic!("a clone")
         };

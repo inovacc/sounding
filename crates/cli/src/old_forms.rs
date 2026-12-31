@@ -156,15 +156,18 @@ mod tests {
     fn a_form_is_found_by_its_own_words() {
         let new = |line: &str| find(&words(line)).map(|f| f.new);
         assert_eq!(new("/repos"), Some("repos"));
-        assert_eq!(new("/repo refresh all"), Some("rescan"));
-        assert_eq!(new("/repo refresh foo"), Some("rescan --repo <nombre>"));
+        assert_eq!(new("/repo refresh all"), Some("repo rescan"));
+        assert_eq!(
+            new("/repo refresh foo"),
+            Some("repo rescan --repo <nombre>")
+        );
         assert_eq!(new("/repo search una frase larga"), Some("search <texto>"));
         assert_eq!(new("/worktrees foo"), Some("worktrees --repo <repo>"));
         assert_eq!(
             new("/repo index destination now"),
             Some("scan <destino> --depth 2")
         );
-        for no in ["/repo search", "/repo status", "repos", "/x"] {
+        for no in ["/repo search", "/repo status", "repos", "repo log", "/x"] {
             assert_eq!(new(no), None, "{no}");
         }
     }
