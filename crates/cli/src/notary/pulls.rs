@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn an_answer_that_is_not_a_list_or_a_row_that_lacks_something_is_refused() {
         assert!(parse("acme/app", &json!({"message": "Not Found"})).is_err());
-        let err = parse("acme/app", &json!([{"headRefName": "x"}])).expect_err("no number");
+        let err = parse("acme/app", &json!([{"isCrossRepository": false}])).expect_err("no number");
         assert!(err.contains("número"), "{err}");
         for field in ["headRefName", "isDraft", "createdAt", "isCrossRepository"] {
             let mut one = row(7, "x", "2026-01-01T00:00:00Z");

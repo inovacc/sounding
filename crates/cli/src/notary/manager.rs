@@ -146,7 +146,7 @@ pub(super) fn facts(conn: &Connection, desk: &Desk, who: (&str, &str), now: i64)
         [session],
         |r| r.get(0),
     )?;
-    let repos = scm::repos(&scope);
+    let repos = scm::repos(&scope, first);
     // at the same time: each may take its whole limit
     let (pulls, incidents) = std::thread::scope(|s| {
         let pulls = s.spawn(|| pulls::read(&repos, first));

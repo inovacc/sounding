@@ -14,7 +14,8 @@ const WALK: usize = 500;
 
 /// One row for each working folder that holds a folder of `scope`. A folder that does not exist or is in no
 /// repository (or in one that cannot be opened) gives none.
-pub(super) fn repos(scope: &[PathBuf]) -> Vec<RepoNow> {
+/// Of the files without a commit only the ones changed from `since` on are counted.
+pub(super) fn repos(scope: &[PathBuf], since: i64) -> Vec<RepoNow> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut rows = Vec::new();
     for folder in scope.iter().filter(|f| f.is_dir()) {
@@ -25,13 +26,13 @@ pub(super) fn repos(scope: &[PathBuf]) -> Vec<RepoNow> {
             continue;
         }
         seen.push(repo.path().to_path_buf());
-        rows.extend(read(&repo));
+        rows.extend(read(&repo, since));
     }
     rows
 }
 
 /// `None` for a bare repository: nothing is written in it.
-fn read(repo: &Repository) -> Option<RepoNow> {
+fn read(repo: &Repository, since: i64) -> Option<RepoNow> {
     // collected again so the root has no trailing separator and the platform's own slashes
     let root: PathBuf = repo.workdir()?.components().collect();
     // a linked worktree has its own HEAD: when the base is only "what is checked out", it is the main checkout's
@@ -40,7 +41,7 @@ fn read(repo: &Repository) -> Option<RepoNow> {
     let head = repo.head().ok().and_then(|h| h.target());
     let lacking = head.map_or_else(Vec::new, |head| beyond_base(repo, head, &base));
     let alone = head.map_or_else(Vec::new, |head| unpushed(repo, head));
-    let (uncommitted, changed) = uncommitted(repo, &root);
+    let (uncommitted, changed) = uncommitted(repo, &root, since);
     Some(RepoNow {
         name: github_name(repo),
         branch: branch(repo),
@@ -119,9 +120,9 @@ fn unpushed(repo: &Repository, head: Oid) -> Vec<Commit<'_>> {
     walk(repo, head, &tips)
 }
 
-/// How many files are changed or untracked, ignored ones left out, and when the oldest of them changed; none when the
-/// state cannot be read.
-fn uncommitted(repo: &Repository, root: &Path) -> (usize, Option<i64>) {
+/// How many files are changed or untracked since `since`, ignored ones left out, and when the oldest of them changed; none
+/// when the state cannot be read. A deleted file has no time of its own and is left out.
+fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64>) {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -134,10 +135,9 @@ fn uncommitted(repo: &Repository, root: &Path) -> (usize, Option<i64>) {
     let Ok(found) = repo.statuses(Some(&mut options)) else {
         return (0, None);
     };
-    let oldest = found
+    let times: Vec<i64> = found
         .iter()
         .filter_map(|s| {
-            // a deleted file has no time of its own
             let at = std::fs::metadata(root.join(s.path()?))
                 .ok()?
                 .modified()
@@ -145,8 +145,9 @@ fn uncommitted(repo: &Repository, root: &Path) -> (usize, Option<i64>) {
             let age = at.duration_since(std::time::UNIX_EPOCH).ok()?;
             i64::try_from(age.as_secs()).ok()
         })
-        .min();
-    (found.len(), oldest)
+        .filter(|&at| at >= since)
+        .collect();
+    (times.len(), times.iter().copied().min())
 }
 
 /// When the newest of `commits` that touched a Markdown file was made. A merge is passed over: against its first
@@ -246,7 +247,7 @@ mod tests {
     }
 
     fn one(dir: &Path) -> RepoNow {
-        let mut rows = repos(&[dir.to_path_buf()]);
+        let mut rows = repos(&[dir.to_path_buf()], 0);
         assert_eq!(rows.len(), 1, "{rows:?}");
         rows.remove(0)
     }
@@ -300,6 +301,10 @@ mod tests {
         std::fs::write(dir.join("new.rs"), "x").expect("untracked");
         let since = one(&dir).only_here_since.expect("the file's own time");
         assert!(since > 300, "{since}");
+        let after = repos(std::slice::from_ref(&dir), since + 1);
+        assert_eq!((after[0].uncommitted, after[0].only_here_since), (0, None));
+        let from = repos(std::slice::from_ref(&dir), since);
+        assert_eq!(from[0].uncommitted, 1);
     }
 
     #[test]
@@ -414,18 +419,21 @@ mod tests {
         std::fs::create_dir(&broken).expect("broken");
         std::fs::write(broken.join(".git"), "not a repository\n").expect("broken git");
 
-        let rows = repos(&[
-            broken,
-            main.clone(),
-            main.join("sub"),
-            plain,
-            dir.join("not-yet"),
-            tree,
-        ]);
+        let rows = repos(
+            &[
+                broken,
+                main.clone(),
+                main.join("sub"),
+                plain,
+                dir.join("not-yet"),
+                tree,
+            ],
+            0,
+        );
 
         let branches: Vec<_> = rows.iter().map(|r| r.branch.as_deref()).collect();
         assert_eq!(branches, [Some("main"), Some("tree")]);
         assert_eq!(rows.get(1).map(|r| r.base.as_str()), Some("main"));
-        assert!(repos(&[]).is_empty());
+        assert!(repos(&[], 0).is_empty());
     }
 }

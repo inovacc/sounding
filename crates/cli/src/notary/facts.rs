@@ -68,11 +68,12 @@ pub(super) struct RepoNow {
     pub(super) ahead: usize,
     /// Commits its remote lacks.
     pub(super) unpushed: usize,
+    /// Files without a commit that changed since the session's first plan: one from before is not its work.
     pub(super) uncommitted: usize,
     pub(super) last_commit: Option<i64>,
     /// The last commit of the branch that touched a Markdown file.
     pub(super) last_doc: Option<i64>,
-    /// The oldest commit no remote holds, or the oldest change of a file without a commit.
+    /// The oldest commit no remote holds, or the oldest change of a file of `uncommitted`.
     pub(super) only_here_since: Option<i64>,
 }
 
@@ -166,6 +167,7 @@ pub(super) enum Step {
     ChangeApproach,
     TestNow,
     ShowDelivery,
+    SaveWork,
     IntegrateWork,
     UpdateDocs,
     StartWave,

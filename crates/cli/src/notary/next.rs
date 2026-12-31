@@ -100,7 +100,7 @@ fn from_signal(f: &Facts, s: &Signal) -> Candidate {
             "Integra o cierra tus pull requests abiertos antes de abrir más.".to_owned(),
         ),
         Code::WorkOnlyHere => (
-            Step::IntegrateWork,
+            Step::SaveWork,
             3,
             "Haz commit y súbelo a su rama remota: ese trabajo solo está en esta máquina."
                 .to_owned(),
@@ -230,6 +230,7 @@ fn names(step: Step) -> (&'static str, &'static str) {
         Step::ChangeApproach => ("change_approach", "cambiar de enfoque"),
         Step::TestNow => ("test_now", "probar ahora"),
         Step::ShowDelivery => ("show_delivery", "mostrar la entrega"),
+        Step::SaveWork => ("save_work", "subir el trabajo"),
         Step::IntegrateWork => ("integrate_work", "integrar el trabajo"),
         Step::UpdateDocs => ("update_docs", "actualizar los documentos"),
         Step::StartWave => ("start_wave", "empezar la siguiente ola"),
@@ -416,7 +417,7 @@ mod tests {
             (Code::WaveTooLong, Step::ShowDelivery, 3),
             (Code::BusyWithoutDemo, Step::ShowDelivery, 3),
             (Code::PullsPiling, Step::IntegrateWork, 3),
-            (Code::WorkOnlyHere, Step::IntegrateWork, 3),
+            (Code::WorkOnlyHere, Step::SaveWork, 3),
             (Code::DocsBehind, Step::UpdateDocs, 3),
         ] {
             let got = choices(&f, &[signal(code, false)]);
