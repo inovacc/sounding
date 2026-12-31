@@ -160,26 +160,73 @@ fn last_doc(repo: &Repository, commits: &[Commit<'_>]) -> Option<i64> {
         .max()
 }
 
+/// Whether the work committed in the folders of `scope` since `since` is documents only, and all of it is on a remote:
+/// at least one commit, none that touches a file that is not Markdown, none only here, and no file changed since then
+/// without a commit. What cannot be read is not documents.
+pub(super) fn only_documents(scope: &[PathBuf], since: i64) -> bool {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut found = false;
+    for folder in scope.iter().filter(|f| f.is_dir()) {
+        let Ok(repo) = Repository::discover(folder) else {
+            continue;
+        };
+        if seen.iter().any(|s| s == repo.path()) {
+            continue;
+        }
+        seen.push(repo.path().to_path_buf());
+        let (Some(root), Some(head)) = (repo.workdir(), repo.head().ok().and_then(|h| h.target()))
+        else {
+            continue;
+        };
+        if uncommitted(&repo, root, since).0 > 0 {
+            return false;
+        }
+        let recent = |c: &Commit<'_>| c.time().seconds() >= since;
+        if unpushed(&repo, head).iter().any(recent) {
+            return false;
+        }
+        let commits = walk(&repo, head, &[]);
+        if commits.len() == WALK && commits.iter().all(recent) {
+            return false;
+        }
+        for c in commits.iter().filter(|c| recent(c) && c.parent_count() < 2) {
+            let markdown = changed(&repo, c)
+                .is_some_and(|files| !files.is_empty() && files.iter().all(|f| is_markdown(f)));
+            if !markdown {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
 fn touches_markdown(repo: &Repository, commit: &Commit<'_>) -> bool {
-    let Ok(tree) = commit.tree() else {
-        return false;
-    };
+    changed(repo, commit).is_some_and(|files| files.iter().any(|f| is_markdown(f)))
+}
+
+fn is_markdown(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// The files `commit` changes against its first parent, both names of a renamed one; `None` when it cannot be read.
+fn changed(repo: &Repository, commit: &Commit<'_>) -> Option<Vec<PathBuf>> {
+    let tree = commit.tree().ok()?;
     let before = match commit.parent_count() {
         0 => None,
-        _ => match commit.parent(0).and_then(|p| p.tree()) {
-            Ok(tree) => Some(tree),
-            Err(_) => return false,
-        },
+        _ => Some(commit.parent(0).and_then(|p| p.tree()).ok()?),
     };
-    let Ok(diff) = repo.diff_tree_to_tree(before.as_ref(), Some(&tree), None) else {
-        return false;
-    };
-    let markdown = |p: Option<&Path>| {
-        p.and_then(Path::extension)
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-    };
-    diff.deltas()
-        .any(|d| markdown(d.new_file().path()) || markdown(d.old_file().path()))
+    let diff = repo
+        .diff_tree_to_tree(before.as_ref(), Some(&tree), None)
+        .ok()?;
+    Some(
+        diff.deltas()
+            .flat_map(|d| [d.new_file().path(), d.old_file().path()])
+            .flatten()
+            .map(Path::to_path_buf)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -355,6 +402,31 @@ mod tests {
             (row.ahead, row.last_commit, row.last_doc),
             (1, Some(300), None)
         );
+    }
+
+    #[test]
+    fn only_documents_is_pushed_markdown_and_nothing_else() {
+        let dir = scratch();
+        let repo = init(&dir);
+        let base = commit(&repo, Some("a.rs"), 100, &[]);
+        track(&repo, "main", base);
+        let docs = |since| only_documents(std::slice::from_ref(&dir), since);
+        assert!(!docs(200), "no commit since");
+        let doc = commit(&repo, Some("README.md"), 200, &[]);
+        assert!(!docs(200), "only here");
+        track(&repo, "main", doc);
+        assert!(docs(200) && docs(101));
+        assert!(!docs(100), "the code of second 100 counts");
+        assert!(!docs(201));
+        // files are changed now, long after any `since` here
+        std::fs::write(dir.join("b.rs"), "x\n").expect("write");
+        assert!(!docs(200), "a file without a commit");
+        let code = commit(&repo, Some("b.rs"), 300, &[]);
+        track(&repo, "main", code);
+        assert!(!docs(200), "code");
+        assert!(!only_documents(&[dir.join("absent")], 0));
+        drop(repo);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

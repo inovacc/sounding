@@ -194,10 +194,12 @@ pub(super) fn start(conn: &Connection, session: &str, revision: i64, now: i64) -
     }
 }
 
-/// Delivers the active wave, when Quilate saw a test or the product run well since it began. `shown` is kept as what the
+/// Delivers the active wave, when Quilate saw a test or the product run well since it began, or when `documents` says that
+/// all its work is documents already on a remote (there is nothing to run then). `shown` is kept as what the
 /// session says it showed, never as proof.
 pub(super) fn deliver(
     conn: &Connection,
+    documents: bool,
     session: &str,
     revision: i64,
     runs: &[Run],
@@ -213,17 +215,19 @@ pub(super) fn deliver(
     let started = wave
         .started
         .context("la ola activa no tiene anotado cuándo empezó")?;
-    let witnessed = runs.iter().any(|r| {
-        matches!(r.kind, RunKind::Test | RunKind::Product)
-            && r.exit == Some(0)
-            && r.at > started
-            && r.at <= now
-    });
+    let witnessed = documents
+        || runs.iter().any(|r| {
+            matches!(r.kind, RunKind::Test | RunKind::Product)
+                && r.exit == Some(0)
+                && r.at > started
+                && r.at <= now
+        });
     if !witnessed {
         bail!(
             "Quilate no tiene ninguna prueba ni ejecución del producto que saliera bien desde que empezó la ola {} «{}»: \
              corre una tarea de prueba o del producto (quilate build run … -- task test) y entrégala después; un comando \
-             suelto, sin task, no cuenta",
+             suelto, sin task, no cuenta. Si la ola es solo de documentos, basta con que todos sus commits estén \
+             subidos y no quede ningún archivo sin commit",
             wave.number,
             wave.plan.name
         );
@@ -320,9 +324,18 @@ mod tests {
         assert!(again.contains("«a»"), "{again}");
         assert_eq!(states(&c, 1), [WaveState::Active, WaveState::Pending]);
         let ok = [run(12, RunKind::Test, Some(0))];
-        deliver(&c, "s", 1, &ok, "lista en la pantalla", 20).expect("a");
+        deliver(&c, false, "s", 1, &ok, "lista en la pantalla", 20).expect("a");
         assert_eq!(start(&c, "s", 1, 21).expect("b").number, 2);
-        deliver(&c, "s", 1, &[run(22, RunKind::Product, Some(0))], "b", 23).expect("b");
+        deliver(
+            &c,
+            false,
+            "s",
+            1,
+            &[run(22, RunKind::Product, Some(0))],
+            "b",
+            23,
+        )
+        .expect("b");
         let none = start(&c, "s", 1, 24).expect_err("none").to_string();
         assert!(none.contains("no le quedan"), "{none}");
     }
@@ -333,7 +346,7 @@ mod tests {
         lay_out(&c, "s", 1, &[plan("a")], 1).expect("lay");
         let ok = run(11, RunKind::Test, Some(0));
         assert!(
-            deliver(&c, "s", 1, std::slice::from_ref(&ok), "x", 20).is_err(),
+            deliver(&c, false, "s", 1, std::slice::from_ref(&ok), "x", 20).is_err(),
             "not started"
         );
         start(&c, "s", 1, 10).expect("start");
@@ -346,18 +359,38 @@ mod tests {
             run(15, RunKind::Build, Some(0)),
             run(15, RunKind::Other, Some(0)),
         ] {
-            let said = deliver(&c, "s", 1, std::slice::from_ref(&bad), "x", 20);
+            let said = deliver(&c, false, "s", 1, std::slice::from_ref(&bad), "x", 20);
             assert!(said.is_err(), "{bad:?}");
         }
-        assert!(deliver(&c, "s", 1, &[], "x", 20).is_err(), "no runs");
+        assert!(deliver(&c, false, "s", 1, &[], "x", 20).is_err(), "no runs");
         assert!(
-            deliver(&c, "s", 1, std::slice::from_ref(&ok), " \n\t", 20).is_err(),
+            deliver(&c, false, "s", 1, std::slice::from_ref(&ok), " \n\t", 20).is_err(),
             "blank"
         );
         assert_eq!(states(&c, 1), [WaveState::Active]);
-        let w = deliver(&c, "s", 1, &[run(20, RunKind::Test, Some(0))], "x", 20).expect("at now");
+        let w = deliver(
+            &c,
+            false,
+            "s",
+            1,
+            &[run(20, RunKind::Test, Some(0))],
+            "x",
+            20,
+        )
+        .expect("at now");
         assert_eq!((w.state, w.delivered), (WaveState::Delivered, Some(20)));
         assert_eq!(now_of(&c, "s", 1).expect("kept"), [w]);
+    }
+
+    /// BUG-223: a wave of documents has nothing to run.
+    #[test]
+    fn pushed_documents_are_delivered_without_a_run() {
+        let c = db();
+        lay_out(&c, "s", 1, &[plan("a")], 1).expect("lay");
+        start(&c, "s", 1, 10).expect("start");
+        assert!(deliver(&c, true, "s", 1, &[], " ", 20).is_err(), "blank");
+        let w = deliver(&c, true, "s", 1, &[], "los commits", 20).expect("documents");
+        assert_eq!(w.state, WaveState::Delivered);
     }
 
     #[test]
@@ -367,14 +400,14 @@ mod tests {
             lay_out(&c, "s", 1, &[plan("a")], 1).expect("lay");
             start(&c, "s", 1, 10).expect("start");
             let ok = [run(11, RunKind::Test, Some(0))];
-            deliver(&c, "s", 1, &ok, &"ñ".repeat(given), 12).expect("deliver");
+            deliver(&c, false, "s", 1, &ok, &"ñ".repeat(given), 12).expect("deliver");
             assert_eq!(observed(&c, 1).expect("line").chars().count(), len);
         }
         let c = db();
         lay_out(&c, "s", 1, &[plan("a")], 1).expect("lay");
         start(&c, "s", 1, 10).expect("start");
         let ok = [run(11, RunKind::Test, Some(0))];
-        deliver(&c, "s", 1, &ok, " en la\npantalla ", 12).expect("deliver");
+        deliver(&c, false, "s", 1, &ok, " en la\npantalla ", 12).expect("deliver");
         assert_eq!(observed(&c, 1).as_deref(), Some("en la pantalla"));
     }
 
@@ -383,7 +416,16 @@ mod tests {
         let c = db();
         lay_out(&c, "s", 1, &[plan("a"), plan("b"), plan("c")], 1).expect("lay");
         start(&c, "s", 1, 10).expect("a");
-        deliver(&c, "s", 1, &[run(11, RunKind::Test, Some(0))], "vista", 12).expect("a");
+        deliver(
+            &c,
+            false,
+            "s",
+            1,
+            &[run(11, RunKind::Test, Some(0))],
+            "vista",
+            12,
+        )
+        .expect("a");
         start(&c, "s", 1, 13).expect("b");
         let mut other = plan("c");
         other.deliverable = "otra cosa".to_owned();

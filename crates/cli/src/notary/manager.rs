@@ -111,6 +111,7 @@ pub(super) fn facts(conn: &Connection, desk: &Desk, who: (&str, &str), now: i64)
         pulls: Ok(Vec::new()),
         incidents: Ok(Vec::new()),
         refused_outside: None,
+        documents: false,
         actions: Vec::new(),
     };
     let Some(Accepted {
@@ -132,6 +133,7 @@ pub(super) fn facts(conn: &Connection, desk: &Desk, who: (&str, &str), now: i64)
         |r| r.get(0),
     )?;
     facts.waves = waves_of(conn, session, revision, now)?;
+    facts.documents = documents_of(conn, session, revision)?;
     facts.refused_outside = times(conn, session, 0, [OUTSIDE, OUTSIDE])?.pop();
     // a corrected plan does not wipe the work already done on the wave it carries on
     let since = facts
@@ -268,6 +270,18 @@ pub(super) fn wave_start(conn: &Connection, who: (&str, &str), now: i64) -> Resu
     ))
 }
 
+/// Whether all the work of the active wave is documents already on a remote.
+fn documents_of(conn: &Connection, session: &str, revision: i64) -> Result<bool> {
+    let started = waves::now_of(conn, session, revision)?
+        .into_iter()
+        .find(|w| w.state == WaveState::Active)
+        .and_then(|w| w.started);
+    let (Some(started), Some(plan)) = (started, current_plan(conn, session)?) else {
+        return Ok(false);
+    };
+    Ok(scm::only_documents(&plan.scope, started))
+}
+
 /// Delivers the active wave; `shown` says what was shown and where to look.
 pub(super) fn wave_deliver(
     conn: &Connection,
@@ -284,7 +298,9 @@ pub(super) fn wave_deliver(
     }
     let revision = revision_of(conn, session)?;
     waves_of(conn, session, revision, now)?;
-    let wave = waves::deliver(conn, session, revision, &runs_of(desk, name), shown, now)?;
+    let documents = documents_of(conn, session, revision)?;
+    let runs = runs_of(desk, name);
+    let wave = waves::deliver(conn, documents, session, revision, &runs, shown, now)?;
     let pending = waves::now_of(conn, session, revision)?
         .into_iter()
         .find(|w| w.state == WaveState::Pending);

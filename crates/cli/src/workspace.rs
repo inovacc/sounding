@@ -145,7 +145,7 @@ fn norm(p: &Path) -> String {
 }
 
 /// Whether `p` is `root` or inside it.
-fn is_under(p: &Path, root: &Path) -> bool {
+pub(crate) fn is_under(p: &Path, root: &Path) -> bool {
     let (p, r) = (norm(p), norm(root));
     p == r || p.starts_with(&format!("{r}/"))
 }

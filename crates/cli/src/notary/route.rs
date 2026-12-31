@@ -322,6 +322,7 @@ mod tests {
             pulls: Ok(Vec::new()),
             incidents: Ok(Vec::new()),
             refused_outside: None,
+            documents: false,
             actions: Vec::new(),
         }
     }
