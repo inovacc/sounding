@@ -131,8 +131,8 @@ harness; tell the person to open the folder in a new session when they want to s
   rename-master, `--trunk`, `--sync-main`, `--adopt`, the reading, `--worktrees`, `--branch` and the normal sweep.
   - `--trunk <branch> --repo <repo>` creates `main` at that branch's tip when no local `main` exists (log class
     `trunk`); it never touches HEAD and refuses when `main` exists or the branch does not.
-  - `--sync-main` moves local `main` to `origin/main` when `main` is a strict ancestor of it (log class `sync`; no
-    fetch). `main` checked out in the main checkout: only with a clean tree; in a linked worktree: skipped; with
+  - `--sync-main` moves local `main` to `origin/main` when `main` is a strict ancestor of it (log class `sync`; `origin`
+    is read first). `main` checked out in the main checkout: only with a clean tree; in a linked worktree: skipped; with
     commits `origin/main` lacks: skipped with the reason.
   - `--adopt` puts the main checkout on `main`, only when a local `main` exists and no linked worktree has it. If
     `main` is held by the branch HEAD is on, `main` moves to that tip and HEAD follows without touching the index or

@@ -1298,7 +1298,10 @@ fn remove_worktree(idx: &Index, db: &Path, name: &str, repo: Option<&str>) -> Re
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let folders = workspace::worktree_folders(idx, home.as_deref(), Some(&owner.to_string_lossy()));
+    let folders = BeforeRemoval::read(
+        idx,
+        workspace::worktree_folders(idx, home.as_deref(), Some(&owner.to_string_lossy())),
+    );
     // read before the act: afterwards the worktree is not listed and its local branch may be gone
     let before = workspace::removed_branch(idx, home.as_deref(), &owner, name);
     let result = project::janitor::finish_named(&owner, name, now);
@@ -1324,14 +1327,55 @@ fn remove_worktree(idx: &Index, db: &Path, name: &str, repo: Option<&str>) -> Re
     Ok(())
 }
 
+/// What is read before a command removes worktree folders, for [`forget_removed_worktrees`] after it.
+#[derive(Default)]
+struct BeforeRemoval {
+    /// The folders worktrees live in ([`workspace::worktree_folders`]).
+    folders: Vec<PathBuf>,
+    /// The saved sessions whose folder is there now.
+    sessions: Vec<sessions::Saved>,
+}
+
+impl BeforeRemoval {
+    fn read(idx: &Index, folders: Vec<PathBuf>) -> Self {
+        let sessions = sessions::present_under(idx, &folders).unwrap_or_else(|e| {
+            eprintln!("aviso: no se pudieron leer las sesiones guardadas: {e:#}");
+            Vec::new()
+        });
+        Self { folders, sessions }
+    }
+
+    /// For a sweep of several repositories: the worktree folders of the home and of each of `repos`.
+    fn of_repositories(idx: &Index, home: Option<&Path>, repos: &[String]) -> Self {
+        let mut folders = workspace::worktree_folders(idx, home, None);
+        for repo in repos {
+            folders.extend(workspace::worktree_folders(idx, home, Some(repo)));
+        }
+        folders.sort();
+        folders.dedup();
+        Self::read(idx, folders)
+    }
+}
+
 /// What a command that removes worktree folders does to the index once its act has returned (BUG-175): the rows
 /// under each of `folders` (the folders worktrees live in, [`workspace::worktree_folders`]) whose folder no longer
 /// holds a repository go, through [`prune_gone_under`]: any such row under them, not only that of the worktree just
-/// removed. Returns the roots removed. A failure here is a warning on
+/// removed; and each saved session whose folder went with the removal is dropped, said on stderr (BUG-219). Returns
+/// the roots removed. A failure here is a warning on
 /// stderr and never the command's failure: the removal it follows has already happened.
-fn forget_removed_worktrees(idx: &Index, folders: &[PathBuf]) -> Vec<String> {
+fn forget_removed_worktrees(idx: &Index, before: &BeforeRemoval) -> Vec<String> {
+    match sessions::forget_gone(idx, &before.sessions) {
+        Ok(names) => {
+            for name in names {
+                eprintln!("sesión guardada «{name}» quitada: su carpeta ya no existe");
+            }
+        }
+        Err(e) => eprintln!(
+            "aviso: no se pudieron quitar las sesiones guardadas de los worktrees quitados: {e:#}"
+        ),
+    }
     let mut removed = Vec::new();
-    for folder in folders {
+    for folder in &before.folders {
         match prune_gone_under(idx, folder) {
             Ok(gone) => removed.extend(gone),
             Err(e) => eprintln!(
@@ -2564,7 +2608,10 @@ fn execute(cli: Cli) -> Result<()> {
                 let path = workspace::resolve_repo(home.as_deref(), repo.as_deref())?;
                 let forge = workspace::GithubForge::new(&workspace::origin_url(&path)?)?;
                 // read before the act: afterwards the folder the command was run from may be gone
-                let folders = workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref());
+                let folders = BeforeRemoval::read(
+                    &idx,
+                    workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref()),
+                );
                 let said = workspace::deliver(
                     home.as_deref(),
                     repo.as_deref(),
@@ -2579,9 +2626,12 @@ fn execute(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             let folders = if done {
-                workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref())
+                BeforeRemoval::read(
+                    &idx,
+                    workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref()),
+                )
             } else {
-                Vec::new()
+                BeforeRemoval::default()
             };
             let ended = workspace::feature(
                 home.as_deref(),
@@ -2740,9 +2790,12 @@ fn execute(cli: Cli) -> Result<()> {
                 all,
             );
             let folders = if finish {
-                workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref())
+                BeforeRemoval::read(
+                    &idx,
+                    workspace::worktree_folders(&idx, home.as_deref(), repo.as_deref()),
+                )
             } else {
-                Vec::new()
+                BeforeRemoval::default()
             };
             let said = workspace::worktrees(home.as_deref(), repo.as_deref(), all, finish, json);
             forget_removed_worktrees(&idx, &folders);
@@ -2808,7 +2861,14 @@ fn execute(cli: Cli) -> Result<()> {
             // a name that cannot be located is passed as given: the sweep names it as it does today
             let repo = workspace::locate_all(&idx, home.as_deref(), repo);
             workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
-            let answer = workspace::janitor(home.as_deref(), &repo, &opts)?;
+            let folders = if opts.sweep || opts.worktrees || !opts.branches.is_empty() {
+                BeforeRemoval::of_repositories(&idx, home.as_deref(), &repo)
+            } else {
+                BeforeRemoval::default()
+            };
+            let answer = workspace::janitor(home.as_deref(), &repo, &opts);
+            forget_removed_worktrees(&idx, &folders);
+            let answer = answer?;
             println!("{}", answer.out);
             // with one repository a failed sweep is in the answer just printed; the exit code still says it failed
             if let Some(e) = answer.failure {
@@ -2825,6 +2885,11 @@ fn execute(cli: Cli) -> Result<()> {
             let home = newproject::home(&db, None).ok();
             let repo = workspace::locate_all(&idx, home.as_deref(), repo);
             workspace::print_claims_for(&idx, home.as_deref(), &repo, all);
+            let folders = if apply {
+                BeforeRemoval::of_repositories(&idx, home.as_deref(), &repo)
+            } else {
+                BeforeRemoval::default()
+            };
             let answer = workspace::land(
                 home.as_deref(),
                 &repo,
@@ -2840,7 +2905,9 @@ fn execute(cli: Cli) -> Result<()> {
                     )?))
                 },
                 &mut |line| println!("{line}"),
-            )?;
+            );
+            forget_removed_worktrees(&idx, &folders);
+            let answer = answer?;
             if !answer.out.is_empty() {
                 println!("{}", answer.out);
             }
@@ -4564,12 +4631,32 @@ mod tests {
             scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
         assert_eq!(out.indexed, 2, "{out:?}");
 
-        // nothing was removed yet: both rows stay
-        assert!(forget_removed_worktrees(&idx, std::slice::from_ref(&worktrees)).is_empty());
+        // BUG-219: a session saved for each, and one whose worktree was already gone before this removal
+        let earlier = worktrees.join("acme_tool_earlier");
+        fs::create_dir_all(&earlier).expect("mkdir");
+        for folder in [&removed, &kept, &earlier] {
+            sessions::keep(&idx, "claude", folder).expect("session saved");
+        }
+        fs::remove_dir_all(&earlier).expect("gone before");
+        let before = BeforeRemoval::read(&idx, vec![worktrees.clone()]);
+        assert_eq!(before.sessions.len(), 1);
+
+        // nothing was removed yet: both rows and every session stay
+        assert!(forget_removed_worktrees(&idx, &before).is_empty());
         assert_eq!(roots_of(&idx).len(), 2);
+        let saved = |idx: &Index| {
+            idx.setting(index::SETTING_SESSIONS)
+                .expect("read")
+                .unwrap_or_default()
+        };
+        assert!(saved(&idx).contains("acme_tool_x"));
 
         fs::remove_dir_all(&removed).expect("the worktree's folder is removed");
-        let gone = forget_removed_worktrees(&idx, std::slice::from_ref(&worktrees));
+        let gone = forget_removed_worktrees(&idx, &before);
+        let after = saved(&idx);
+        assert!(!after.contains("acme_tool_x"), "{after}");
+        assert!(after.contains("acme_tool_earlier"), "{after}");
+        assert_eq!(after.matches("\"dir\"").count(), 2, "{after}");
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert!(gone[0].ends_with("acme_tool_x"), "{gone:?}");
         let left = roots_of(&idx);
