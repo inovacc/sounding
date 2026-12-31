@@ -89,6 +89,10 @@ fn task_name(command: &str) -> String {
 }
 
 fn kind(task: &str) -> RunKind {
+    // a format check runs nothing of the product
+    if task.split(':').next() == Some("fmt") {
+        return RunKind::Other;
+    }
     let has = |names: &[&str]| task.split([':', '-']).any(|part| names.contains(&part));
     if has(&["test", "check", "e2e", "lint", "typecheck"]) {
         RunKind::Test
@@ -243,14 +247,7 @@ mod tests {
 
     #[test]
     fn the_kind_comes_from_whole_parts_of_the_name() {
-        for name in [
-            "test",
-            "fmt:check",
-            "test:e2e",
-            "lint:rust",
-            "ui:typecheck",
-            "e2e",
-        ] {
+        for name in ["test", "test:e2e", "lint:rust", "ui:typecheck", "e2e"] {
             assert_eq!(kind(name), RunKind::Test, "{name}");
         }
         for name in ["build:release", "package", "build:dev"] {
@@ -259,7 +256,15 @@ mod tests {
         for name in ["install:cli", "run", "run-dev", "demo"] {
             assert_eq!(kind(name), RunKind::Product, "{name}");
         }
-        for name in ["", "fmt", "latest", "contest", "runner", "rebuild"] {
+        for name in [
+            "",
+            "fmt",
+            "fmt:check",
+            "latest",
+            "contest",
+            "runner",
+            "rebuild",
+        ] {
             assert_eq!(kind(name), RunKind::Other, "{name}");
         }
     }

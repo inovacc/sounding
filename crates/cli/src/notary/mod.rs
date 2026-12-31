@@ -429,34 +429,13 @@ fn ago(then: i64, now: i64) -> String {
     }
 }
 
-/// The last test, check or run that Quilate did for `name`: when, which task and its exit code.
-fn last_run(conn: &Connection, log: &str, name: &str) -> Option<(i64, String, String)> {
-    let line = log.lines().rev().find(|l| {
-        let mut f = l.split('\t');
-        f.nth(1) == Some(name)
-            && l.rsplit_once("cmd=")
-                .is_some_and(|(_, c)| tried(c).is_some())
-    })?;
-    let at: i64 = conn
-        .query_row("SELECT unixepoch(?1)", [line.split('\t').next()?], |r| {
-            r.get(0)
-        })
-        .ok()?;
-    let exit = line.split('\t').find_map(|f| f.strip_prefix("exit="))?;
-    let task = tried(line.rsplit_once("cmd=")?.1)?;
-    Some((at, task.to_owned(), exit.to_owned()))
-}
-
-/// The first word of a command, up to `--`, that names a test, a check or a run: `rs:test`, `check:rust`, not `fmt:check`.
-fn tried(cmd: &str) -> Option<&str> {
-    cmd.split_whitespace()
-        .skip(1)
-        .take_while(|w| *w != "--")
-        .find(|w| {
-            let mut parts = w.split(':').peekable();
-            parts.peek() != Some(&"fmt")
-                && parts.any(|p| ["test", "check", "e2e", "run"].contains(&p))
-        })
+/// The last test or check that Quilate ran for `name`: when, which task and its exit code.
+fn last_test(log: &str, name: &str) -> Option<(i64, String, i64)> {
+    quilate::runs(log, name)
+        .into_iter()
+        .rev()
+        .filter(|r| r.kind == facts::RunKind::Test)
+        .find_map(|r| Some((r.at, r.task, r.exit?)))
 }
 
 fn status(conn: &Connection, open: &[Open], quilate: &str, now: i64) -> Result<String> {
@@ -487,7 +466,7 @@ fn status(conn: &Connection, open: &[Open], quilate: &str, now: i64) -> Result<S
             )?,
             None => writeln!(out, "  plan: ninguno")?,
         }
-        match last_run(conn, quilate, &o.name) {
+        match last_test(quilate, &o.name) {
             Some((at, task, exit)) => {
                 let late = now.saturating_sub(at) / 60 > STALE_MINUTES;
                 writeln!(

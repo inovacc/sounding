@@ -39,14 +39,21 @@ fn read(repo: &Repository) -> Option<RepoNow> {
     let base = base_branch(main.as_ref().unwrap_or(repo));
     let head = repo.head().ok().and_then(|h| h.target());
     let lacking = head.map_or_else(Vec::new, |head| beyond_base(repo, head, &base));
+    let alone = head.map_or_else(Vec::new, |head| unpushed(repo, head));
+    let (uncommitted, changed) = uncommitted(repo, &root);
     Some(RepoNow {
         name: github_name(repo),
         branch: branch(repo),
         ahead: lacking.len(),
-        unpushed: head.map_or(0, |head| unpushed(repo, head)),
-        uncommitted: uncommitted(repo),
+        unpushed: alone.len(),
+        uncommitted,
         last_commit: lacking.iter().map(|c| c.time().seconds()).max(),
         last_doc: last_doc(repo, &lacking),
+        only_here_since: alone
+            .iter()
+            .map(|c| c.time().seconds())
+            .chain(changed)
+            .min(),
         root,
         base,
     })
@@ -100,20 +107,21 @@ fn walk<'r>(repo: &'r Repository, head: Oid, hidden: &[Oid]) -> Vec<Commit<'r>> 
 }
 
 /// Commits of `head` that no remote-tracking branch holds, at most [`WALK`].
-fn unpushed(repo: &Repository, head: Oid) -> usize {
+fn unpushed(repo: &Repository, head: Oid) -> Vec<Commit<'_>> {
     let Ok(branches) = repo.branches(Some(BranchType::Remote)) else {
-        return 0;
+        return Vec::new();
     };
     // `origin/HEAD` is symbolic and has no target of its own: left out, as it may name a branch that is gone
     let tips: Vec<Oid> = branches
         .filter_map(Result::ok)
         .filter_map(|(b, _)| b.get().target())
         .collect();
-    walk(repo, head, &tips).len()
+    walk(repo, head, &tips)
 }
 
-/// Changed and untracked files, ignored ones left out; 0 when the state cannot be read.
-fn uncommitted(repo: &Repository) -> usize {
+/// How many files are changed or untracked, ignored ones left out, and when the oldest of them changed; none when the
+/// state cannot be read.
+fn uncommitted(repo: &Repository, root: &Path) -> (usize, Option<i64>) {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -123,7 +131,22 @@ fn uncommitted(repo: &Repository) -> usize {
         // the index on disk stays as it is
         .update_index(false)
         .no_refresh(true);
-    repo.statuses(Some(&mut options)).map_or(0, |s| s.len())
+    let Ok(found) = repo.statuses(Some(&mut options)) else {
+        return (0, None);
+    };
+    let oldest = found
+        .iter()
+        .filter_map(|s| {
+            // a deleted file has no time of its own
+            let at = std::fs::metadata(root.join(s.path()?))
+                .ok()?
+                .modified()
+                .ok()?;
+            let age = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+            i64::try_from(age.as_secs()).ok()
+        })
+        .min();
+    (found.len(), oldest)
 }
 
 /// When the newest of `commits` that touched a Markdown file was made. A merge is passed over: against its first
@@ -259,6 +282,7 @@ mod tests {
         assert_eq!(row.base, "main");
         assert_eq!((row.ahead, row.unpushed, row.uncommitted), (2, 2, 3));
         assert_eq!((row.last_commit, row.last_doc), (Some(300), Some(200)));
+        assert_eq!(row.only_here_since, Some(200), "the oldest commit");
         assert_eq!(row.root.file_name(), dir.file_name());
     }
 
@@ -271,6 +295,11 @@ mod tests {
         let row = one(&dir);
 
         assert_eq!((row.ahead, row.unpushed), (2, 0));
+        assert_eq!(row.only_here_since, None);
+
+        std::fs::write(dir.join("new.rs"), "x").expect("untracked");
+        let since = one(&dir).only_here_since.expect("the file's own time");
+        assert!(since > 300, "{since}");
     }
 
     #[test]

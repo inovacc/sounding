@@ -1,4 +1,4 @@
-//! The open pull requests of the branches a session works on, read from GitHub through `gh`. Read only.
+//! The open pull requests a session has to deal with, read from GitHub through `gh`. Read only.
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Read};
@@ -19,9 +19,9 @@ const ERROR_CHARS: usize = 160;
 /// The most rows asked for: an answer this long may have left some out.
 const ROWS: usize = 100;
 
-/// The open pull requests of the branches of `repos`, oldest first.
-pub(super) fn read(repos: &[RepoNow]) -> Result<Vec<Pull>, String> {
-    read_with(repos, |name| {
+/// The open pull requests of the session in `repos`, oldest first: see [`of_session`].
+pub(super) fn read(repos: &[RepoNow], since: i64) -> Result<Vec<Pull>, String> {
+    read_with(repos, since, |name| {
         let mut gh = Command::new("gh");
         gh.args(["pr", "list", "--repo", name, "--state", "open"])
             .args(["--limit", &ROWS.to_string(), "--json"])
@@ -33,6 +33,7 @@ pub(super) fn read(repos: &[RepoNow]) -> Result<Vec<Pull>, String> {
 /// [`read`] with the call to GitHub given: once for each distinct repository.
 fn read_with(
     repos: &[RepoNow],
+    since: i64,
     mut ask: impl FnMut(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<Pull>, String> {
     let mut asked = HashSet::new();
@@ -46,7 +47,7 @@ fn read_with(
         pulls.extend(parse(name, &answer)?);
     }
     pulls.sort_by_key(|p| (p.created, p.number));
-    Ok(of_branches(pulls, repos))
+    Ok(of_session(pulls, repos, since))
 }
 
 /// What `command` printed, or why not. A process that passes `limit` is ended.
@@ -218,8 +219,9 @@ fn unix_of(stamp: &str) -> Option<i64> {
     )
 }
 
-/// Those of `pulls` whose repository and head branch are the ones of a repository in `repos`.
-pub(super) fn of_branches(pulls: Vec<Pull>, repos: &[RepoNow]) -> Vec<Pull> {
+/// Those of `pulls` that are in a repository of `repos` and whose branch is the one checked out there or that were opened
+/// from `since` on. GitHub does not say which session opened one: another session in the same repository counts too.
+fn of_session(pulls: Vec<Pull>, repos: &[RepoNow], since: i64) -> Vec<Pull> {
     pulls
         .into_iter()
         .filter(|p| {
@@ -227,7 +229,7 @@ pub(super) fn of_branches(pulls: Vec<Pull>, repos: &[RepoNow]) -> Vec<Pull> {
                 r.name
                     .as_deref()
                     .is_some_and(|n| n.eq_ignore_ascii_case(&p.repo))
-                    && r.branch.as_deref() == Some(p.head.as_str())
+                    && (p.created >= since || r.branch.as_deref() == Some(p.head.as_str()))
             })
         })
         .collect()
@@ -252,6 +254,7 @@ mod tests {
             uncommitted: 0,
             last_commit: None,
             last_doc: None,
+            only_here_since: None,
         }
     }
 
@@ -358,10 +361,23 @@ mod tests {
             row(3, "Feat/A", "2026-01-03T00:00:00Z"),
         ]);
         let pulls = parse("Acme/App", &answer).expect("parsed");
-        let kept = of_branches(pulls.clone(), &[here(Some("acme/app"), Some("feat/a"))]);
+        let mine = [here(Some("acme/app"), Some("feat/a"))];
+        let kept = of_session(pulls.clone(), &mine, i64::MAX);
         assert_eq!(numbers(&kept), [1]);
-        assert!(of_branches(pulls.clone(), &[here(Some("acme/web"), Some("feat/a"))]).is_empty());
-        assert!(of_branches(pulls, &[here(Some("acme/app"), None)]).is_empty());
+        let from_second = 1_767_312_000; // 2026-01-02T00:00:00Z
+        let kept = of_session(pulls.clone(), &mine, from_second);
+        assert_eq!(numbers(&kept), [1, 2, 3]);
+        let kept = of_session(pulls.clone(), &mine, from_second + 1);
+        assert_eq!(numbers(&kept), [1, 3]);
+        assert!(
+            of_session(
+                pulls.clone(),
+                &[here(Some("acme/web"), Some("feat/a"))],
+                i64::MAX
+            )
+            .is_empty()
+        );
+        assert!(of_session(pulls, &[here(Some("acme/app"), None)], i64::MAX).is_empty());
     }
 
     #[test]
@@ -373,7 +389,7 @@ mod tests {
             here(Some("acme/web"), Some("feat/c")),
             here(None, Some("feat/a")),
         ];
-        let pulls = read_with(&repos, |name| {
+        let pulls = read_with(&repos, i64::MAX, |name| {
             calls.push(name.to_owned());
             let answer = if name == "acme/web" {
                 json!([row(5, "feat/c", "2026-01-01T00:00:00Z")])
@@ -388,7 +404,9 @@ mod tests {
         .expect("read");
         assert_eq!(calls, ["acme/app", "acme/web"]);
         assert_eq!(numbers(&pulls), [5, 6, 8]);
-        let none = read_with(&[here(None, Some("x"))], |_| Err("asked".to_owned()));
+        let none = read_with(&[here(None, Some("x"))], i64::MAX, |_| {
+            Err("asked".to_owned())
+        });
         assert_eq!(none, Ok(Vec::new()));
     }
 
@@ -396,12 +414,12 @@ mod tests {
     fn the_first_failure_is_the_answer() {
         let repos = [here(Some("acme/app"), None), here(Some("acme/web"), None)];
         let mut calls = 0;
-        let said = read_with(&repos, |_| {
+        let said = read_with(&repos, i64::MAX, |_| {
             calls += 1;
             Err("HTTP 404".to_owned())
         });
         assert_eq!((said, calls), (Err("HTTP 404".to_owned()), 1));
-        assert!(read_with(&repos, |_| Ok(b"<html>".to_vec())).is_err());
+        assert!(read_with(&repos, i64::MAX, |_| Ok(b"<html>".to_vec())).is_err());
     }
 
     #[test]

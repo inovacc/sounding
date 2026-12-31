@@ -2,6 +2,7 @@
 //! fact, and `next` offers the way back. What a witness could not look at is never counted as a fault.
 
 use super::facts::{Code, Facts, Run, RunKind, Signal, WaveNow, WaveState};
+use super::quilate;
 
 /// A longer silence between two moments is a pause, so only this much of it counts as work.
 const GAP_CAP: i64 = 10 * 60;
@@ -88,7 +89,7 @@ pub(super) fn signals(f: &Facts) -> Vec<Signal> {
             wave.and_then(|(w, started)| wave_too_long(f, w, started)),
             wave.and_then(|(_, started)| busy_without_demo(f, started)),
             pulls_piling(f),
-            work_only_here(f, wave.map(|(_, started)| started)),
+            work_only_here(f),
             docs_behind(f),
         ]
         .into_iter()
@@ -130,6 +131,10 @@ fn vulnerability(f: &Facts) -> Option<Signal> {
 fn outside_scope(f: &Facts) -> Option<Signal> {
     let accepted = f.plan.as_ref()?.accepted;
     let refused = f.refused_outside.filter(|&at| at > accepted)?;
+    // it went on inside its folders: it does not need the other one
+    if f.actions.iter().any(|&a| a > refused) {
+        return None;
+    }
     let minutes = f.now.saturating_sub(refused).max(0) / 60;
     signal(
         Code::OutsideScope,
@@ -164,12 +169,7 @@ fn no_recent_test(f: &Facts, started: i64) -> Option<Signal> {
 
 fn same_failure(runs: &[Run]) -> Option<Signal> {
     let last = runs.iter().rev().find(|r| r.exit.is_some())?;
-    let times = runs
-        .iter()
-        .rev()
-        .filter(|r| r.exit.is_some() && r.task == last.task && r.target == last.target)
-        .take_while(|r| r.exit != Some(0))
-        .count();
+    let times = quilate::same_failure(runs);
     if times < FAILS {
         return None;
     }
@@ -223,21 +223,18 @@ fn pulls_piling(f: &Facts) -> Option<Signal> {
     }
     signal(
         Code::PullsPiling,
-        format!("Tienes {open} pull requests abiertos sin integrar."),
+        format!("Hay {open} pull requests abiertos sin integrar en los repositorios de tu plan."),
         open >= PULLS_INSIST,
     )
 }
 
 /// The repository whose work has been only on this machine the longest.
-fn work_only_here(f: &Facts, wave_started: Option<i64>) -> Option<Signal> {
+fn work_only_here(f: &Facts) -> Option<Signal> {
     let (age, repo) = f
         .repos
         .iter()
         .filter(|r| r.unpushed > 0 || r.uncommitted > 0)
-        .filter_map(|r| {
-            let since = r.last_commit.or(wave_started)?;
-            Some((f.now.saturating_sub(since), r))
-        })
+        .filter_map(|r| Some((f.now.saturating_sub(r.only_here_since?), r)))
         .max_by_key(|&(age, _)| age)?;
     if age < ONLY_HERE {
         return None;
@@ -247,11 +244,11 @@ fn work_only_here(f: &Facts, wave_started: Option<i64>) -> Option<Signal> {
     signal(
         Code::WorkOnlyHere,
         format!(
-            "En {folder} hay trabajo que solo está en esta máquina (commits sin subir: {}, archivos sin commit: {}) y \
-             han pasado {} minutos.",
+            "En {folder} hay trabajo que solo está en esta máquina desde hace {} minutos (commits sin subir: {}, \
+             archivos sin commit: {}).",
+            age / 60,
             repo.unpushed,
-            repo.uncommitted,
-            age / 60
+            repo.uncommitted
         ),
         age >= ONLY_HERE_INSIST,
     )
@@ -359,6 +356,7 @@ mod tests {
             uncommitted: 0,
             last_commit: None,
             last_doc: None,
+            only_here_since: None,
         }
     }
 
@@ -428,6 +426,10 @@ mod tests {
         assert_eq!(found(&f, Code::OutsideScope), None);
         f.refused_outside = Some(START + 1);
         assert_eq!(found(&f, Code::OutsideScope), Some(false));
+        f.actions = vec![START + 1];
+        assert_eq!(found(&f, Code::OutsideScope), Some(false));
+        f.actions.push(START + 2);
+        assert_eq!(found(&f, Code::OutsideScope), None);
     }
 
     #[test]
@@ -506,11 +508,12 @@ mod tests {
     }
 
     #[test]
-    fn work_only_here_ages_from_the_commit_or_the_wave() {
+    fn work_only_here_ages_from_its_oldest_part() {
         let code = Code::WorkOnlyHere;
         let mut f = facts(at(59));
         let mut r = repo();
         r.uncommitted = 1;
+        r.only_here_since = Some(START);
         f.repos = vec![r];
         assert_eq!(found(&f, code), None);
         f.now = at(60);
@@ -525,10 +528,12 @@ mod tests {
         assert!(
             what.contains("facturas") && !what.contains("trabajo/") && !what.contains("trabajo\\")
         );
-        f.repos[0].last_commit = Some(at(150));
+        // an old commit already pushed says nothing of a file changed now
+        f.repos[0].last_commit = Some(START);
+        f.repos[0].only_here_since = Some(at(150));
         assert_eq!(found(&f, code), None);
         f.repos[0].uncommitted = 0;
-        f.repos[0].last_commit = Some(START);
+        f.repos[0].only_here_since = Some(START);
         assert_eq!(found(&f, code), None);
     }
 
@@ -553,7 +558,7 @@ mod tests {
     fn signals_come_in_the_order_of_their_codes() {
         let mut f = steady(140);
         f.incidents = Ok(vec![incident("high")]);
-        f.refused_outside = Some(at(1));
+        f.refused_outside = Some(at(140));
         let codes: Vec<Code> = signals(&f).iter().map(|s| s.code).collect();
         assert_eq!(
             codes,

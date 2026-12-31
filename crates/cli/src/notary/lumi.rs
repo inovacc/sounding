@@ -197,6 +197,7 @@ mod tests {
                 uncommitted: 1,
                 last_commit: None,
                 last_doc: None,
+                only_here_since: None,
             }],
             pulls: Err("falloprivado".to_owned()),
             incidents: Ok(vec![Incident {

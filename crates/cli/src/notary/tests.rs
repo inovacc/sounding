@@ -224,7 +224,8 @@ fn status_says_plan_last_run_and_who_does_not_ask() {
         },
     ];
     let quilate = "1970-01-01T00:10:00+00:00\tuno\tuno/x\texit=0\tcmd=task check JOBS={jobs}\n\
-                   1970-01-01T00:20:00+00:00\tuno\tuno/x\texit=0\tcmd=task install:cli\n";
+                   1970-01-01T00:20:00+00:00\tuno\tuno/x\texit=0\tcmd=task install:cli\n\
+                   1970-01-01T00:30:00+00:00\tuno\tuno/x\texit=0\tcmd=task fmt:check\n";
     let said = status(&conn, &open, quilate, 600 + 91 * 60).expect("status");
     assert!(
         said.contains("todavía no lo consulta") && said.contains("dos: sin notario"),
@@ -245,19 +246,4 @@ fn status_says_plan_last_run_and_who_does_not_ask() {
         said.contains("uno: con notario\n") && !said.contains("demasiado"),
         "{said}"
     );
-}
-
-#[test]
-fn a_format_check_is_not_a_test() {
-    for (cmd, want) in [
-        ("task rs:test", Some("rs:test")),
-        ("task check:rust JOBS=1", Some("check:rust")),
-        ("task build:cli test JOBS=2", Some("test")),
-        ("task fmt:check", None),
-        ("task build -- test", None),
-        ("task latest", None),
-        ("", None),
-    ] {
-        assert_eq!(super::tried(cmd), want, "{cmd}");
-    }
 }

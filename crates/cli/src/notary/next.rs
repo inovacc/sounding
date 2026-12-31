@@ -66,7 +66,8 @@ fn from_signal(f: &Facts, s: &Signal) -> Candidate {
         Code::Vulnerability => (
             Step::FixVulnerability,
             1,
-            "Corrige la dependencia afectada y pruébalo antes de seguir con otra cosa.".to_owned(),
+            "Corrige la dependencia afectada y pruébalo antes de seguir con otra cosa. Si la corrección ya está subida, falta \
+             integrarla: mientras tanto sigue con la siguiente acción.".to_owned(),
         ),
         Code::OutsideScope => (
             Step::RevisePlan,

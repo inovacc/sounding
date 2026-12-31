@@ -222,7 +222,8 @@ pub(super) fn deliver(
     if !witnessed {
         bail!(
             "Quilate no tiene ninguna prueba ni ejecución del producto que saliera bien desde que empezó la ola {} «{}»: \
-             corre las pruebas o el producto con quilate build run y entrégala después",
+             corre una tarea de prueba o del producto (quilate build run … -- task test) y entrégala después; un comando \
+             suelto, sin task, no cuenta",
             wave.number,
             wave.plan.name
         );

@@ -310,6 +310,7 @@ mod tests {
             uncommitted: 0,
             last_commit: None,
             last_doc: None,
+            only_here_since: None,
         }
     }
 

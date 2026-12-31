@@ -72,6 +72,8 @@ pub(super) struct RepoNow {
     pub(super) last_commit: Option<i64>,
     /// The last commit of the branch that touched a Markdown file.
     pub(super) last_doc: Option<i64>,
+    /// The oldest commit no remote holds, or the oldest change of a file without a commit.
+    pub(super) only_here_since: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +127,8 @@ pub(super) struct Facts {
     pub(super) incidents: Result<Vec<Incident>, String>,
     /// The last time it was refused for writing outside its plan.
     pub(super) refused_outside: Option<i64>,
-    /// When it acted (calls that change something), oldest first, since the plan was accepted.
+    /// When it acted (calls that change something), oldest first, since the plan was accepted or, when
+    /// it began before, since the active wave started.
     pub(super) actions: Vec<i64>,
 }
 

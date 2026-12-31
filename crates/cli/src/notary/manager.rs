@@ -121,6 +121,9 @@ pub(super) fn facts(conn: &Connection, desk: &Desk, who: (&str, &str), now: i64)
         ..
     }) = current_plan(conn, session)?
     else {
+        let why = "sin plan no hay carpetas que mirar";
+        facts.pulls = Err(why.to_owned());
+        facts.incidents = Err(why.to_owned());
         return Ok(facts);
     };
     let demo: String = conn.query_row(
@@ -130,11 +133,23 @@ pub(super) fn facts(conn: &Connection, desk: &Desk, who: (&str, &str), now: i64)
     )?;
     facts.waves = waves_of(conn, session, revision, now)?;
     facts.refused_outside = times(conn, session, 0, [OUTSIDE, OUTSIDE])?.pop();
-    facts.actions = times(conn, session, accepted, ACTED)?;
+    // a corrected plan does not wipe the work already done on the wave it carries on
+    let since = facts
+        .waves
+        .iter()
+        .filter(|w| w.state == WaveState::Active)
+        .filter_map(|w| w.started)
+        .fold(accepted, i64::min);
+    facts.actions = times(conn, session, since, ACTED)?;
+    let first: i64 = conn.query_row(
+        "SELECT MIN(accepted) FROM plans WHERE session = ?1",
+        [session],
+        |r| r.get(0),
+    )?;
     let repos = scm::repos(&scope);
     // at the same time: each may take its whole limit
     let (pulls, incidents) = std::thread::scope(|s| {
-        let pulls = s.spawn(|| pulls::read(&repos));
+        let pulls = s.spawn(|| pulls::read(&repos, first));
         let incidents = s.spawn(|| incidents::read(&repos));
         let lost = || "la consulta a GitHub se interrumpió".to_owned();
         (
@@ -443,9 +458,9 @@ mod tests {
         let b = Bench::new("events");
         let none = facts(&b.conn, &b.desk, WHO, 900).expect("facts");
         assert!(none.plan.is_none() && none.repos.is_empty() && none.actions.is_empty());
-        assert_eq!(
-            (none.pulls, none.incidents),
-            (Ok(Vec::new()), Ok(Vec::new()))
+        assert!(
+            none.pulls.is_err() && none.incidents.is_err(),
+            "not looked at"
         );
         b.plan(1000);
         b.write("repo/a.rs", 1000);
@@ -458,6 +473,11 @@ mod tests {
         b.plan(1001);
         let f = facts(&b.conn, &b.desk, WHO, 1100).expect("facts");
         assert!(f.actions.is_empty(), "before the plan in force");
+        wave_start(&b.conn, WHO, 1001).expect("start");
+        b.write("repo/a.rs", 1002);
+        b.plan(1003);
+        let f = facts(&b.conn, &b.desk, WHO, 1100).expect("facts");
+        assert_eq!(f.actions, [1002], "the wave goes on");
     }
 
     #[test]
