@@ -865,33 +865,57 @@ fn open_index(db: &Path) -> Result<Index> {
 }
 
 /// The lines `sounding ask` prints before any content match ([`ask::files_named`]): for each asked term that can be
-/// a file's name, the indexed files of that name, as `<repository>\<path>`. The index is asked for the paths that
-/// hold the term ([`Index::search_files`]); which of them are named so is [`ask::files_named`]'s.
-fn files_named_in_index(idx: &Index, asked: &ask::Ask<'_>) -> Result<Vec<String>> {
+/// a file's name, the indexed files of that name ([`Index::files_by_name`]), as `<repository>\<path>`, the nearest
+/// repository first ([`ask::nearness`]) and inside it the file nearest its root.
+fn files_named_in_index(idx: &Index, asked: &ask::Ask<'_>, home: &Path) -> Result<Vec<String>> {
     let terms = ask::asked_terms(asked)?;
     let names = ask::name_terms(&terms);
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let roots: std::collections::HashMap<i64, String> = idx
+    let here = asked_from();
+    let home = home.to_string_lossy();
+    let roots: std::collections::HashMap<i64, (ask::Nearness, String)> = idx
         .repositories()?
         .into_iter()
-        .map(|r| (r.id, r.root))
+        .map(|r| {
+            let near = ask::nearness(&r.root, r.origin_key.as_deref(), &home, &here);
+            (r.id, (near, r.root))
+        })
         .collect();
-    let mut paths = Vec::new();
+    let mut found = Vec::new();
     for name in names {
-        for hit in idx.search_files(name, i64::MAX)? {
-            let root = roots.get(&hit.repo_id).map_or("", String::as_str);
-            paths.push(format!(
-                "{root}{}{}",
-                std::path::MAIN_SEPARATOR,
-                hit.path.replace('/', std::path::MAIN_SEPARATOR_STR)
-            ));
+        for (repo, path) in idx.files_by_name(name)? {
+            if let Some((near, root)) = roots.get(&repo) {
+                let depth = path.matches('/').count();
+                let path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+                found.push((
+                    *near,
+                    depth,
+                    format!("{root}{}{path}", std::path::MAIN_SEPARATOR),
+                ));
+            }
         }
     }
-    paths.sort();
-    paths.dedup();
+    found.sort();
+    found.dedup();
+    let paths: Vec<String> = found.into_iter().map(|(_, _, path)| path).collect();
     Ok(ask::files_named(&terms, &paths))
+}
+
+/// The roots of the repository the command runs in: its folder and, in a linked worktree, its main checkout. Empty
+/// outside a repository.
+fn asked_from() -> Vec<String> {
+    let Ok(repo) = std::env::current_dir().and_then(|dir| {
+        git2::Repository::discover(dir).map_err(|e| std::io::Error::other(e.to_string()))
+    }) else {
+        return Vec::new();
+    };
+    [repo.workdir(), repo.commondir().parent()]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// After a scan or a rescan: the words of the file contents it brought go into the index of strings, so `sounding
@@ -2098,7 +2122,7 @@ fn execute(cli: Cli) -> Result<()> {
             };
             // a term that is a file's name is answered by name first, whichever way the contents are read (BUG-140)
             if !json {
-                let named = files_named_in_index(&idx, &asked)?;
+                let named = files_named_in_index(&idx, &asked, &home)?;
                 for line in &named {
                     println!("{line}");
                 }

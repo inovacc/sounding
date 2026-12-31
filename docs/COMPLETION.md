@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:007 (RFC 3339) 2026-12-31T14:35:20Z -->
+<!-- rev:008 (RFC 3339) 2026-12-31T15:25:41Z -->
 
-Dónde está el trabajo (2026-12-31): el PR #182 cambia cuatro errores más (C-11, C-13, C-14, C-16). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-19, porque se usa a diario (regla de sprints, 2026-12-31); después C-17.
+Dónde está el trabajo (2026-12-31): el PR #184 hace que `ask` enseñe primero los archivos del repositorio en que estás (C-19). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es el notario de sesiones (orden del operador, 2026-12-31), por delante del tablero; después C-17.
 
 ## Request
 
@@ -51,7 +51,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [ ] **C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra
 - [ ] **C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde
 - [ ] **C-18 · `BUGS BUG-107`** (agent) Un mensaje por causa al comprobar la clave de Lumi — done-signal: el fallo de auditoría tiene el suyo
-- [ ] **C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados
+- [x] ~~**C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados~~ — done 2026-12-31: `e4527e2`, PR #184; desde `inovacc/sounding`, `ask "Taskfile.yml"` enseña primero su propio archivo, de 1421 (self-verified (same-model)); el tiempo y los aciertos ajenos siguen abiertos en BUG-140
 - [ ] **C-20 · `BUGS BUG-174`** (agent) Pruebas directas de cinco funciones de remoto y worktree — done-signal: cada una falla al romper su función
 - [ ] **C-21 · `BUGS BUG-175`** (agent) Velocidad de `duplicates`, commits antiguos, reftable y bloqueo de Lumi (varias entregas) — done-signal: una prueba o una medida por parte
 - [ ] **C-22 · `BUGS BUG-104`** (agent) Escape cierra Configuración — done-signal: visto en la ventana

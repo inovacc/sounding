@@ -1706,6 +1706,20 @@ impl Index {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// HEAD-tree files whose name (the last component of the path) is `name`, without regard to ASCII case, as
+    /// `(repo_id, path)`. It reads only the `(repo_id, path)` key, not the rows (BUG-140).
+    ///
+    /// # Errors
+    /// Fails on any SQLite error.
+    pub fn files_by_name(&self, name: &str) -> Result<Vec<(i64, String)>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT repo_id, path FROM files
+             WHERE path LIKE ?1 ESCAPE '\\' OR path LIKE '%/' || ?1 ESCAPE '\\'",
+        )?;
+        let rows = stmt.query_map([like_literal(name)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Registers `dest` as a destination tree Sounding writes (R-20); the date of the first registration stays.
     ///
     /// # Errors
@@ -2542,6 +2556,13 @@ mod tests {
             0,
             "_ must not act as a wildcard"
         );
+        assert_eq!(
+            idx.files_by_name("A_B.rs")?.len(),
+            1,
+            "the whole name, any case"
+        );
+        assert_eq!(idx.files_by_name("b.rs")?.len(), 0, "not the end of a name");
+        assert_eq!(idx.files_by_name("axb.rs")?.len(), 0, "_ is literal");
         Ok(())
     }
 }
