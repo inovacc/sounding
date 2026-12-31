@@ -1,4 +1,4 @@
-//! `sounding duplicates` on throwaway repositories: a branch the index cannot judge (its commits are not reachable
+//! `sounding organize duplicates` on throwaway repositories: a branch the index cannot judge (its commits are not reachable
 //! from the copy's HEAD, so the scan did not read them) is compared with git (BUG-95).
 
 use std::fs;

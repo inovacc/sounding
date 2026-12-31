@@ -269,6 +269,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:path", "Línea de órdenes"),
     ("cli:shims", "Línea de órdenes"),
     ("cli:notary", "Línea de órdenes"),
+    ("cli:organize", "Línea de órdenes"),
     ("cli:doctor", "Línea de órdenes"),
     ("cli:evidence", "Línea de órdenes"),
     ("cli:app", "Línea de órdenes"),
@@ -1506,12 +1507,12 @@ pub(crate) async fn run(
                     Ok(Ok(out)) => compare("líneas", out.lines().count(), rows.len()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:duplicates" => match blocking(|| own(&["duplicates", "--json"], None)).await {
+                "cli:duplicates" => match blocking(|| own(&["organize", "duplicates", "--json"], None)).await {
                     Ok(Ok(out)) if serde_json::from_str::<serde_json::Value>(&out).is_ok_and(|j| j["projects"].is_array()) => pass("el JSON de la spec, con la lista de proyectos"),
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:notary" | "cli:doctor" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:notary" | "cli:organize" | "cli:doctor" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();
@@ -1576,7 +1577,7 @@ pub(crate) async fn run(
                 }
                 "ventana:activity" => pass(format!("{} actividades", crate::activity().len())),
                 "ventana:scope_grants" => pass(format!("{} permisos por alcance", crate::scope_grants().len())),
-                "cli:map" => match blocking(|| own(&["map", "--help"], None)).await {
+                "cli:map" => match blocking(|| own(&["organize", "map", "--help"], None)).await {
                     Ok(Ok(out)) if out.contains("--dest") => pass("ayuda con --dest"),
                     Ok(Ok(_)) => fail("la ayuda no nombra --dest".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
@@ -1586,7 +1587,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la ayuda no nombra list y clone".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:join" => match blocking(|| own(&["join", "--help"], None)).await {
+                "cli:join" => match blocking(|| own(&["organize", "join", "--help"], None)).await {
                     Ok(Ok(out)) if out.contains("--apply") => pass("ayuda con --apply"),
                     Ok(Ok(_)) => fail("la ayuda no nombra --apply".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
@@ -1596,7 +1597,7 @@ pub(crate) async fn run(
                     let folder = std::env::temp_dir().join("sounding-selfcheck-release");
                     let _ = std::fs::create_dir_all(&folder);
                     let folder = folder.to_string_lossy().into_owned();
-                    match blocking(move || own(&["release", &folder, "--dest", &dest, "--json"], None)).await {
+                    match blocking(move || own(&["organize", "release", &folder, "--dest", &dest, "--json"], None)).await {
                         Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
                             Ok(j) if j["releasable"].is_boolean() => pass(format!("{} repositorios en la carpeta", j["repos"].as_array().map_or(0, Vec::len))),
                             Ok(j) => fail(format!("respuesta inesperada: {j}")),
@@ -1608,7 +1609,7 @@ pub(crate) async fn run(
                 "cli:plan" => {
                     let dest = std::env::temp_dir().join("sounding-selfcheck-plan");
                     let dest = dest.to_string_lossy().into_owned();
-                    match blocking(move || own(&["plan", "--dest", &dest, "--json"], None)).await {
+                    match blocking(move || own(&["organize", "plan", "--dest", &dest, "--json"], None)).await {
                         Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
                             Ok(j) if j["items"].is_array() && j["refused"].is_null() => pass(format!("{} proyectos en el plan", j["items"].as_array().map_or(0, Vec::len))),
                             Ok(j) => fail(format!("plan inesperado: rechazado={}", j["refused"])),
@@ -1635,7 +1636,7 @@ pub(crate) async fn run(
                         Err(e) => fail(e),
                     }
                 }
-                "cli:states" => match blocking(|| own(&["states", "--json"], None)).await {
+                "cli:states" => match blocking(|| own(&["organize", "states", "--json"], None)).await {
                     Ok(Ok(out)) => match serde_json::from_str::<serde_json::Value>(&out) {
                         Ok(j) if j["indexed"].as_u64() == Some(rows.len() as u64) => pass(format!("{} indexados, {} sin poder leer", j["indexed"], j["unreadable"])),
                         Ok(j) => fail(format!("{} indexados; el índice tiene {}", j["indexed"], rows.len())),
@@ -2055,7 +2056,16 @@ mod tests {
     }
 
     fn cli_subcommands(source: &str) -> BTreeSet<String> {
-        let (_, body) = source.split_once("enum Cmd {").expect("Cmd");
+        let mut all = subcommands_of(source, "enum Cmd {");
+        // the ten that `Organizing(OrganizeCmd)` puts at the root too, as old forms
+        if all.remove("organizing") {
+            all.extend(subcommands_of(source, "enum OrganizeCmd {"));
+        }
+        all
+    }
+
+    fn subcommands_of(source: &str, name: &str) -> BTreeSet<String> {
+        let (_, body) = source.split_once(name).expect("the enum");
         body.lines()
             .take_while(|line| line.trim() != "}")
             .filter_map(|line| {

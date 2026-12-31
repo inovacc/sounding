@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 pub use almanac::almanac_repos;
 use anyhow::{Context as _, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use index::Index;
 use organize::{Project, Report, Verdict};
 
@@ -145,6 +145,156 @@ enum ShimsCmd {
         /// Only the calls of the last days.
         #[arg(long)]
         since_days: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum OrganizeCmd {
+    /// Repositories that are the same project, which copy to keep and what each other copy still holds:
+    /// own commits, stashes, uncommitted files. Reads the index only; nothing is written anywhere.
+    Duplicates {
+        /// Print the report as JSON (the contract of docs/ORGANIZE.md section 5).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Where each indexed project would go under `--dest` (`<dest>\<org>\<repo>`), as `crear`, `añadir ramas`,
+    /// `ya está`, `recuperable` (objects without refs: apply copies them and makes `recuperado/<oid>` branches), `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
+    /// target paths, the destination; nothing is written anywhere.
+    Plan {
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
+        #[arg(long, value_parser = folder_arg)]
+        under: Option<PathBuf>,
+        /// Print the plan as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Brings the local branches, stashes and uncommitted work of each `source` into the existing repository
+    /// `target` as `copia/<slug>/...` branches: copies of a project the grouping keeps apart (another origin or root
+    /// commit), joined by the person. Without `--apply` it prints what would be added; with it, it writes only into
+    /// `target` (never a source, never a branch the target already has).
+    Join {
+        #[arg(value_parser = folder_arg)]
+        target: PathBuf,
+        #[arg(required = true, value_parser = folder_arg)]
+        sources: Vec<PathBuf>,
+        #[arg(long)]
+        apply: bool,
+        /// Print the plan or the outcome as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Whether `folder` can be let go: every repository under it held by `--dest` (as the plan says), every
+    /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
+    /// the index, the destination and the folder; deletes nothing.
+    Release {
+        #[arg(value_parser = folder_arg)]
+        folder: PathBuf,
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Whether each repository under `folder` stays there: it stays with a reason (files not committed, stashes, a
+    /// commit of its own in the last 90 days, or it lies inside one that stays); without one it goes, once every
+    /// commit its refs and stashes reach is in a repository under `--dest`, and until then it waits with what is
+    /// missing. Read from the repositories as they are now. `--delete` deletes the folders that go, after checking
+    /// each again, and drops them from the index.
+    Keep {
+        #[arg(value_parser = folder_arg)]
+        folder: PathBuf,
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Delete the folders that go.
+        #[arg(long)]
+        delete: bool,
+        /// List only the repositories of this verdict (`se queda`, `espera`, `se va`, `borrado`); the counts by
+        /// reason and by folder are printed whole.
+        #[arg(long)]
+        fate: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The first step of a move: every repository under `folder` (the outermost; a nested one travels inside it) is
+    /// carried whole, as its folder, to `<parent of dest>\sounding\<dest name>\intake\<drive>\<path>`, beside the
+    /// destination and never inside it: history, submodules, uncommitted work
+    /// and what git ignores included. Across drives it is copied (`node_modules` and `target` left out), every file is
+    /// compared, and `--delete` deletes a source only when all of its files match; on the same drive `--delete` renames
+    /// the folder into the intake. `folder` may lie under `--dest` (a leftover of an older layout), never be `--dest`,
+    /// hold it, or lie in Sounding's work area. The repositories are indexed where they land.
+    Intake {
+        #[arg(value_parser = folder_arg)]
+        folder: PathBuf,
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Delete each source whose every file is in the intake and matches.
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Moves every repository under `folder` to `--dest`, the one source of truth (operator, 2026-11-15): brings each
+    /// one there with its history, branches, stashes and uncommitted work (as `apply` does, the person's own
+    /// organizations included), then judges each again: it goes once `--dest` holds every commit its refs, stashes
+    /// and HEAD reach and the content of every file it has not committed; until then it waits, named with what is
+    /// missing. `--delete` deletes the folders that go, after checking each once more; without it nothing is deleted.
+    Move {
+        #[arg(value_parser = folder_arg)]
+        folder: PathBuf,
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Delete the folders that go.
+        #[arg(long)]
+        delete: bool,
+        /// List only the repositories of this verdict (`espera`, `se va`, `borrado`).
+        #[arg(long)]
+        fate: Option<String>,
+    },
+    /// The map of `folder` (a whole disk too): every entry directly under it, read from the disk, as `repositorio`,
+    /// `con repositorios`, `código sin repositorio`, `bundle`, `comprimido`, `archivo de código` or `datos`, with its
+    /// size and what lies below it (BUG-16). With `--dest`, also every indexed repository under it and the place the plan gives it
+    /// (`<home>\<org>\<repo>` for your own organizations, `<dest>\<org>\<repo>` for the rest), counted per top-level
+    /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
+    /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
+    Map {
+        #[arg(value_parser = folder_arg)]
+        folder: PathBuf,
+        #[arg(long, value_parser = folder_arg)]
+        dest: Option<PathBuf>,
+        /// Also list every repository that is not in its place, with where it goes.
+        #[arg(long)]
+        all: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Writes the plan under `--dest`, the one place Sounding writes: repositories are created from the canonical
+    /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
+    /// lacks. Resumable; sources are never written.
+    Apply {
+        #[arg(long, value_parser = folder_arg)]
+        dest: PathBuf,
+        /// Only this project, as `<org>/<repo>`.
+        #[arg(long)]
+        only: Option<String>,
+        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
+        #[arg(long, value_parser = folder_arg)]
+        under: Option<PathBuf>,
+        /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
+        /// destination path, so two parts never write the same target.
+        #[arg(long, value_parser = parse_shard)]
+        shard: Option<(u64, u64)>,
+    },
+    /// How many indexed repositories have an origin, have commits but no origin, are unborn or are linked
+    /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
+    States {
+        /// Only what lives under this folder.
+        #[arg(value_parser = folder_arg)]
+        path: Option<PathBuf>,
+        /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -584,152 +734,14 @@ enum Cmd {
         #[arg(long)]
         repo: Option<String>,
     },
-    /// Repositories that are the same project, which copy to keep and what each other copy still holds:
-    /// own commits, stashes, uncommitted files. Reads the index only; nothing is written anywhere.
-    Duplicates {
-        /// Print the report as JSON (the contract of docs/ORGANIZE.md section 5).
-        #[arg(long)]
-        json: bool,
+    /// Organizar: which copies of a project there are, where each would go, and bringing them there.
+    Organize {
+        #[command(subcommand)]
+        cmd: OrganizeCmd,
     },
-    /// Where each indexed project would go under `--dest` (`<dest>\<org>\<repo>`), as `crear`, `añadir ramas`,
-    /// `ya está`, `recuperable` (objects without refs: apply copies them and makes `recuperado/<oid>` branches), `omitir` or `conflicto`, with the refs to add and why. Reads the index and, for the
-    /// target paths, the destination; nothing is written anywhere.
-    Plan {
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long, value_parser = folder_arg)]
-        under: Option<PathBuf>,
-        /// Print the plan as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Brings the local branches, stashes and uncommitted work of each `source` into the existing repository
-    /// `target` as `copia/<slug>/...` branches: copies of a project the grouping keeps apart (another origin or root
-    /// commit), joined by the person. Without `--apply` it prints what would be added; with it, it writes only into
-    /// `target` (never a source, never a branch the target already has).
-    Join {
-        #[arg(value_parser = folder_arg)]
-        target: PathBuf,
-        #[arg(required = true, value_parser = folder_arg)]
-        sources: Vec<PathBuf>,
-        #[arg(long)]
-        apply: bool,
-        /// Print the plan or the outcome as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Whether `folder` can be let go: every repository under it held by `--dest` (as the plan says), every
-    /// repository on disk indexed, no file outside a repository; names what is missing and what git ignores. Reads
-    /// the index, the destination and the folder; deletes nothing.
-    Release {
-        #[arg(value_parser = folder_arg)]
-        folder: PathBuf,
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Print the answer as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Whether each repository under `folder` stays there: it stays with a reason (files not committed, stashes, a
-    /// commit of its own in the last 90 days, or it lies inside one that stays); without one it goes, once every
-    /// commit its refs and stashes reach is in a repository under `--dest`, and until then it waits with what is
-    /// missing. Read from the repositories as they are now. `--delete` deletes the folders that go, after checking
-    /// each again, and drops them from the index.
-    Keep {
-        #[arg(value_parser = folder_arg)]
-        folder: PathBuf,
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Delete the folders that go.
-        #[arg(long)]
-        delete: bool,
-        /// List only the repositories of this verdict (`se queda`, `espera`, `se va`, `borrado`); the counts by
-        /// reason and by folder are printed whole.
-        #[arg(long)]
-        fate: Option<String>,
-        /// Print the answer as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// The first step of a move: every repository under `folder` (the outermost; a nested one travels inside it) is
-    /// carried whole, as its folder, to `<parent of dest>\sounding\<dest name>\intake\<drive>\<path>`, beside the
-    /// destination and never inside it: history, submodules, uncommitted work
-    /// and what git ignores included. Across drives it is copied (`node_modules` and `target` left out), every file is
-    /// compared, and `--delete` deletes a source only when all of its files match; on the same drive `--delete` renames
-    /// the folder into the intake. `folder` may lie under `--dest` (a leftover of an older layout), never be `--dest`,
-    /// hold it, or lie in Sounding's work area. The repositories are indexed where they land.
-    Intake {
-        #[arg(value_parser = folder_arg)]
-        folder: PathBuf,
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Delete each source whose every file is in the intake and matches.
-        #[arg(long)]
-        delete: bool,
-    },
-    /// Moves every repository under `folder` to `--dest`, the one source of truth (operator, 2026-11-15): brings each
-    /// one there with its history, branches, stashes and uncommitted work (as `apply` does, the person's own
-    /// organizations included), then judges each again: it goes once `--dest` holds every commit its refs, stashes
-    /// and HEAD reach and the content of every file it has not committed; until then it waits, named with what is
-    /// missing. `--delete` deletes the folders that go, after checking each once more; without it nothing is deleted.
-    Move {
-        #[arg(value_parser = folder_arg)]
-        folder: PathBuf,
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Delete the folders that go.
-        #[arg(long)]
-        delete: bool,
-        /// List only the repositories of this verdict (`espera`, `se va`, `borrado`).
-        #[arg(long)]
-        fate: Option<String>,
-    },
-    /// The map of `folder` (a whole disk too): every entry directly under it, read from the disk, as `repositorio`,
-    /// `con repositorios`, `código sin repositorio`, `bundle`, `comprimido`, `archivo de código` or `datos`, with its
-    /// size and what lies below it (BUG-16). With `--dest`, also every indexed repository under it and the place the plan gives it
-    /// (`<home>\<org>\<repo>` for your own organizations, `<dest>\<org>\<repo>` for the rest), counted per top-level
-    /// folder as `en su sitio`, `fuera, ya está en su sitio` (a leftover copy), `fuera, por traer`, `anidado` or
-    /// `sin sitio`. Reads the index, the destination and the repositories; moves and deletes nothing.
-    Map {
-        #[arg(value_parser = folder_arg)]
-        folder: PathBuf,
-        #[arg(long, value_parser = folder_arg)]
-        dest: Option<PathBuf>,
-        /// Also list every repository that is not in its place, with where it goes.
-        #[arg(long)]
-        all: bool,
-        /// Print the answer as JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Writes the plan under `--dest`, the one place Sounding writes: repositories are created from the canonical
-    /// copy, other copies come in as `copia/<slug>/<branch>` branches, and an existing target only gets the refs it
-    /// lacks. Resumable; sources are never written.
-    Apply {
-        #[arg(long, value_parser = folder_arg)]
-        dest: PathBuf,
-        /// Only this project, as `<org>/<repo>`.
-        #[arg(long)]
-        only: Option<String>,
-        /// Only the projects with a repository under this folder (a disk too); each keeps all its copies.
-        #[arg(long, value_parser = folder_arg)]
-        under: Option<PathBuf>,
-        /// Only part `I` of `N` (`I/N`, from 0): run N of these at once to write in parallel. Projects are split by
-        /// destination path, so two parts never write the same target.
-        #[arg(long, value_parser = parse_shard)]
-        shard: Option<(u64, u64)>,
-    },
-    /// How many indexed repositories have an origin, have commits but no origin, are unborn or are linked
-    /// worktrees, and the folders whose `.git` could not be read, by state. Reads the index only.
-    States {
-        /// Only what lives under this folder.
-        #[arg(value_parser = folder_arg)]
-        path: Option<PathBuf>,
-        /// Print the answer as JSON.
-        #[arg(long)]
-        json: bool,
-    },
+    /// The same ten written at the root, as they were before `organize`: old forms ([`old_forms`]), not in the help.
+    #[command(flatten)]
+    Organizing(OrganizeCmd),
     /// Commits of an indexed repository, newest first.
     Log {
         repo: PathBuf,
@@ -855,7 +867,7 @@ enum RepoCmd {
         #[arg(long)]
         to: String,
         /// The copy to move, when the project has several on this machine: its folder, one of the project's copies.
-        /// Without it the canonical copy moves, the one `sounding duplicates` names. The other copies are not moved
+        /// Without it the canonical copy moves, the one `sounding organize duplicates` names. The other copies are not moved
         /// or changed: the answer gives, for each, the `git remote set-url` command its `origin` needs.
         #[arg(long, value_name = "FOLDER")]
         from: Option<PathBuf>,
@@ -1424,7 +1436,7 @@ pub fn discover_roots(path: &Path, depth: usize) -> Result<Vec<PathBuf>> {
     git::discover(path, scan_depth(depth)).with_context(|| format!("searching {}", path.display()))
 }
 
-/// The text of `sounding duplicates`, or its JSON: a printer over [`organize::duplicates`], which decides
+/// The text of `sounding organize duplicates`, or its JSON: a printer over [`organize::duplicates`], which decides
 /// everything shown here.
 fn duplicates_output(idx: &Index, json: bool) -> Result<String> {
     let report = organize::duplicates(idx)?;
@@ -1613,7 +1625,7 @@ where
     T: Into<OsString> + Clone,
 {
     let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-    let old = slash_start(&args).and_then(|start| old_forms::find(&slash_words(&args, start)));
+    let old = command_start(&args).and_then(|start| old_forms::find(&slash_words(&args, start)));
     let args = match expand_slash_command(args) {
         Ok(a) => a,
         Err(e) => {
@@ -1624,7 +1636,7 @@ where
     if let Some(form) = old {
         eprintln!("{}", form.notice());
     }
-    let cli = match Cli::try_parse_from(args) {
+    let cli = match parse(args) {
         Ok(c) => c,
         Err(e) => {
             let _ = e.print();
@@ -1640,16 +1652,34 @@ where
     }
 }
 
-/// Where the slash form begins: the first argument that is not `--db` with its value, when it starts with `/`. A `/`
-/// further on is an argument of the command before it (`search /api`), not a command (BUG-203).
+/// Reads the command line; the old forms written as plain words are left out of the help.
+fn parse(args: Vec<OsString>) -> std::result::Result<Cli, clap::Error> {
+    let mut command = old_forms::OLD_FORMS
+        .iter()
+        .map(|f| f.old)
+        .filter(|old| !old.starts_with('/'))
+        .fold(Cli::command(), |c, old| {
+            c.mut_subcommand(old, |s| s.hide(true))
+        });
+    let mut found = command.try_get_matches_from_mut(args)?;
+    Cli::from_arg_matches_mut(&mut found).map_err(|e| e.format(&mut command))
+}
+
+/// Where the slash form begins, when the command is one. A `/` further on is an argument of the command before it
+/// (`search /api`), not a command (BUG-203).
 fn slash_start(args: &[OsString]) -> Option<usize> {
+    command_start(args).filter(|i| args[*i].to_str().is_some_and(|a| a.starts_with('/')))
+}
+
+/// Where the command begins: the first argument that is not `--db` with its value.
+fn command_start(args: &[OsString]) -> Option<usize> {
     let mut rest = args.iter().enumerate().skip(1);
     while let Some((i, arg)) = rest.next() {
         let arg = arg.to_str()?;
         if arg == "--db" {
             rest.next();
         } else if !arg.starts_with("--db=") {
-            return arg.starts_with('/').then_some(i);
+            return Some(i);
         }
     }
     None
@@ -1743,15 +1773,20 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
             ),
         }
     } else if parts == ["/organize", "duplicates"] {
-        out.push("duplicates".into());
+        out.extend(["organize".into(), "duplicates".into()]);
     } else if parts == ["/organize", "status"] {
-        out.extend(["states".into(), "--json".into()]);
+        out.extend(["organize".into(), "states".into(), "--json".into()]);
     } else if parts == ["/organize", "plan"] {
         let idx = open_index(&db)?;
         let dest = idx
             .setting("destination")?
             .context("no hay destino configurado (sounding setting destination <ruta>)")?;
-        out.extend(["plan".into(), "--dest".into(), dest.into()]);
+        out.extend([
+            "organize".into(),
+            "plan".into(),
+            "--dest".into(),
+            dest.into(),
+        ]);
     } else if parts.len() == 2 && parts[0] == "/worktrees" {
         let idx = open_index(&db)?;
         let repo = resolve_repo_name(&idx, &parts[1])?;
@@ -2910,333 +2945,337 @@ fn execute(cli: Cli) -> Result<()> {
                 println!("conservado  {}  {}", refused.what, refused.reason);
             }
         }
-        Cmd::Duplicates { json } => {
-            print!("{}", duplicates_output(&idx, json)?);
-            if json {
-                println!();
+        Cmd::Organize { cmd } | Cmd::Organizing(cmd) => match cmd {
+            OrganizeCmd::Duplicates { json } => {
+                print!("{}", duplicates_output(&idx, json)?);
+                if json {
+                    println!();
+                }
             }
-        }
-        Cmd::Plan { dest, under, json } => {
-            let plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&plan)?);
-            } else {
-                print!("{}", render_plan(&plan));
-            }
-            if plan.refused.is_some() {
-                anyhow::bail!("el destino no es aceptable");
-            }
-        }
-        Cmd::Join {
-            target,
-            sources,
-            apply,
-            json,
-        } => {
-            let plan = organize::join(&idx, &target, &sources)?;
-            if let Some(why) = &plan.refused {
-                anyhow::bail!("{why}");
-            }
-            if !apply {
+            OrganizeCmd::Plan { dest, under, json } => {
+                let plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&plan)?);
                 } else {
                     print!("{}", render_plan(&plan));
                 }
-            } else {
-                let outcome = organize::apply(&idx, &plan, None, &mut |event| {
-                    if let organize::Event::Step { step, skipped, .. } = event {
-                        println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
-                    }
-                    organize::ControlFlow::Continue(())
-                })?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&outcome)?);
-                } else {
-                    for p in &outcome.projects {
-                        println!(
-                            "{} {:?}: {} refs escritas, {} ya estaban{}",
-                            p.key,
-                            p.status,
-                            p.refs_written,
-                            p.refs_present,
-                            p.error
-                                .as_deref()
-                                .map(|e| format!("; error: {e}"))
-                                .unwrap_or_default()
-                        );
-                        for c in &p.conflicts {
-                            println!("  {c}");
-                        }
-                        for note in &p.notes {
-                            println!("  {note}");
-                        }
-                    }
-                }
-                if outcome
-                    .projects
-                    .iter()
-                    .any(|p| p.status == organize::ProjectStatus::Failed)
-                {
-                    anyhow::bail!("la unión falló");
+                if plan.refused.is_some() {
+                    anyhow::bail!("el destino no es aceptable");
                 }
             }
-        }
-        Cmd::Release { folder, dest, json } => {
-            let plan = organize::plan_under(&idx, &dest, &folder)?;
-            if let Some(why) = &plan.refused {
-                anyhow::bail!("el destino no es aceptable: {why}");
-            }
-            let rel = organize::release(&idx, &plan, &folder)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&rel)?);
-            } else {
-                print!("{}", render_release(&rel));
-            }
-        }
-        Cmd::Keep {
-            folder,
-            dest,
-            delete,
-            fate,
-            json,
-        } => {
-            if let Some(f) = &fate
-                && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
-            {
-                anyhow::bail!("--fate no es un veredicto: {f} (se queda, espera, se va, borrado)");
-            }
-            check_fate_with_delete(fate.as_deref(), delete)?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-            let k = organize::keep(&idx, &folder, &dest, now, delete)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&k)?);
-            } else {
-                print!("{}", render_keep(&k, fate.as_deref()));
-            }
-        }
-        Cmd::Intake {
-            folder,
-            dest,
-            delete,
-        } => {
-            let roots = git::discover(&folder, 32)?;
-            let taken = organize::intake(&folder, &dest, &roots, delete)?;
-            let rows = idx.repositories()?;
-            let mut seen = ScanOutcome::default();
-            let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
-            for t in &taken.repos {
-                *counts.entry(t.outcome.as_str()).or_default() += 1;
-                if t.outcome == organize::Carried::Kept {
-                    continue;
+            OrganizeCmd::Join {
+                target,
+                sources,
+                apply,
+                json,
+            } => {
+                let plan = organize::join(&idx, &target, &sources)?;
+                if let Some(why) = &plan.refused {
+                    anyhow::bail!("{why}");
                 }
-                // the copy is indexed where it landed; a deleted source leaves the index
-                for r in git::discover(Path::new(&t.staged), 32).unwrap_or_default() {
-                    store_read(
-                        &mut idx,
-                        &r,
-                        &read_repo(&r, git::ScanLimits::default()),
-                        &mut seen,
-                    )?;
-                }
-                for gone in settle_source_rows(&idx, &rows, &t.root, t.outcome, delete)? {
-                    if t.outcome == organize::Carried::Copied {
-                        println!("{}", pruned_line(&gone));
-                    }
-                }
-            }
-            println!(
-                "{}: {} repositorios hacia {}",
-                taken.folder,
-                taken.repos.len(),
-                taken.intake
-            );
-            for (outcome, n) in &counts {
-                println!("  {outcome:<14} {n}");
-            }
-            for t in &taken.repos {
-                println!(
-                    "{} [{}] {} archivos, {} -> {}{}",
-                    t.root,
-                    t.outcome.as_str(),
-                    t.files,
-                    human_bytes(t.bytes),
-                    t.staged,
-                    if t.why.is_empty() {
-                        String::new()
+                if !apply {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&plan)?);
                     } else {
-                        format!("; {}", t.why.join("; "))
+                        print!("{}", render_plan(&plan));
                     }
-                );
-            }
-        }
-        Cmd::Move {
-            folder,
-            dest,
-            delete,
-            fate,
-        } => {
-            if let Some(f) = &fate
-                && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
-            {
-                anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
-            }
-            check_fate_with_delete(fate.as_deref(), delete)?;
-            let home = newproject::home(&db, None).ok();
-            let plan = organize::plan_into_home_progress(
-                &idx,
-                &dest,
-                &folder,
-                home.as_deref(),
-                &mut plan_progress_printer(),
-            )?;
-            if let Some(why) = &plan.refused {
-                anyhow::bail!("el destino no es aceptable: {why}");
-            }
-            println!(
-                "trayendo {} proyectos a {}",
-                plan.items.len(),
-                dest.display()
-            );
-            let outcome = organize::apply_part(&idx, &plan, None, "1/1", &mut |event| {
-                if let organize::Event::Project { key } = event {
-                    println!("proyecto {key}");
-                }
-                organize::ControlFlow::Continue(())
-            })?;
-            for p in outcome.projects.iter().filter(|p| p.error.is_some()) {
-                println!(
-                    "  ERROR {}: {}",
-                    p.key,
-                    p.error.as_deref().unwrap_or_default()
-                );
-            }
-            // the targets as they are now, so the judgment finds what was just brought
-            let mut seen = ScanOutcome::default();
-            for item in &plan.items {
-                if let Some(t) = item.target.as_deref().map(Path::new)
-                    && t.exists()
-                {
-                    store_read(
-                        &mut idx,
-                        t,
-                        &read_repo(t, git::ScanLimits::default()),
-                        &mut seen,
-                    )?;
-                }
-            }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-            let k = organize::moving_out(&idx, &folder, &dest, now, delete)?;
-            print!("{}", render_keep(&k, fate.as_deref()));
-        }
-        Cmd::Map {
-            folder,
-            dest,
-            all,
-            json,
-        } => {
-            let s =
-                git::survey(&folder).with_context(|| format!("listing {}", folder.display()))?;
-            let Some(dest) = dest else {
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&s)?);
                 } else {
-                    print!("{}", render_survey(&s));
-                }
-                return Ok(());
-            };
-            let plan = organize::plan_under(&idx, &dest, &folder)?;
-            if let Some(why) = &plan.refused {
-                anyhow::bail!("el destino no es aceptable: {why}");
-            }
-            let m = organize::map(&idx, &plan, &folder)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"contents": s, "repositories": m})
-                    )?
-                );
-            } else {
-                print!("{}{}", render_survey(&s), render_map(&m, all));
-            }
-        }
-        Cmd::Apply {
-            dest,
-            only,
-            under,
-            shard,
-        } => {
-            let mut plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
-            let (part, parts) = shard.unwrap_or((0, 1));
-            if parts > 1 {
-                plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
-            }
-            let label = format!("{}/{parts}", part + 1);
-            let outcome =
-                organize::apply_part(&idx, &plan, only.as_deref(), &label, &mut |event| {
-                    match event {
-                        organize::Event::Project { key } => println!("proyecto {key}"),
-                        organize::Event::Step { step, skipped, .. } => {
+                    let outcome = organize::apply(&idx, &plan, None, &mut |event| {
+                        if let organize::Event::Step { step, skipped, .. } = event {
                             println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
                         }
+                        organize::ControlFlow::Continue(())
+                    })?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&outcome)?);
+                    } else {
+                        for p in &outcome.projects {
+                            println!(
+                                "{} {:?}: {} refs escritas, {} ya estaban{}",
+                                p.key,
+                                p.status,
+                                p.refs_written,
+                                p.refs_present,
+                                p.error
+                                    .as_deref()
+                                    .map(|e| format!("; error: {e}"))
+                                    .unwrap_or_default()
+                            );
+                            for c in &p.conflicts {
+                                println!("  {c}");
+                            }
+                            for note in &p.notes {
+                                println!("  {note}");
+                            }
+                        }
+                    }
+                    if outcome
+                        .projects
+                        .iter()
+                        .any(|p| p.status == organize::ProjectStatus::Failed)
+                    {
+                        anyhow::bail!("la unión falló");
+                    }
+                }
+            }
+            OrganizeCmd::Release { folder, dest, json } => {
+                let plan = organize::plan_under(&idx, &dest, &folder)?;
+                if let Some(why) = &plan.refused {
+                    anyhow::bail!("el destino no es aceptable: {why}");
+                }
+                let rel = organize::release(&idx, &plan, &folder)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rel)?);
+                } else {
+                    print!("{}", render_release(&rel));
+                }
+            }
+            OrganizeCmd::Keep {
+                folder,
+                dest,
+                delete,
+                fate,
+                json,
+            } => {
+                if let Some(f) = &fate
+                    && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
+                {
+                    anyhow::bail!(
+                        "--fate no es un veredicto: {f} (se queda, espera, se va, borrado)"
+                    );
+                }
+                check_fate_with_delete(fate.as_deref(), delete)?;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                let k = organize::keep(&idx, &folder, &dest, now, delete)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&k)?);
+                } else {
+                    print!("{}", render_keep(&k, fate.as_deref()));
+                }
+            }
+            OrganizeCmd::Intake {
+                folder,
+                dest,
+                delete,
+            } => {
+                let roots = git::discover(&folder, 32)?;
+                let taken = organize::intake(&folder, &dest, &roots, delete)?;
+                let rows = idx.repositories()?;
+                let mut seen = ScanOutcome::default();
+                let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+                for t in &taken.repos {
+                    *counts.entry(t.outcome.as_str()).or_default() += 1;
+                    if t.outcome == organize::Carried::Kept {
+                        continue;
+                    }
+                    // the copy is indexed where it landed; a deleted source leaves the index
+                    for r in git::discover(Path::new(&t.staged), 32).unwrap_or_default() {
+                        store_read(
+                            &mut idx,
+                            &r,
+                            &read_repo(&r, git::ScanLimits::default()),
+                            &mut seen,
+                        )?;
+                    }
+                    for gone in settle_source_rows(&idx, &rows, &t.root, t.outcome, delete)? {
+                        if t.outcome == organize::Carried::Copied {
+                            println!("{}", pruned_line(&gone));
+                        }
+                    }
+                }
+                println!(
+                    "{}: {} repositorios hacia {}",
+                    taken.folder,
+                    taken.repos.len(),
+                    taken.intake
+                );
+                for (outcome, n) in &counts {
+                    println!("  {outcome:<14} {n}");
+                }
+                for t in &taken.repos {
+                    println!(
+                        "{} [{}] {} archivos, {} -> {}{}",
+                        t.root,
+                        t.outcome.as_str(),
+                        t.files,
+                        human_bytes(t.bytes),
+                        t.staged,
+                        if t.why.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; {}", t.why.join("; "))
+                        }
+                    );
+                }
+            }
+            OrganizeCmd::Move {
+                folder,
+                dest,
+                delete,
+                fate,
+            } => {
+                if let Some(f) = &fate
+                    && !organize::Fate::ALL.iter().any(|v| v.as_str() == f)
+                {
+                    anyhow::bail!("--fate no es un veredicto: {f} (espera, se va, borrado)");
+                }
+                check_fate_with_delete(fate.as_deref(), delete)?;
+                let home = newproject::home(&db, None).ok();
+                let plan = organize::plan_into_home_progress(
+                    &idx,
+                    &dest,
+                    &folder,
+                    home.as_deref(),
+                    &mut plan_progress_printer(),
+                )?;
+                if let Some(why) = &plan.refused {
+                    anyhow::bail!("el destino no es aceptable: {why}");
+                }
+                println!(
+                    "trayendo {} proyectos a {}",
+                    plan.items.len(),
+                    dest.display()
+                );
+                let outcome = organize::apply_part(&idx, &plan, None, "1/1", &mut |event| {
+                    if let organize::Event::Project { key } = event {
+                        println!("proyecto {key}");
                     }
                     organize::ControlFlow::Continue(())
                 })?;
-            let mut failed = 0;
-            for p in &outcome.projects {
-                println!(
-                    "{:?} {}  pasos {}+{} refs {} creadas, {} ya estaban, {} verificadas",
-                    p.status,
-                    p.key,
-                    p.steps_done,
-                    p.steps_skipped,
-                    p.refs_written,
-                    p.refs_present,
-                    p.refs_verified
-                );
-                for c in &p.conflicts {
-                    println!("  conflicto: {c}");
+                for p in outcome.projects.iter().filter(|p| p.error.is_some()) {
+                    println!(
+                        "  ERROR {}: {}",
+                        p.key,
+                        p.error.as_deref().unwrap_or_default()
+                    );
                 }
-                for note in &p.notes {
-                    println!("  {note}");
+                // the targets as they are now, so the judgment finds what was just brought
+                let mut seen = ScanOutcome::default();
+                for item in &plan.items {
+                    if let Some(t) = item.target.as_deref().map(Path::new)
+                        && t.exists()
+                    {
+                        store_read(
+                            &mut idx,
+                            t,
+                            &read_repo(t, git::ScanLimits::default()),
+                            &mut seen,
+                        )?;
+                    }
                 }
-                if let Some(e) = &p.error {
-                    failed += 1;
-                    println!("  ERROR: {e}");
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+                let k = organize::moving_out(&idx, &folder, &dest, now, delete)?;
+                print!("{}", render_keep(&k, fate.as_deref()));
+            }
+            OrganizeCmd::Map {
+                folder,
+                dest,
+                all,
+                json,
+            } => {
+                let s = git::survey(&folder)
+                    .with_context(|| format!("listing {}", folder.display()))?;
+                let Some(dest) = dest else {
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&s)?);
+                    } else {
+                        print!("{}", render_survey(&s));
+                    }
+                    return Ok(());
+                };
+                let plan = organize::plan_under(&idx, &dest, &folder)?;
+                if let Some(why) = &plan.refused {
+                    anyhow::bail!("el destino no es aceptable: {why}");
+                }
+                let m = organize::map(&idx, &plan, &folder)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({"contents": s, "repositories": m})
+                        )?
+                    );
+                } else {
+                    print!("{}{}", render_survey(&s), render_map(&m, all));
                 }
             }
-            if failed > 0 {
-                anyhow::bail!("{failed} proyectos fallaron");
-            }
-        }
-        Cmd::States { path, json } => {
-            if let Some(line) = path
-                .as_deref()
-                .map(|p| missing_folder_answer(&idx, p))
-                .transpose()?
-                .flatten()
-            {
-                anyhow::bail!(line);
-            }
-            let path = path.map(|p| p.to_string_lossy().into_owned());
-            let states = organize::states(&idx, path.as_deref())?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&states)?);
-            } else {
-                println!(
-                    "{} indexados, {} sin poder leer",
-                    states.indexed, states.unreadable
-                );
-                for (category, n) in &states.counts {
-                    println!("{category:<24} {n}");
+            OrganizeCmd::Apply {
+                dest,
+                only,
+                under,
+                shard,
+            } => {
+                let mut plan = plan_saying_progress(&idx, &dest, under.as_deref())?;
+                let (part, parts) = shard.unwrap_or((0, 1));
+                if parts > 1 {
+                    plan = organize::split(&plan, parts).swap_remove(usize::try_from(part)?);
+                }
+                let label = format!("{}/{parts}", part + 1);
+                let outcome =
+                    organize::apply_part(&idx, &plan, only.as_deref(), &label, &mut |event| {
+                        match event {
+                            organize::Event::Project { key } => println!("proyecto {key}"),
+                            organize::Event::Step { step, skipped, .. } => {
+                                println!("  {} {step}", if *skipped { "ya hecho" } else { "paso" });
+                            }
+                        }
+                        organize::ControlFlow::Continue(())
+                    })?;
+                let mut failed = 0;
+                for p in &outcome.projects {
+                    println!(
+                        "{:?} {}  pasos {}+{} refs {} creadas, {} ya estaban, {} verificadas",
+                        p.status,
+                        p.key,
+                        p.steps_done,
+                        p.steps_skipped,
+                        p.refs_written,
+                        p.refs_present,
+                        p.refs_verified
+                    );
+                    for c in &p.conflicts {
+                        println!("  conflicto: {c}");
+                    }
+                    for note in &p.notes {
+                        println!("  {note}");
+                    }
+                    if let Some(e) = &p.error {
+                        failed += 1;
+                        println!("  ERROR: {e}");
+                    }
+                }
+                if failed > 0 {
+                    anyhow::bail!("{failed} proyectos fallaron");
                 }
             }
-        }
+            OrganizeCmd::States { path, json } => {
+                if let Some(line) = path
+                    .as_deref()
+                    .map(|p| missing_folder_answer(&idx, p))
+                    .transpose()?
+                    .flatten()
+                {
+                    anyhow::bail!(line);
+                }
+                let path = path.map(|p| p.to_string_lossy().into_owned());
+                let states = organize::states(&idx, path.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&states)?);
+                } else {
+                    println!(
+                        "{} indexados, {} sin poder leer",
+                        states.indexed, states.unreadable
+                    );
+                    for (category, n) in &states.counts {
+                        println!("{category:<24} {n}");
+                    }
+                }
+            }
+        },
         Cmd::Log {
             repo,
             limit,
@@ -3624,13 +3663,18 @@ mod tests {
     #[test]
     fn a_relative_folder_is_read_as_its_absolute_path() {
         let here = std::env::current_dir().expect("cwd");
-        let Cmd::Keep { folder, dest, .. } = parsed(&["sounding", "keep", "a", "--dest", "b"])
+        let Cmd::Organize {
+            cmd: OrganizeCmd::Keep { folder, dest, .. },
+        } = parsed(&["sounding", "organize", "keep", "a", "--dest", "b"])
         else {
             panic!("keep")
         };
         assert_eq!((folder, dest), (here.join("a"), here.join("b")));
-        let Cmd::Plan { dest, under, .. } =
-            parsed(&["sounding", "plan", "--dest", "b", "--under", "c"])
+        let Cmd::Organize {
+            cmd: OrganizeCmd::Plan { dest, under, .. },
+        } = parsed(&[
+            "sounding", "organize", "plan", "--dest", "b", "--under", "c",
+        ])
         else {
             panic!("plan")
         };
@@ -3644,11 +3688,42 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         for text in [typed.clone(), typed.replace('\\', "/")] {
-            let Cmd::Apply { dest, .. } = parsed(&["sounding", "apply", "--dest", &text]) else {
+            let Cmd::Organizing(OrganizeCmd::Apply { dest, .. }) =
+                parsed(&["sounding", "apply", "--dest", &text])
+            else {
                 panic!("apply")
             };
             assert_eq!(dest.as_os_str(), OsString::from(&text).as_os_str());
         }
+    }
+
+    #[test]
+    fn a_command_of_organizar_at_the_root_is_the_old_form_of_the_same_one() {
+        let args = |a: &[&str]| -> Vec<OsString> { a.iter().map(|s| OsString::from(*s)).collect() };
+        let words = |form: &old_forms::OldForm| !form.old.starts_with('/');
+        let help = parse(args(&["sounding", "--help"]))
+            .err()
+            .expect("help")
+            .to_string();
+        for form in old_forms::OLD_FORMS.iter().filter(|f| words(f)) {
+            assert_eq!(form.new, format!("organize {}", form.old));
+            let typed = args(&["sounding", "--db", "x", form.old, "--help"]);
+            let start = command_start(&typed).expect("a command");
+            let found = old_forms::find(&slash_words(&typed, start)).expect("in the table");
+            assert_eq!(found.old, form.old);
+            let old = parse(typed).err().expect("help").to_string();
+            let new = parse(args(&["sounding", "organize", form.old, "--help"]))
+                .err()
+                .expect("help");
+            let options = |s: &str| s.split_once("Options:").map(|(_, o)| o.to_owned());
+            assert!(options(&old).is_some());
+            assert_eq!(options(&old), options(&new.to_string()), "{}", form.old);
+            assert!(!help.contains(&format!("\n  {} ", form.old)), "{help}");
+        }
+        assert_eq!(old_forms::OLD_FORMS.iter().filter(|f| words(f)).count(), 10);
+        assert!(help.contains("\n  organize "), "{help}");
+        let now = args(&["sounding", "organize", "plan"]);
+        assert!(old_forms::find(&slash_words(&now, 1)).is_none());
     }
 
     #[test]
@@ -4327,7 +4402,7 @@ mod tests {
     }
 
     /// BUG-160 (a): an intake whose source could not be removed (`Copied` with `--delete`) but was emptied leaves no
-    /// row under the source; one whose `.git` is still there keeps it. `settle_source_rows` is the step `Cmd::Intake`
+    /// row under the source; one whose `.git` is still there keeps it. `settle_source_rows` is the step `OrganizeCmd::Intake`
     /// runs per source with the outcome, so the test hands it `Copied` without needing a locked folder.
     #[test]
     fn an_intake_that_could_not_remove_an_emptied_source_drops_its_row_and_keeps_one_with_git() {

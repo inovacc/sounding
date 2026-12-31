@@ -24,6 +24,16 @@ const fn slash(old: &'static str, new: &'static str) -> OldForm {
     }
 }
 
+/// A command of Organizar as it was written at the root.
+const fn root(old: &'static str, new: &'static str) -> OldForm {
+    OldForm {
+        old,
+        new,
+        since: "2026-12-31",
+        removed_not_before: "2027-01-31",
+    }
+}
+
 /// Every old form. The first that matches is the one named, so a literal word goes before a `<…>`.
 pub(crate) const OLD_FORMS: &[OldForm] = &[
     slash("/repos", "repos"),
@@ -35,15 +45,25 @@ pub(crate) const OLD_FORMS: &[OldForm] = &[
     slash("/repo files <nombre>", "files <ruta>"),
     slash("/repo diff <nombre>", "diff <ruta> <commit más reciente>"),
     slash("/repo search <texto…>", "search <texto>"),
-    slash("/organize duplicates", "duplicates"),
-    slash("/organize status", "states --json"),
-    slash("/organize plan", "plan --dest <destino>"),
+    slash("/organize duplicates", "organize duplicates"),
+    slash("/organize status", "organize states --json"),
+    slash("/organize plan", "organize plan --dest <destino>"),
     slash("/worktrees <repo>", "worktrees --repo <repo>"),
     slash(
         "/worktree create <repo> <nombre>",
         "feature <nombre> --repo <repo>",
     ),
     slash("/worktree remove <nombre>", "remove-worktree <nombre>"),
+    root("duplicates", "organize duplicates"),
+    root("plan", "organize plan"),
+    root("join", "organize join"),
+    root("release", "organize release"),
+    root("keep", "organize keep"),
+    root("intake", "organize intake"),
+    root("move", "organize move"),
+    root("map", "organize map"),
+    root("apply", "organize apply"),
+    root("states", "organize states"),
 ];
 
 impl OldForm {

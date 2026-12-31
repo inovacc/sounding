@@ -1733,7 +1733,7 @@ fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
     Ok(stats)
 }
 
-/// The tree of the work in `src`'s working tree (`workdir`) laid over `head_tree`: what `sounding join` commits as a
+/// The tree of the work in `src`'s working tree (`workdir`) laid over `head_tree`: what `sounding organize join` commits as a
 /// `wip` branch. Blobs and trees are written into `dst`, each blob made by `blob` (`join`: `dst.blob_path`, the file's bytes as they are, since `dst` is not the copy); `keep` passes a handle whose object database has an in-memory
 /// backend first, so that judging a copy writes nothing. Also returns how many files were changed or added.
 pub(crate) fn wip_tree(

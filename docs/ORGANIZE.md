@@ -2,7 +2,7 @@
 <!-- rev:021 (RFC 3339) 2026-12-31T13:14:25Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
-and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
+and `sounding organize duplicates`), slice 2 (`sounding organize plan`, `organize::plan`) and slice 3 (`sounding organize apply`, `organize::apply`)
 are built since 2026-11-12; the window (slice 4) is missing. Two operator decisions (2026-11-12) amend the original text:
 no underscore-prefixed folder in the destination (R-1, R-2, R-11) and one SQLite file for all metadata (R-12, R-19, R-20).
 The slice plan is in [`plans/2026-11-01-organize.md`](plans/2026-11-01-organize.md); the decision that allows writing into
@@ -115,7 +115,7 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   the source (§3.8). The destination is registered in the index on apply (R-20).
   **Amendment (2026-11-15, design `docs/designs/2026-11-15-destination-and-repo.md`):** a source inside the destination
   is never accepted (`release::source_allowed`, checked by `plan_into` before anything is planned and again by
-  `keep`/`move`); a leftover folder of an older layout is carried first with `sounding intake` into the intake, which
+  `keep`/`move`); a leftover folder of an older layout is carried first with `sounding organize intake` into the intake, which
   lies beside the destination. Only a repository in its place, exactly `<destination>\<org>\<repo>` with `org` starting
   with a letter or digit (`release::canonical`), holds a source for `keep` and `move`: never the source itself, the
   intake or a leftover folder.
@@ -245,7 +245,7 @@ grouping keeps apart (another `origin`, another root commit) are joined by the p
 local branches as `copia/<slug>/<branch>`, its stashes and its uncommitted work, under the same rules as a project copy
 (3.5). What the destination already has is not brought, its branches are not touched, and no tag is written (a commit only a tag reaches comes as `copia/<slug>/tag/<tag>`). A
 source outside the index, or a destination that does not open, refuses the plan. `apply` writes it like any
-`añadir ramas`: only into the destination. CLI: `sounding join <destination> <source>... [--apply] [--json]`.
+`añadir ramas`: only into the destination. CLI: `sounding organize join <destination> <source>... [--apply] [--json]`.
 
 ### 3.7 What it never does
 
@@ -259,18 +259,18 @@ source outside the index, or a destination that does not open, refuses the plan.
 |---|---|---|
 | Index | columns `origin`, `origin_key`, `root_commit`, `dirty_count`, `dirty_hash`, `stash_count`, `nested_in` in `repositories` and the table `stashes` (a new migration in `MIGRATIONS`, `crates/index/src/lib.rs`); `dirty_count` and `stash_count` are null until a scan of this version reads them: null is unknown, never zero | 1 |
 | Index | tables for the application journal and for the destination registered as Sounding's own (R-19, R-20) | 3 |
-| CLI | `sounding duplicates [--json]`: groups with copies, contribution and verdict | 1 |
+| CLI | `sounding organize duplicates [--json]`: groups with copies, contribution and verdict | 1 |
 | CLI | `sounding organize --dest <folder> [--root <root>...] [--canonical <project>=<path>] [--json]`: prints the plan, writes nothing | 2 |
 | CLI | `sounding organize --dest <folder> --apply`: runs the plan and writes the report | 3 |
 | Window | **Organizar** tab: the plan as a table per project, destination and canonical selectors, an **Aplicar** (apply) button whose confirmation repeats what will be written and what is never deleted; progress per repository | 4 |
 | MCP | `list_duplicates` (read-only) and `organize_plan` (read-only) for agents and Lumi; `organize_apply` is **not** exposed to agents | 4 |
-| CLI | `sounding plan --dest <folder> [--under <folder>] [--json]` (read-only) and `sounding apply --dest <folder> [--only <org>/<repo>] [--under <folder>]` (writes only under the destination); `--under` keeps the projects with a repository under that folder, each with all its copies (`organize::scoped`, 2026-11-14) | 2, 3 |
+| CLI | `sounding organize plan --dest <folder> [--under <folder>] [--json]` (read-only) and `sounding organize apply --dest <folder> [--only <org>/<repo>] [--under <folder>]` (writes only under the destination); `--under` keeps the projects with a repository under that folder, each with all its copies (`organize::scoped`, 2026-11-14) | 2, 3 |
 | Lumi | `organize_plan(dest)` (read-only) and `organize_apply(dest, only?)` (`Gated`: an active PIN and the person's permission), `crates/app/src/organize_tools.rs` | 2, 3 |
 | Lumi | read-only tools `add_folder(path, depth?)` (discovers and indexes with the code of `sounding scan`), `duplicates_report()` and `repository_states(path?)`; `crates/app/src/organize_tools.rs` | 1 |
 | Index | the column `linked_worktree` and the table `unreadable_repositories` (a new migration): a folder with `.git` that could not be opened is recorded with its state (`empty`, `partial_recoverable`: history recoverable if there are objects, `broken_refs`, `broken_gitfile`, `broken_lock`) instead of being discarded; `git::diagnose` classifies it | 1 |
-| CLI and Lumi | `sounding release <folder> --dest <destination> [--json]` and `organize_release(folder, dest)` (read-only): whether the folder can be released and what holds it (3.9) | 9 |
-| CLI | `sounding map <folder> --dest <destination> [--all] [--json]` (read-only, operator 2026-11-14: "Mapea el disco B"): every repository under the folder, a whole disk too, against the place the plan gives it, counted per top-level folder as `en su sitio` (in its place), `fuera, ya está en su sitio` (elsewhere, its place holds all of it: a leftover copy), `fuera, por traer` (elsewhere, still to bring), `anidado` (nested) or `sin sitio` (no place); `organize::map`, which judges each repository the way release does (3.9) | 9 |
-| CLI | `sounding states [path] [--json]`: the index's repositories by state (with origin, without origin with commits, without commits, linked worktree) and the unreadable folders by state | 1 |
+| CLI and Lumi | `sounding organize release <folder> --dest <destination> [--json]` and `organize_release(folder, dest)` (read-only): whether the folder can be released and what holds it (3.9) | 9 |
+| CLI | `sounding organize map <folder> --dest <destination> [--all] [--json]` (read-only, operator 2026-11-14: "Mapea el disco B"): every repository under the folder, a whole disk too, against the place the plan gives it, counted per top-level folder as `en su sitio` (in its place), `fuera, ya está en su sitio` (elsewhere, its place holds all of it: a leftover copy), `fuera, por traer` (elsewhere, still to bring), `anidado` (nested) or `sin sitio` (no place); `organize::map`, which judges each repository the way release does (3.9) | 9 |
+| CLI | `sounding organize states [path] [--json]`: the index's repositories by state (with origin, without origin with commits, without commits, linked worktree) and the unreadable folders by state | 1 |
 | Scan | `sounding scan <disk>` has no depth limit by default (`--depth 0`, the default since 2026-11-14, `crates/cli/src/lib.rs`). It skips `$RECYCLE.BIN`, `System Volume Information`, `node_modules`, `target`, `.stversions` and `Trash` (the `SKIPPED_DIRS` table, the only one; a gitfile pointing at a missing gitdir is not skipped: it is recorded as `broken_gitfile` and not imported). It searches inside every repository it finds, its submodules included (`discover`, `crates/git/src/lib.rs`); whether a repository found inside another is nested is decided by the parent's index (`git::tracks`, R-3) | 1 |
 
 ## 5. JSON format of `duplicates` and `organize` (the contract for the UI and the agents)

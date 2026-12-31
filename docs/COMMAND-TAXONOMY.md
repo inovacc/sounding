@@ -1,5 +1,6 @@
 # Command names
-<!-- rev:001 (RFC 3339) 2026-12-24T13:02:29Z -->
+<!-- rev:002 (RFC 3339) 2026-12-31T19:50:18Z
+ -->
 
 How the commands of `sounding` are named, and the old names that still work.
 
@@ -33,9 +34,19 @@ commands ([`README.md`](../README.md)), and they do not change.
 | `sounding /repo files <nombre>` | `sounding files <ruta>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo diff <nombre>` | `sounding diff <ruta> <commit más reciente>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo search <texto…>` | `sounding search <texto>` | 2026-12-24 | 2027-01-24 |
-| `sounding /organize duplicates` | `sounding duplicates` | 2026-12-24 | 2027-01-24 |
-| `sounding /organize status` | `sounding states --json` | 2026-12-24 | 2027-01-24 |
-| `sounding /organize plan` | `sounding plan --dest <destino>` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize duplicates` | `sounding organize duplicates` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize status` | `sounding organize states --json` | 2026-12-24 | 2027-01-24 |
+| `sounding /organize plan` | `sounding organize plan --dest <destino>` | 2026-12-24 | 2027-01-24 |
 | `sounding /worktrees <repo>` | `sounding worktrees --repo <repo>` | 2026-12-24 | 2027-01-24 |
 | `sounding /worktree create <repo> <nombre>` | `sounding feature <nombre> --repo <repo>` | 2026-12-24 | 2027-01-24 |
 | `sounding /worktree remove <nombre>` | `sounding remove-worktree <nombre>` | 2026-12-24 | 2027-01-24 |
+| `sounding duplicates` | `sounding organize duplicates` | 2026-12-31 | 2027-01-31 |
+| `sounding plan` | `sounding organize plan` | 2026-12-31 | 2027-01-31 |
+| `sounding join` | `sounding organize join` | 2026-12-31 | 2027-01-31 |
+| `sounding release` | `sounding organize release` | 2026-12-31 | 2027-01-31 |
+| `sounding keep` | `sounding organize keep` | 2026-12-31 | 2027-01-31 |
+| `sounding intake` | `sounding organize intake` | 2026-12-31 | 2027-01-31 |
+| `sounding move` | `sounding organize move` | 2026-12-31 | 2027-01-31 |
+| `sounding map` | `sounding organize map` | 2026-12-31 | 2027-01-31 |
+| `sounding apply` | `sounding organize apply` | 2026-12-31 | 2027-01-31 |
+| `sounding states` | `sounding organize states` | 2026-12-31 | 2027-01-31 |
