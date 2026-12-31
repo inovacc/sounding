@@ -3718,6 +3718,10 @@ fn a_commit_only_a_tag_reaches_comes_to_an_existing_target_as_a_branch() {
     assert_eq!(names.len(), 2, "{p:#?}");
     assert!(names[0].starts_with("copia/") && names[0].ends_with("/tag/v1"));
     assert!(names[1].starts_with("copia/") && names[1].ends_with("/tag/v2"));
+    // the tag moves between the plan and the apply: the planned commit comes, no other name leads to it now
+    let meanwhile = unnamed_commit(&r, "meanwhile");
+    r.reference("refs/tags/v1", meanwhile, true, "t")
+        .expect("tag");
     let out = apply(&idx, &p, None, &mut no_events).expect("apply");
     assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
     for (name, commit) in names.iter().zip([light, annotated]) {
@@ -3728,6 +3732,8 @@ fn a_commit_only_a_tag_reaches_comes_to_an_existing_target_as_a_branch() {
         assert_eq!(got, Some(commit), "{name}");
     }
     assert_eq!(tag_refs(&t), tags_before, "no tag is written");
+
+    r.reference("refs/tags/v1", light, true, "t").expect("tag");
 
     let again = plan(&idx, &dest).expect("plan");
     assert_eq!(again.items[0].action, Action::Present, "{again:#?}");

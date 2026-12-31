@@ -1174,6 +1174,18 @@ fn head_commit(src: &Repository, planned: Oid) -> Result<Oid, git2::Error> {
     Ok(planned)
 }
 
+/// The commit a branch add brings: the source is read again, so a branch that moved on since the plan gives its newer
+/// commit. A tag gives the planned commit: one that moved no longer leads to it, and nothing else would bring it.
+fn branch_commit(src: &Repository, name: &str, planned: Option<&str>) -> Result<Oid, git2::Error> {
+    let object = match planned {
+        Some(oid) if name.starts_with("refs/tags/") => {
+            src.find_object(Oid::from_str(oid)?, None)?
+        }
+        _ => return Ok(src.find_reference(name)?.peel(ObjectType::Commit)?.id()),
+    };
+    Ok(object.peel(ObjectType::Commit)?.id())
+}
+
 /// Branches, stashes and a detached `HEAD` of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
@@ -1195,15 +1207,12 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
     let mut broken_refs: Vec<String> = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+            (AddKind::Branch | AddKind::Advance, Some(r), planned) => {
                 // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
-                match src
-                    .find_reference(r)
-                    .and_then(|x| x.peel(ObjectType::Commit))
-                {
-                    Ok(c) => {
-                        source_of.push((c.id(), r.clone()));
-                        c.id()
+                match branch_commit(&src, r, planned.as_deref()) {
+                    Ok(oid) => {
+                        source_of.push((oid, r.clone()));
+                        oid
                     }
                     Err(e) => {
                         unreadable.push(format!(
@@ -1420,13 +1429,10 @@ fn import_refs_reftable(
     let mut unreadable = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+            (AddKind::Branch | AddKind::Advance, Some(r), planned) => {
                 // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
-                match src
-                    .find_reference(r)
-                    .and_then(|x| x.peel(ObjectType::Commit))
-                {
-                    Ok(c) => c.id(),
+                match branch_commit(src, r, planned.as_deref()) {
+                    Ok(oid) => oid,
                     Err(e) => {
                         unreadable.push(format!(
                             "{r}: no se puede leer en la fuente ({e}); no se trae"
