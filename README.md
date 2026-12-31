@@ -22,7 +22,7 @@ new terminal finds `sounding`; uninstalling takes that entry out and leaves the 
 `sounding shims install gh`, in an administrator's terminal, renames GitHub's `gh.exe` to `orig-gh.exe` and puts a copy
 of Sounding named `gh.exe` in Sounding's own folder. A new terminal's `gh` then runs the original with the arguments as
 typed and gives back its output and exit code. Each call is noted in `%LOCALAPPDATA%\Sounding\passthrough.jsonl`: the
-command, the names of its options, the folder, who called, the exit code and the time; never a value. `sounding shims
+command, the names of its options, the folder, who called, the exit code and the time; never the value of an option or an argument. `sounding shims
 report` lists what was called most. Git's GitHub credentials that name `gh.exe` by its full path are pointed at the new
 name.
 

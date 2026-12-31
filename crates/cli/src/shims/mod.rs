@@ -273,11 +273,10 @@ fn install(tool: &str, original: Option<&Path>, place: &Place) -> Result<String>
     let pointed = match repoint_all(&place.configs, &shim.home, &shim.original) {
         Ok(n) => n,
         Err(e) => {
-            let _ = repoint_all(&place.configs, &shim.original, &shim.home);
             return match std::fs::rename(&shim.original, &shim.home) {
                 Ok(()) => {
                     undo();
-                    Err(e.context("no se cambió nada"))
+                    Err(e.context(format!("{} sigue como estaba", shim.home.display())))
                 }
                 Err(back) => Err(e.context(format!(
                     "{} quedó renombrado y no se pudo deshacer: {back}",
@@ -300,14 +299,24 @@ fn restore(tool: &str, place: &Place) -> Result<String> {
     let Some(shim) = Shim::read(&copy) else {
         bail!("{tool} no está instalado en {}", place.folder.display());
     };
-    if !shim.home.is_file() {
+    let renamed = !shim.home.is_file();
+    if renamed {
         if !shim.original.is_file() {
             bail!("falta {}; no se puede restaurar", shim.original.display());
         }
         std::fs::rename(&shim.original, &shim.home)
             .map_err(|e| explain(e, &format!("no se pudo restaurar {}", shim.home.display())))?;
     }
-    repoint_all(&place.configs, &shim.original, &shim.home)?;
+    if let Err(e) = repoint_all(&place.configs, &shim.original, &shim.home) {
+        // Git still names the renamed original: it has to be there
+        if renamed && let Err(back) = std::fs::rename(&shim.home, &shim.original) {
+            return Err(e.context(format!(
+                "Git busca sus credenciales en {}, que ya no está, y no se pudo deshacer: {back}",
+                shim.original.display()
+            )));
+        }
+        return Err(e.context(format!("no se restauró; {tool} sigue pasando por Sounding")));
+    }
     std::fs::remove_file(Shim::beside(&copy))
         .with_context(|| format!("no se pudo quitar {}", Shim::beside(&copy).display()))?;
     take_out(&copy)?;
@@ -386,12 +395,30 @@ fn take_out(copy: &Path) -> Result<()> {
     Ok(())
 }
 
+/// [`repoint`] in every file, or in none: when one fails, those already written get their content back.
 fn repoint_all(configs: &[PathBuf], from: &Path, to: &Path) -> Result<usize> {
+    let mut before = Vec::new();
+    for file in configs {
+        let content =
+            std::fs::read(file).with_context(|| format!("no se pudo leer {}", file.display()))?;
+        before.push((file, content));
+    }
     let mut n = 0usize;
     for file in configs {
-        n = n.saturating_add(
-            repoint(file, from, to).with_context(|| format!("en {}", file.display()))?,
-        );
+        match repoint(file, from, to) {
+            Ok(changed) => n = n.saturating_add(changed),
+            Err(e) => {
+                let mut e = e.context(format!("en {}", file.display()));
+                for (file, content) in &before {
+                    if std::fs::read(file).ok().as_ref() != Some(content)
+                        && let Err(back) = std::fs::write(file, content)
+                    {
+                        e = e.context(format!("{} quedó a medias: {back}", file.display()));
+                    }
+                }
+                return Err(e);
+            }
+        }
     }
     Ok(n)
 }
@@ -595,12 +622,41 @@ mod tests {
 
         // a configuration that cannot be read stops after the rename: it is undone
         std::fs::write(&e.place.configs[0], "[credential\n").expect("broken");
-        refused(&e, "no se cambió nada");
+        refused(&e, "sigue como estaba");
         assert!(!e.program.join("orig-gh.exe").exists());
 
         std::fs::write(e.place.copy("gh"), b"THEIRS").expect("theirs");
         assert!(install("gh", None, &e.place).is_err());
         assert_eq!(body(&e.place.copy("gh")), b"THEIRS");
+    }
+
+    #[test]
+    fn a_git_configuration_that_fails_leaves_the_others_and_the_original_as_they_were() {
+        let mut e = env("half");
+        let (gh, orig) = (e.program.join("gh.exe"), e.program.join("orig-gh.exe"));
+        let good = e.place.configs[0].clone();
+        let bad = e.root.join("second");
+        std::fs::write(&bad, "[credential\n").expect("broken");
+        e.place.configs.push(bad);
+
+        let config = body(&good);
+        assert!(install("gh", None, &e.place).is_err());
+        assert_eq!(body(&gh), b"REAL");
+        assert_eq!(
+            body(&good),
+            config,
+            "the first file was written and put back"
+        );
+
+        let bad = e.place.configs.pop().expect("second");
+        install("gh", None, &e.place).expect("install");
+        let config = body(&good);
+        e.place.configs.push(bad);
+        assert!(restore("gh", &e.place).is_err());
+        assert_eq!(body(&orig), b"REAL", "Git still names it");
+        assert!(!gh.exists());
+        assert_eq!(body(&good), config);
+        assert!(status("gh", &e.place).starts_with("pasa por Sounding"));
     }
 
     #[test]
