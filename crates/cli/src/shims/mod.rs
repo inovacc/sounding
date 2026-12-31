@@ -447,9 +447,39 @@ fn repoint(file: &Path, from: &Path, to: &Path) -> Result<usize> {
         }
     }
     for (name, old, new) in &changes {
-        config.set_multivar(name, &format!("^{}$", literal(old)), new)?;
+        set_among(&mut config, name, &format!("^{}$", literal(old)), new)?;
+    }
+    // read again from the disk: what Git will find there is what counts
+    let written = git2::Config::open(file)?;
+    for (name, _, new) in &changes {
+        let mut found = false;
+        let mut values = written.multivar(name, None)?;
+        while let Some(value) = values.next() {
+            found |= value?.value() == Some(new.as_str());
+        }
+        if !found {
+            bail!("{name} no quedó escrito como se esperaba");
+        }
     }
     Ok(changes.len())
+}
+
+/// Writes `value` over the values of `name` that match `which`. libgit2 1.9.7 escapes a value in `set_str` and not in
+/// `set_multivar` (`config_file.c`), so a Windows path went in as `C:\Program` and the file no longer parsed.
+fn set_among(config: &mut git2::Config, name: &str, which: &str, value: &str) -> Result<()> {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\u{8}' => escaped.push_str("\\b"),
+            c => escaped.push(c),
+        }
+    }
+    config.set_multivar(name, which, &escaped)?;
+    Ok(())
 }
 
 /// `text` with `from` changed to `to` once, found without ASCII case; `None` when it is not there.
@@ -501,15 +531,13 @@ mod tests {
         std::fs::write(&me, b"SOUNDING").expect("me");
         std::fs::write(program.join("gh.exe"), b"REAL").expect("gh");
         let config = root.join("gitconfig");
-        std::fs::write(&config, "[user]\n\tname = x\n").expect("config");
-        let mut c = git2::Config::open(&config).expect("config");
+        // as `gh auth login` leaves it: an empty value that clears the list, then its own
+        let shown = helper(&program.join("gh.exe")).replace('\\', "\\\\");
+        let mut text = "[user]\n\tname = x\n".to_owned();
         for host in ["https://github.com", "https://gist.github.com"] {
-            let key = format!("credential.{host}.helper");
-            c.set_str(&key, "").expect("reset");
-            // `a^` matches no value: it adds one
-            c.set_multivar(&key, "a^", &helper(&program.join("gh.exe")))
-                .expect("helper");
+            text += &format!("[credential \"{host}\"]\n\thelper = \n\thelper = {shown}\n");
         }
+        std::fs::write(&config, text).expect("config");
         Env {
             place: Place {
                 path: vec![program.clone(), folder.clone()],
