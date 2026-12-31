@@ -7,12 +7,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use git2::Repository;
+use project::worktree::base_resolved;
 use serde_json::Value;
 
 use super::facts::{Incident, RepoNow};
 
 /// How long one `gh` call may take.
 const LIMIT: Duration = Duration::from_secs(10);
+
+/// The page size asked for: an answer this long may have more behind it.
+const PAGE: usize = 100;
 
 /// Seconds since 1970 of a date as GitHub writes it, `2026-12-31T16:04:55Z`.
 fn unix(text: &str) -> Option<i64> {
@@ -208,7 +213,7 @@ fn within(command: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
 }
 
 fn ask_gh(name: &str) -> Result<Value, String> {
-    let endpoint = format!("repos/{name}/dependabot/alerts?state=open&per_page=100");
+    let endpoint = format!("repos/{name}/dependabot/alerts?state=open&per_page={PAGE}");
     let mut gh = Command::new("gh");
     gh.args(["api", &endpoint]).env("GH_PROMPT_DISABLED", "1");
     let bytes = within(&mut gh, LIMIT)?;
@@ -225,11 +230,21 @@ fn unknown(name: &str, why: &str) -> String {
     format!("No se sabe si {name} tiene vulnerabilidades: {why}")
 }
 
-fn issues_of(root: &Path) -> String {
-    // a file that is absent or cannot be read accepts nothing
-    std::fs::read(root.join("docs").join("ISSUES.md"))
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default()
+/// `docs/ISSUES.md` as the base holds it, on its remote when known. Not the working folder: what a session writes there,
+/// committed or not, accepts nothing until it reaches the base. Anything that cannot be read accepts nothing.
+fn issues_of(root: &Path, base: &str) -> String {
+    let read = || -> Result<String, git2::Error> {
+        let repo = Repository::open(root)?;
+        let mut name = base_resolved(&repo, base);
+        if !name.starts_with("refs/") {
+            name = format!("refs/heads/{name}");
+        }
+        let tree = repo.find_commit(repo.refname_to_id(&name)?)?.tree()?;
+        let entry = tree.get_path(Path::new("docs/ISSUES.md"))?;
+        let blob = repo.find_blob(entry.id())?;
+        Ok(String::from_utf8_lossy(blob.content()).into_owned())
+    };
+    read().unwrap_or_default()
 }
 
 fn read_with(
@@ -247,7 +262,13 @@ fn read_with(
         }
         asked.push(name);
         let answer = ask(name).map_err(|why| unknown(name, &why))?;
-        found.extend(accepted(parse(name, &answer)?, &issues_of(&repo.root)));
+        let cut = answer.as_array().is_some_and(|list| list.len() >= PAGE);
+        let open = accepted(parse(name, &answer)?, &issues_of(&repo.root, &repo.base));
+        // a cut list may hide worse ones; with a critical or high one in hand the session is already told to act
+        if cut && !open.iter().any(|i| rank(&i.severity) <= 1) {
+            return Err(unknown(name, "la lista de alertas llega cortada en 100"));
+        }
+        found.extend(open);
     }
     sort(&mut found);
     Ok(found)
@@ -384,15 +405,64 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_repository_is_asked_once_and_its_issues_accept() {
+    /// A repository whose `main` holds `docs/ISSUES.md` with `text`.
+    fn base_with(tag: &str, text: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("after 1970")
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("notary-incidents-{nanos}"));
+        let root = std::env::temp_dir().join(format!("notary-incidents-{tag}-{nanos}"));
         std::fs::create_dir_all(root.join("docs")).expect("a folder");
-        std::fs::write(root.join("docs").join("ISSUES.md"), "accepted: kept").expect("a file");
+        let mut options = git2::RepositoryInitOptions::new();
+        options.initial_head("main");
+        let repo = Repository::init_opts(&root, &options).expect("init");
+        std::fs::write(root.join("docs").join("ISSUES.md"), text).expect("a file");
+        let mut index = repo.index().expect("index");
+        index
+            .add_path(Path::new("docs/ISSUES.md"))
+            .expect("added");
+        let tree = repo
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("found");
+        let by = git2::Signature::now("t", "t@example.invalid").expect("signature");
+        repo.commit(Some("HEAD"), &by, &by, "base", &tree, &[])
+            .expect("commit");
+        root
+    }
+
+    #[test]
+    fn only_what_the_base_holds_accepts() {
+        let root = base_with("base", "accepted: committed");
+        std::fs::write(root.join("docs").join("ISSUES.md"), "uncommitted").expect("a file");
+        assert_eq!(issues_of(&root, "main"), "accepted: committed");
+        assert_eq!(issues_of(&root, "no-such-branch"), "");
+        let answer = json!([
+            raw("committed", "p", "low", OLD),
+            raw("uncommitted", "p", "low", OLD),
+        ]);
+        let found = read_with(&[repo(root.clone(), Some("o/r"))], |_| Ok(answer.clone()));
+        std::fs::remove_dir_all(&root).expect("removed");
+        assert_eq!(ids(&found.expect("read")), ["uncommitted"]);
+    }
+
+    #[test]
+    fn a_cut_list_is_unknown_unless_it_already_shows_a_bad_one() {
+        let repos = [repo(PathBuf::new(), Some("o/r"))];
+        let of = |count: usize, severity: &str| {
+            let list: Vec<Value> = (0..count)
+                .map(|n| raw(&format!("g{n}"), "p", severity, OLD))
+                .collect();
+            read_with(&repos, |_| Ok(Value::Array(list.clone())))
+        };
+        assert_eq!(of(PAGE - 1, "low").expect("whole").len(), PAGE - 1);
+        assert!(of(PAGE, "medium").expect_err("cut").contains("cortada"));
+        assert_eq!(of(PAGE, "high").expect("shown").len(), PAGE);
+        assert_eq!(of(PAGE, "critical").expect("shown").len(), PAGE);
+    }
+
+    #[test]
+    fn each_repository_is_asked_once_and_its_issues_accept() {
+        let root = base_with("kept", "accepted: kept");
         let calls = std::cell::Cell::new(0);
         let ask = |name: &str| {
             calls.set(calls.get() + 1);
