@@ -296,7 +296,7 @@ pub enum BlobText<'a> {
 /// # Errors
 ///
 /// Fails when `path` is not a repository; a content that cannot be read is reported to `each` as [`BlobText::Gone`].
-pub fn read_texts(
+pub(crate) fn read_texts(
     path: &Path,
     blobs: &[String],
     max_bytes: usize,
