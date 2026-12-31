@@ -536,6 +536,73 @@ mod tests {
         idx.save_snapshot(&snap).expect("save");
     }
 
+    /// Runs git in `dir`; `false` when it fails.
+    fn git_in(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .args([
+                "-c",
+                "safe.directory=*",
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+                "-C",
+            ])
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git")
+            .status
+            .success()
+    }
+
+    /// BUG-196: libgit2 cannot open a reftable repository; its words are indexed and found all the same.
+    #[test]
+    fn strings_and_ask_read_a_reftable_repository() {
+        let home = std::env::temp_dir().join(format!(
+            "sounding-strings-reftable-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let dir = home.join("acme").join("tables");
+        std::fs::create_dir_all(&dir).expect("folder");
+        if !git_in(&dir, &["init", "--ref-format=reftable", "-b", "main"]) {
+            eprintln!("skipped: this git cannot make a reftable repository");
+            let _ = std::fs::remove_dir_all(home);
+            return;
+        }
+        std::fs::write(dir.join("a.txt"), "first\nquetzalcoatl\n").expect("write");
+        std::fs::write(dir.join("img.bin"), b"quetzalcoatl\0").expect("write");
+        assert!(git_in(&dir, &["add", "."]));
+        assert!(git_in(&dir, &["commit", "-m", "root"]));
+        let mut idx = Index::open_in_memory().expect("index");
+        let snap = git::snapshot(&dir, git::ScanLimits::default()).expect("snapshot");
+        idx.save_snapshot(&snap).expect("save");
+
+        let done =
+            index(&mut idx, Some(&home), Scope::Home { org: None }, |_, _| {}).expect("index");
+        assert!(done.unreadable.is_empty(), "{:?}", done.unreadable);
+        assert_eq!((done.read, done.skipped, done.gone), (1, 1, 0));
+
+        let terms = ["quetzalcoatl".to_owned()];
+        let ask = Ask {
+            question: "quetzalcoatl",
+            terms: &terms,
+            org: None,
+            locations: 1,
+            case_sensitive: false,
+        };
+        let a = answer(&idx, &home, false, &ask).expect("answer");
+        assert_eq!(a.pending, 0);
+        assert_eq!(a.answers[0].hits.len(), 1);
+        assert_eq!(a.answers[0].hits[0].paths, ["a.txt:2"]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn strings_stores_each_content_once_and_ask_answers_from_it_by_project() {
         let home = std::env::temp_dir().join(format!(

@@ -22,8 +22,7 @@ use domain::{
 use git2::{ErrorCode, ObjectType, Oid, Repository, RepositoryOpenFlags, Sort, TreeWalkMode};
 use github::git::hash::HashAlgo;
 pub use search::{
-    BlobText, Location, PatternReport, SearchLimits, SearchReport, SearchRequest, read_texts,
-    search_literals,
+    BlobText, Location, PatternReport, SearchLimits, SearchReport, SearchRequest, search_literals,
 };
 
 // libgit2 exposes owner validation as a process-wide option, not a per-repository
@@ -464,6 +463,30 @@ pub fn blob_text(path: &Path, blob_id: &str, max_bytes: usize) -> Result<Option<
         Err(_) => return Ok(None),
     };
     Ok(Some(text.to_owned()))
+}
+
+/// Reads file contents by id from the object database of the repository at `path`, handing each to `each` in the
+/// order given. A repository whose refs are a reftable is read through [`reftable`].
+///
+/// # Errors
+/// Fails when `path` is not a repository; a content that cannot be read is reported to `each` as [`BlobText::Gone`].
+pub fn read_texts(
+    path: &Path,
+    blobs: &[String],
+    max_bytes: usize,
+    mut each: impl FnMut(&str, BlobText<'_>),
+) -> Result<(), GitError> {
+    // the only failure is the open, before `each` is told anything
+    let Err(refused) = search::read_texts(path, blobs, max_bytes, &mut each) else {
+        return Ok(());
+    };
+    let Some(repo) = reftable::open(&canonical_root(path)?) else {
+        return Err(refused);
+    };
+    for id in blobs {
+        reftable::read_text(&repo, id, max_bytes, &mut each);
+    }
+    Ok(())
 }
 
 /// Writes the tree of commit `head` of the repository at `path` into the new directory `dest`, then makes `dest` a

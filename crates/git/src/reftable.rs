@@ -1,6 +1,7 @@
 //! Repositories whose refs are stored as `extensions.refstorage = reftable`. libgit2 cannot open one, so the `github`
 //! crate (a port of git's reftable backend) reads its refs and objects. [`open`] finds out that a folder is one, [`refs`]
-//! lists what it names, and [`snapshot`] here is what [`crate::snapshot`] gives for it. Reads only.
+//! lists what it names, [`snapshot`] here is what [`crate::snapshot`] gives for it, and [`read_text`] reads one content
+//! for [`crate::read_texts`]. Reads only.
 //!
 //! What it does not read: the working tree and the stash, both kept as unknown; a repository whose `.git` is a file; one
 //! whose objects are named by SHA-256.
@@ -19,7 +20,7 @@ use github::git::repository::Repository;
 use github::git::tag::parse_tag;
 use github::git::tree_walk::TreeIter;
 
-use crate::{GitError, ScanLimits, root_commit};
+use crate::{BlobText, GitError, ScanLimits, root_commit};
 
 /// The crate's view of the repository at `path` when it stores its refs as reftable; `None` for anything else (a
 /// repository libgit2 can open, a folder that is not a repository, a damaged one).
@@ -54,6 +55,52 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
         names.push(name);
     }
     Ok((heads, names))
+}
+
+/// Hands the content `id` names to `each`, as [`crate::read_texts`] does for a repository libgit2 opens: what is not
+/// there, cannot be read or is not a file's content is [`BlobText::Gone`].
+pub fn read_text(
+    repo: &Repository,
+    id: &str,
+    max_bytes: usize,
+    each: &mut impl FnMut(&str, BlobText<'_>),
+) {
+    let Ok(oid) = ObjectId::from_hex(id, repo.odb.algo) else {
+        each(id, BlobText::Gone);
+        return;
+    };
+    // the size first, so that a content over the limit is never loaded
+    match repo.odb.read_object_info(&oid) {
+        Ok(Some((ObjectType::Blob, size))) if size > max_bytes => each(id, BlobText::Skipped),
+        Ok(Some((ObjectType::Blob, _))) => match repo.odb.read_object(&oid) {
+            Ok(Some((_, raw))) if is_binary(&raw) => each(id, BlobText::Skipped),
+            Ok(Some((_, raw))) => each(id, BlobText::Text(&raw)),
+            _ => each(id, BlobText::Gone),
+        },
+        _ => each(id, BlobText::Gone),
+    }
+}
+
+/// libgit2's rule for binary content (`git_blob_is_binary`), so that a content is kept or left out whichever way it
+/// is read: within the first 8000 bytes, a NUL, a UTF-16 or UTF-32 mark, or more than one control byte for every 128
+/// printable ones.
+fn is_binary(content: &[u8]) -> bool {
+    let head = content.get(..8000).unwrap_or(content);
+    let marks: [&[u8]; 3] = [&[0xFE, 0xFF], &[0xFF, 0xFE], &[0, 0, 0xFE, 0xFF]];
+    if marks.iter().any(|mark| head.starts_with(mark)) {
+        return true;
+    }
+    let text = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let (mut printable, mut control) = (0_usize, 0_usize);
+    for &byte in text {
+        match byte {
+            0 => return true,
+            b'\t' | b'\n' | 0x0B | b'\r' => {}
+            0x01..=0x07 | 0x0E..=0x1A | 0x1C..=0x1F | 0x7F => control = control.saturating_add(1),
+            _ => printable = printable.saturating_add(1),
+        }
+    }
+    (printable >> 7) < control
 }
 
 /// A failure of the `github` crate, or of an object it did not find, as this crate's error.
@@ -490,6 +537,95 @@ mod tests {
             crate::snapshot(&dir, ScanLimits::default()),
             Err(GitError::NotARepository { .. } | GitError::Git(_))
         ));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// What [`crate::read_texts`] says of each id: the text, or why there is none.
+    fn texts(dir: &Path, ids: &[String], max_bytes: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        crate::read_texts(dir, ids, max_bytes, |_, text| {
+            out.push(match text {
+                BlobText::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                BlobText::Skipped => "<skipped>".to_owned(),
+                BlobText::Gone => "<gone>".to_owned(),
+            });
+        })
+        .expect("read");
+        out
+    }
+
+    #[test]
+    fn contents_of_a_reftable_repository_are_read_by_id_with_the_same_limits() {
+        let dir = scratch("texts");
+        if !init_reftable(&dir) {
+            eprintln!("skipped: this git cannot make a reftable repository");
+            return;
+        }
+        fs::write(dir.join("a.txt"), "one\n").expect("write");
+        fs::write(dir.join("big.txt"), "larger than the limit\n").expect("write");
+        fs::write(dir.join("bin"), b"a\0b").expect("write");
+        assert!(git(&dir, &["add", "."]).1);
+        assert!(git(&dir, &["commit", "-m", "root"]).1);
+        let id = |name: &str| git(&dir, &["rev-parse", &format!("HEAD:{name}")]).0;
+        let ids = [
+            id("a.txt"),
+            id("big.txt"),
+            id("bin"),
+            "1".repeat(40),
+            "not an id".to_owned(),
+            git(&dir, &["rev-parse", "HEAD"]).0,
+        ];
+        assert_eq!(
+            texts(&dir, &ids, 8),
+            [
+                "one\n",
+                "<skipped>",
+                "<skipped>",
+                "<gone>",
+                "<gone>",
+                "<gone>"
+            ]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_repository_still_fails_to_be_read() {
+        let dir = scratch("no-repository");
+        assert!(matches!(
+            crate::read_texts(&dir, &[], 8, |_, _| {}),
+            Err(GitError::NotARepository { .. } | GitError::Git(_))
+        ));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn binary_content_is_told_as_libgit2_tells_it() {
+        let dir = scratch("binary");
+        let repo = git2::Repository::init(&dir).expect("init");
+        let mut late_nul = vec![b'a'; 8000];
+        late_nul.push(0);
+        let mut few_controls = vec![b'a'; 128];
+        few_controls.push(1);
+        let samples: [&[u8]; 11] = [
+            b"",
+            b"plain text\r\n\twith\x0b space\x0c\x08\x1b",
+            b"a\0b",
+            b"\x01",
+            b"\x7f",
+            &few_controls,
+            &late_nul,
+            b"\xef\xbb\xbftext",
+            b"\xfe\xffab",
+            b"\xff\xfeab",
+            "acentos: ñandú".as_bytes(),
+        ];
+        for sample in samples {
+            let blob = repo
+                .find_blob(repo.blob(sample).expect("blob"))
+                .expect("find");
+            assert_eq!(is_binary(sample), blob.is_binary(), "{sample:?}");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
