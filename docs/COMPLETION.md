@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:003 (RFC 3339) 2026-12-31T08:17:39Z -->
+<!-- rev:004 (RFC 3339) 2026-12-31T09:16:45Z -->
 
-Dónde está el trabajo (2026-12-31): el `sounding` instalado ya trae el comando del shim de `gh`, y el shim no está puesto (C-128). Tres errores de «Roto hoy» cambiaron en el PR #179. Lo siguiente de un agente es C-03.
+Dónde está el trabajo (2026-12-31): el PR #180 cambia cuatro errores más (C-05 a C-08). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-09.
 
 ## Request
 
@@ -31,15 +31,15 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 - [x] ~~**C-01 · `BUGS BUG-217`** (agent) Una carpeta de trabajo terminada que otro programa retiene no debe impedir abrir trabajo nuevo — done-signal: con la carpeta retenida, `sounding feature <n> --check` responde `sí`~~ — done 2026-12-31: `0c7398a`, PR #179; en un repositorio de prueba con la carpeta retenida, `--check` responde `sí` (el programa anterior, `no`) (self-verified (same-model); `task check` salida 0)
 - [x] ~~**C-02 · `BUGS BUG-79`** (agent) `--harness` sin terminal: abrir una pestaña o decir que no se abrió nada — done-signal: lanzado desde un agente, termina sin el error de claude~~ — done 2026-12-31: `0c7398a`, PR #179; sin terminal y sin claude en el PATH, salida 0 y dice que no se abrió ninguna sesión; la pestaña real no se ha ejecutado (C-129) (self-verified (same-model); `task check` salida 0)
-- [ ] **C-03 · `BUGS BUG-178`** (agent) Entrega por squash: encontrar el fallo del push y comparar con la otra base — done-signal: una entrega por squash termina con salida 0
+- [~] **C-03 · `BUGS BUG-178`** (agent) Entrega por squash: encontrar el fallo del push y comparar con la otra base — done-signal: una entrega por squash termina con salida 0 — since 2026-12-31T09:16:45Z: el código pedido ya está en main (`cb23cd6`); falta una entrega por squash en GitHub, la misma de C-32
 - [~] **C-04 · `BUGS BUG-5`** (agent) Decir qué hacer cuando la carpeta es de otra cuenta de Windows — done-signal: `apply` imprime la instrucción y no el error de libgit2 — since 2026-12-31T08:17:39Z: escrito y con pruebas (PR #179); falta ejecutarlo sobre una carpeta de otra cuenta, en una máquina virtual de Planchet
-- [ ] **C-05 · `BUGS REL-1`** (agent) La ventana explica que el índice es de una versión más nueva — done-signal: un diálogo con un índice de esquema mayor
+- [~] **C-05 · `BUGS REL-1`** (agent) La ventana explica que el índice es de una versión más nueva — done-signal: un diálogo con un índice de esquema mayor — since 2026-12-31T09:16:45Z: escrito y con prueba del texto (PR #180); falta ver el diálogo en pantalla
 
 ## Errores
 
-- [ ] **C-06 · `BUGS BUG-110`** (agent) Aplicar rechaza un plan distinto del que se mostró — done-signal: prueba con el índice cambiado entre mostrar y aplicar
-- [ ] **C-07 · `BUGS BUG-147`** (agent) `repo move` conserva la conversación de claude de la carpeta — done-signal: la sesión movida se abre continuando la suya
-- [ ] **C-08 · `BUGS BUG-196`** (agent) El índice de palabras lee repositorios reftable — done-signal: un escaneo de uno indexa sus palabras
+- [~] **C-06 · `BUGS BUG-110`** (agent) Aplicar rechaza un plan distinto del que se mostró — done-signal: prueba con el índice cambiado entre mostrar y aplicar — since 2026-12-31T09:16:45Z: escrito y con pruebas (PR #180); falta verlo en la ventana con el índice cambiado
+- [~] **C-07 · `BUGS BUG-147`** (agent) `repo move` conserva la conversación de claude de la carpeta — done-signal: la sesión movida se abre continuando la suya — since 2026-12-31T09:16:45Z: escrito y con pruebas; en seco anuncia que la conversación iría con la carpeta (PR #180); falta un traslado real
+- [x] ~~**C-08 · `BUGS BUG-196`** (agent) El índice de palabras lee repositorios reftable — done-signal: un escaneo de uno indexa sus palabras~~ — done 2026-12-31: `0c16c68`, PR #180; en un repositorio reftable de prueba `ask` encuentra la palabra en `a.txt:2` (el programa anterior, en ningún proyecto) (self-verified (same-model); `task check` salida 0)
 - [ ] **C-09 · `BUGS BUG-47`** (agent) Releer la punta de la rama justo antes de que `--finish` borre — done-signal: prueba con un commit hecho después de listar
 - [ ] **C-10 · `BUGS BUG-143`** (agent) Nombrar la ruta sucia o el submódulo ilegible — done-signal: la línea de lo que se deja lleva la ruta
 - [ ] **C-11 · `BUGS BUG-153`** (agent) `keep` juzga el checkout suelto de un submódulo — done-signal: `keep` da un destino y no un rechazo
