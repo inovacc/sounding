@@ -117,14 +117,17 @@ fn from_signal(f: &Facts, s: &Signal) -> Candidate {
     }
 }
 
-/// Whether Quilate ran a test or the product, successfully, since the wave started.
+/// Whether Quilate ran a test or the product, successfully, since the wave started, or all its work is pushed documents.
 fn has_something_to_show(f: &Facts, wave: &WaveNow) -> bool {
     let Some(started) = wave.started else {
         return false;
     };
-    f.runs.iter().any(|r| {
-        r.at >= started && r.exit == Some(0) && matches!(r.kind, RunKind::Test | RunKind::Product)
-    })
+    f.documents
+        || f.runs.iter().any(|r| {
+            r.at >= started
+                && r.exit == Some(0)
+                && matches!(r.kind, RunKind::Test | RunKind::Product)
+        })
 }
 
 fn active_wave(f: &Facts) -> Option<&WaveNow> {
@@ -139,10 +142,11 @@ fn from_waves(f: &Facts) -> Vec<Candidate> {
             out.push(candidate(
                 Step::ShowDelivery,
                 4,
-                &format!(
-                    "La ola {} ya tiene una ejecución correcta en Quilate.",
-                    w.number
-                ),
+                &if f.documents {
+                    format!("La ola {} es solo de documentos y ya están subidos.", w.number)
+                } else {
+                    format!("La ola {} ya tiene una ejecución correcta en Quilate.", w.number)
+                },
                 format!(
                     "Muestra el entregable y anótalo con: sounding notary wave deliver --session {} --shown \
                      \"<qué y dónde>\"",
@@ -347,6 +351,7 @@ mod tests {
             pulls: Ok(Vec::new()),
             incidents: Ok(Vec::new()),
             refused_outside: None,
+            documents: false,
             actions: Vec::new(),
         }
     }
@@ -490,6 +495,11 @@ mod tests {
             assert!(got[1].instruction.contains("la lista en pantalla"));
             assert!(got[1].instruction.contains("abrirla con datos reales"));
         }
+        f.runs = Vec::new();
+        f.documents = true;
+        let got = choices(&f, &[]);
+        assert_eq!(steps(&got), [Step::ShowDelivery, Step::GoOnWithWave]);
+        assert!(got[0].reason.contains("documentos"));
     }
 
     #[test]

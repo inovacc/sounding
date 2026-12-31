@@ -209,6 +209,7 @@ mod tests {
                 fixed_in: None,
             }]),
             refused_outside: None,
+            documents: false,
             actions: Vec::new(),
         }
     }

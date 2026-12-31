@@ -41,7 +41,7 @@ fn read(repo: &Repository, since: i64) -> Option<RepoNow> {
     let head = repo.head().ok().and_then(|h| h.target());
     let lacking = head.map_or_else(Vec::new, |head| beyond_base(repo, head, &base));
     let alone = head.map_or_else(Vec::new, |head| unpushed(repo, head));
-    let (uncommitted, changed) = uncommitted(repo, &root, since);
+    let (uncommitted, changed) = uncommitted(repo, &root, since).unwrap_or_default();
     Some(RepoNow {
         name: github_name(repo),
         branch: branch(repo),
@@ -120,9 +120,9 @@ fn unpushed(repo: &Repository, head: Oid) -> Vec<Commit<'_>> {
     walk(repo, head, &tips)
 }
 
-/// How many files are changed or untracked since `since`, ignored ones left out, and when the oldest of them changed; none
+/// How many files are changed or untracked since `since`, ignored ones left out, and when the oldest of them changed; `None`
 /// when the state cannot be read. A deleted file has no time of its own and is left out.
-fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64>) {
+fn uncommitted(repo: &Repository, root: &Path, since: i64) -> Option<(usize, Option<i64>)> {
     let mut options = StatusOptions::new();
     options
         .include_untracked(true)
@@ -132,9 +132,7 @@ fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64
         // the index on disk stays as it is
         .update_index(false)
         .no_refresh(true);
-    let Ok(found) = repo.statuses(Some(&mut options)) else {
-        return (0, None);
-    };
+    let found = repo.statuses(Some(&mut options)).ok()?;
     let times: Vec<i64> = found
         .iter()
         .filter_map(|s| {
@@ -147,7 +145,7 @@ fn uncommitted(repo: &Repository, root: &Path, since: i64) -> (usize, Option<i64
         })
         .filter(|&at| at >= since)
         .collect();
-    (times.len(), times.iter().copied().min())
+    Some((times.len(), times.iter().copied().min()))
 }
 
 /// When the newest of `commits` that touched a Markdown file was made. A merge is passed over: against its first
@@ -160,26 +158,113 @@ fn last_doc(repo: &Repository, commits: &[Commit<'_>]) -> Option<i64> {
         .max()
 }
 
+/// The working folders a plan writes in: the repository of each folder of `scope` and, for a folder that only holds
+/// repositories (the one of the worktrees), those directly in it that belong to a repository of the plan; all of them
+/// when the plan names none.
+fn written_in(scope: &[PathBuf]) -> Vec<Repository> {
+    let mut named: Vec<Repository> = Vec::new();
+    let mut held: Vec<Repository> = Vec::new();
+    for folder in scope.iter().filter(|f| f.is_dir()) {
+        // a folder its repository ignores is not that repository's work
+        let own = Repository::discover(folder)
+            .ok()
+            .filter(|r| !r.is_path_ignored(folder).unwrap_or(false));
+        if let Some(repo) = own {
+            named.push(repo);
+        } else if let Ok(entries) = std::fs::read_dir(folder) {
+            held.extend(
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| Repository::open(e.path()).ok()),
+            );
+        }
+    }
+    if !named.is_empty() {
+        held.retain(|h| named.iter().any(|n| n.commondir() == h.commondir()));
+    }
+    named.extend(held);
+    let mut seen: Vec<PathBuf> = Vec::new();
+    named.retain(|r| {
+        let new = !seen.iter().any(|s| s == r.path());
+        seen.push(r.path().to_path_buf());
+        new
+    });
+    named
+}
+
+/// Whether the work committed in the folders of `scope` since `since` is documents only, and all of it is on a remote:
+/// at least one commit, none that touches a file that is not Markdown, none only here, and no file changed since then
+/// without a commit. What cannot be read is not documents.
+pub(super) fn only_documents(scope: &[PathBuf], since: i64) -> bool {
+    let mut found = false;
+    for repo in written_in(scope) {
+        let (Some(root), Some(head)) = (repo.workdir(), repo.head().ok().and_then(|h| h.target()))
+        else {
+            continue;
+        };
+        if uncommitted(&repo, root, since).is_none_or(|(files, _)| files > 0) {
+            return false;
+        }
+        let recent = |c: &Commit<'_>| c.time().seconds() >= since;
+        if unpushed(&repo, head).iter().any(recent) {
+            return false;
+        }
+        let commits = walk(&repo, head, &[]);
+        if commits.len() == WALK && commits.iter().all(recent) {
+            return false;
+        }
+        for c in commits.iter().filter(|c| recent(c)) {
+            let Some(files) = written(&repo, c) else {
+                return false;
+            };
+            if !files.iter().all(|f| is_markdown(f)) {
+                return false;
+            }
+            // an empty commit opens a branch and writes nothing
+            found |= !files.is_empty();
+        }
+    }
+    found
+}
+
 fn touches_markdown(repo: &Repository, commit: &Commit<'_>) -> bool {
-    let Ok(tree) = commit.tree() else {
-        return false;
-    };
+    changed(repo, commit, 0).is_some_and(|files| files.iter().any(|f| is_markdown(f)))
+}
+
+fn is_markdown(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// The files `commit` itself wrote: those that differ from every parent, so what a merge only brings is left out.
+/// `None` when it cannot be read.
+fn written(repo: &Repository, commit: &Commit<'_>) -> Option<Vec<PathBuf>> {
+    let mut files = changed(repo, commit, 0)?;
+    for parent in 1..commit.parent_count() {
+        let other = changed(repo, commit, parent)?;
+        files.retain(|f| other.contains(f));
+    }
+    Some(files)
+}
+
+/// The files `commit` changes against its parent number `parent`, both names of a renamed one; `None` when it cannot
+/// be read.
+fn changed(repo: &Repository, commit: &Commit<'_>, parent: usize) -> Option<Vec<PathBuf>> {
+    let tree = commit.tree().ok()?;
     let before = match commit.parent_count() {
         0 => None,
-        _ => match commit.parent(0).and_then(|p| p.tree()) {
-            Ok(tree) => Some(tree),
-            Err(_) => return false,
-        },
+        _ => Some(commit.parent(parent).and_then(|p| p.tree()).ok()?),
     };
-    let Ok(diff) = repo.diff_tree_to_tree(before.as_ref(), Some(&tree), None) else {
-        return false;
-    };
-    let markdown = |p: Option<&Path>| {
-        p.and_then(Path::extension)
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-    };
-    diff.deltas()
-        .any(|d| markdown(d.new_file().path()) || markdown(d.old_file().path()))
+    let diff = repo
+        .diff_tree_to_tree(before.as_ref(), Some(&tree), None)
+        .ok()?;
+    Some(
+        diff.deltas()
+            .flat_map(|d| [d.new_file().path(), d.old_file().path()])
+            .flatten()
+            .map(Path::to_path_buf)
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -355,6 +440,75 @@ mod tests {
             (row.ahead, row.last_commit, row.last_doc),
             (1, Some(300), None)
         );
+    }
+
+    #[test]
+    fn only_documents_is_pushed_markdown_and_nothing_else() {
+        let dir = scratch();
+        let repo = init(&dir);
+        let base = commit(&repo, Some("a.rs"), 100, &[]);
+        track(&repo, "main", base);
+        let docs = |since| only_documents(std::slice::from_ref(&dir), since);
+        assert!(!docs(200), "no commit since");
+        let doc = commit(&repo, Some("README.md"), 200, &[]);
+        assert!(!docs(200), "only here");
+        track(&repo, "main", doc);
+        assert!(docs(200) && docs(101));
+        assert!(!docs(100), "the code of second 100 counts");
+        assert!(!docs(201));
+        // files are changed now, long after any `since` here
+        std::fs::write(dir.join("b.rs"), "x\n").expect("write");
+        assert!(!docs(200), "a file without a commit");
+        let code = commit(&repo, Some("b.rs"), 300, &[]);
+        track(&repo, "main", code);
+        assert!(!docs(200), "code");
+        // a merge that brings documents and writes code of its own
+        let side = {
+            let head = repo.find_commit(code).expect("head");
+            let sig = Signature::new("t", "t@example.invalid", &Time::new(50, 0)).expect("sig");
+            let tree = head.tree().expect("tree");
+            repo.commit(None, &sig, &sig, "s", &tree, &[])
+                .expect("side")
+        };
+        let brings = commit(&repo, None, 400, &[side]);
+        track(&repo, "main", brings);
+        assert!(!docs(400), "nothing written");
+        let doc = commit(&repo, Some("README.md"), 401, &[]);
+        track(&repo, "main", doc);
+        assert!(docs(400), "a merge that writes nothing");
+        let evil = commit(&repo, Some("a.rs"), 402, &[side]);
+        track(&repo, "main", evil);
+        assert!(!docs(400), "a merge that writes code");
+        assert!(!only_documents(&[dir.join("absent")], 0));
+        drop(repo);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The plan names a repository and the folder of the worktrees, which lies in another repository that ignores it.
+    #[test]
+    fn code_in_a_worktree_of_the_plan_is_not_documents_only() {
+        let dir = scratch();
+        let outer = init(&dir);
+        std::fs::write(dir.join(".gitignore"), "/app/\n/worktrees/\n").expect("ignore");
+        std::fs::create_dir_all(dir.join("worktrees")).expect("mkdir");
+        let app = init(&dir.join("app"));
+        let base = commit(&app, Some("README.md"), 200, &[]);
+        track(&app, "main", base);
+        let scope = [dir.join("app"), dir.join("worktrees")];
+        assert!(only_documents(&scope, 200));
+        // another repository's folder there is another session's
+        let other = init(&dir.join("worktrees").join("other"));
+        commit(&other, Some("x.rs"), 300, &[]);
+        assert!(only_documents(&scope, 200));
+        let tree = app
+            .worktree("w", &dir.join("worktrees").join("w"), None)
+            .expect("worktree");
+        let tree = Repository::open_from_worktree(&tree).expect("open");
+        assert!(only_documents(&scope, 200));
+        commit(&tree, Some("b.rs"), 300, &[]);
+        assert!(!only_documents(&scope, 200));
+        drop((tree, other, app, outer));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

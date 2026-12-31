@@ -128,6 +128,8 @@ pub(super) struct Facts {
     pub(super) incidents: Result<Vec<Incident>, String>,
     /// The last time it was refused for writing outside its plan.
     pub(super) refused_outside: Option<i64>,
+    /// All the work of the active wave is documents already on a remote.
+    pub(super) documents: bool,
     /// When it acted (calls that change something), oldest first, since the plan was accepted or, when
     /// it began before, since the active wave started.
     pub(super) actions: Vec<i64>,

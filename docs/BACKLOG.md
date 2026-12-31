@@ -1,5 +1,5 @@
 # Backlog
-<!-- rev:094 (RFC 3339) 2026-12-31T21:55:00Z -->
+<!-- rev:095 (RFC 3339) 2026-12-31T23:05:00Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
@@ -107,3 +107,4 @@ Future work, in the order the operator set. Accepted limitations are in [`ISSUES
 | B-101 | 2026-12-31 | Remove the ten commands of Organizar written at the root (`sounding duplicates`, `plan`, `join`, `release`, `keep`, `intake`, `move`, `map`, `apply`, `states`), old since 2026-12-31, not before 2027-01-31 and only when no caller is left. Known callers outside this repository: `~/.claude/CLAUDE.md` (*No copies of a repository*). They are `root(...)` in `crates/cli/src/old_forms.rs` and `Organizing` in `crates/cli/src/lib.rs`. |
 | B-102 | 2026-12-31 | Remove the six reads of one repository written at the root (`sounding rescan`, `log`, `files`, `refs`, `status`, `diff`), old since 2026-12-31, not before 2027-01-31 and only when no caller is left. They are `root(...)` in `crates/cli/src/old_forms.rs` and `Reading` in `crates/cli/src/lib.rs`. |
 | B-103 | 2026-12-31 | Remove `sounding remove-worktree <name>`, old since 2026-12-31 (now `sounding worktrees remove <name>`), not before 2027-01-31 and only when no caller is left. It is `root(...)` in `crates/cli/src/old_forms.rs` and `RemoveWorktree` in `crates/cli/src/lib.rs`. |
+| B-104 | 2026-12-31 | The notary sees only the work of folders on this machine: documents committed straight on GitHub (the wave 2 of `motus`, three commits of `inovacc/motus-docs`) cannot be delivered as a wave of documents, and `scm::repos` does not look inside a folder that only holds repositories, such as the one of the worktrees, so `notary next` does not count what is only there | read the commits a delivery names from GitHub, and use `scm::written_in` for the signals too |

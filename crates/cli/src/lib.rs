@@ -34,7 +34,7 @@ use organize::{Project, Report, Verdict};
 #[derive(Parser)]
 #[command(
     name = "sounding",
-    about = "Sounding: a local, read-only repository index"
+    about = "Sounding: a local index of your repositories, and the life of their branches and worktrees"
 )]
 struct Cli {
     /// Index file; defaults to `SOUNDING_DB`, else %LOCALAPPDATA%\Sounding\index.sqlite.
@@ -436,7 +436,7 @@ enum Cmd {
         /// Only this repository (a folder, `<org>/<repo>` or a name).
         #[arg(long, conflicts_with = "all")]
         repo: Option<String>,
-        /// Every repository of the register (the same as giving no `--repo`).
+        /// Old: it does nothing, every repository is listed when there is no `--repo`.
         #[arg(long)]
         all: bool,
         #[arg(long)]
@@ -647,7 +647,7 @@ enum Cmd {
     Plugin {
         /// install, uninstall, status, doctor or package.
         action: String,
-        /// claude or codex.
+        /// claude, codex or all.
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -724,7 +724,8 @@ enum Cmd {
     /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
     /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
     /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names; writes only the
-    /// index. `sounding scan` and `sounding repo rescan` do the same for what they read, so this command is for an index
+    /// index. `sounding scan` and `sounding repo rescan` do the same for what they read (`scan --from-almanac`
+    /// does not), so this command is for an index
     /// made before it existed, or a run that was stopped.
     Strings {
         /// Only this organization.
@@ -1208,42 +1209,56 @@ pub fn cut_history_line(points: usize) -> String {
     format!("      su historia se corta en {points} {word}: falta la anterior")
 }
 
-/// The repository (its main folder) of the one worktree `name` means: `given` when it is one, else the only indexed
-/// repository that has a worktree of that name.
+/// The repository (its main folder) of the one worktree `name` means: `given` when it is one, else the only one that
+/// has a worktree of that name among the indexed repositories under `home` and those of an indexed worktree whose
+/// folder ends in it; when none under `home` has it, the others are asked too. Asking every repository of a slow disk took
+/// minutes (BUG-222).
 ///
 /// # Errors
-/// `given` has no such worktree; or none, or more than one, of the indexed repositories has it.
-fn worktree_owner(idx: &Index, name: &str, given: Option<PathBuf>) -> Result<PathBuf> {
-    let one = given.is_some();
-    let roots = match given {
-        Some(root) => vec![root],
-        None => idx
-            .repositories()?
-            .into_iter()
+/// `given` has no such worktree; or none, or more than one, of the repositories asked has it.
+fn worktree_owner(
+    idx: &Index,
+    home: Option<&Path>,
+    name: &str,
+    given: Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(root) = given {
+        return owners_among(std::slice::from_ref(&root), name)?
+            .pop()
+            .with_context(|| format!("{} no tiene un worktree «{name}»", root.display()));
+    }
+    let (first, rest): (Vec<_>, Vec<_>) = idx.repositories()?.into_iter().partition(|r| {
+        let root = Path::new(&r.root);
+        home.is_some_and(|h| workspace::is_under(root, h))
+            || (r.linked_worktree == Some(true)
+                && root
+                    .file_name()
+                    .is_some_and(|f| f.to_string_lossy().ends_with(name)))
+    });
+    let roots = |rows: Vec<index::RepositoryRow>| -> Vec<PathBuf> {
+        rows.into_iter()
             .map(|r| PathBuf::from(r.root))
-            .collect(),
+            .filter(|r| {
+                let git = r.join(".git");
+                git.join("worktrees").is_dir() || git.is_file()
+            })
+            .collect()
     };
-    let mut owners = Vec::<PathBuf>::new();
-    for path in &roots {
-        let Ok(repo) = project::worktree::main_repository(path) else {
-            continue;
-        };
-        let Some(root) = repo.workdir().map(Path::to_path_buf) else {
-            continue;
-        };
-        if owners.contains(&root) {
-            continue;
-        }
-        if project::worktree::list(&repo)?
-            .iter()
-            .any(|f| project::worktree::matches_name(f, name))
-        {
-            owners.push(root);
+    let mut owners = owners_among(&roots(first), name)?;
+    let at_home = |o: &PathBuf| home.is_some_and(|h| workspace::is_under(o, h));
+    if !owners.iter().any(at_home) && !rest.is_empty() {
+        eprintln!(
+            "«{name}» no está en la carpeta principal: lo busco en los otros {} repositorios",
+            rest.len()
+        );
+        for o in owners_among(&roots(rest), name)? {
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
         }
     }
     match owners.as_slice() {
         [owner] => Ok(owner.clone()),
-        [] if one => anyhow::bail!("{} no tiene un worktree «{name}»", roots[0].display()),
         [] => anyhow::bail!("ningún repositorio del índice tiene un worktree «{name}»"),
         several => {
             let several: Vec<String> = several.iter().map(|p| p.display().to_string()).collect();
@@ -1255,13 +1270,31 @@ fn worktree_owner(idx: &Index, name: &str, given: Option<PathBuf>) -> Result<Pat
     }
 }
 
+/// The main folders of the repositories at `roots` that have a worktree `name`, each once.
+fn owners_among(roots: &[PathBuf], name: &str) -> Result<Vec<PathBuf>> {
+    let mut asked = std::collections::BTreeSet::<PathBuf>::new();
+    let mut owners = Vec::new();
+    for path in roots {
+        let Ok(repo) = project::worktree::main_repository(path) else {
+            continue;
+        };
+        let Some(root) = repo.workdir().map(Path::to_path_buf) else {
+            continue;
+        };
+        if asked.insert(root.clone()) && project::worktree::has_named(&repo, name)? {
+            owners.push(root);
+        }
+    }
+    Ok(owners)
+}
+
 /// `worktrees remove`: the one worktree `name` means, of `repo` when it is given.
 fn remove_worktree(idx: &Index, db: &Path, name: &str, repo: Option<&str>) -> Result<()> {
     let home = newproject::home(db, None).ok();
     let given = repo
         .map(|r| workspace::resolve_repo_known(idx, home.as_deref(), Some(r)))
         .transpose()?;
-    let owner = worktree_owner(idx, name, given)?;
+    let owner = worktree_owner(idx, home.as_deref(), name, given)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -1985,6 +2018,9 @@ fn unused_with(mode: &str, given: &[(&str, bool)]) -> Option<String> {
     (!names.is_empty()).then(|| format!("aviso: {} no se usa con {mode}", names.join(", ")))
 }
 
+/// What `workstreams --all` says: the flag never did anything.
+const WORKSTREAMS_ALL_NOTICE: &str = "aviso: «--all» no cambia nada: sin --repo ya salen todos los repositorios. Sigue aceptándose y no se quita antes de 2027-01-31";
+
 /// Refuses `--delete` beside a `--fate` that would show other folders than the ones deleted (BUG-208).
 fn check_fate_with_delete(fate: Option<&str>, delete: bool) -> Result<()> {
     if let Some(f) = fate
@@ -2566,7 +2602,10 @@ fn execute(cli: Cli) -> Result<()> {
             forget_removed_worktrees(&idx, &folders);
             ended?;
         }
-        Cmd::Workstreams { repo, all: _, json } => {
+        Cmd::Workstreams { repo, all, json } => {
+            if all {
+                eprintln!("{WORKSTREAMS_ALL_NOTICE}");
+            }
             let home = newproject::home(&db, None).ok();
             let label = match repo.as_deref() {
                 Some(r) => {
@@ -3064,6 +3103,11 @@ fn execute(cli: Cli) -> Result<()> {
                     .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
                 let k = organize::keep(&idx, &folder, &dest, now, delete)?;
                 if json {
+                    if fate.is_some() {
+                        eprintln!(
+                            "aviso: --fate no acota la salida de --json: salen todos los veredictos"
+                        );
+                    }
                     println!("{}", serde_json::to_string_pretty(&k)?);
                 } else {
                     print!("{}", render_keep(&k, fate.as_deref()));
@@ -4560,18 +4604,26 @@ mod tests {
         scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
         let same = |a: &Path, b: &Path| assert!(workspace::same_folder(a, b), "{a:?} {b:?}");
 
-        let only = worktree_owner(&idx, "only", None).expect("only");
+        let only = worktree_owner(&idx, None, "only", None).expect("only");
         same(&only, &roots[0]);
-        let several = worktree_owner(&idx, "both", None)
+        let several = worktree_owner(&idx, None, "both", None)
             .expect_err("two")
             .to_string();
         for part in ["one", "two", "--repo"] {
             assert!(several.contains(part), "{several}");
         }
-        let given = worktree_owner(&idx, "both", Some(roots[1].clone())).expect("two");
+        let given = worktree_owner(&idx, None, "both", Some(roots[1].clone())).expect("two");
         same(&given, &roots[1]);
-        assert!(worktree_owner(&idx, "only", Some(roots[1].clone())).is_err());
-        assert!(worktree_owner(&idx, "nobody", None).is_err());
+        assert!(worktree_owner(&idx, None, "only", Some(roots[1].clone())).is_err());
+        assert!(worktree_owner(&idx, None, "nobody", None).is_err());
+        // the repositories of the home are asked first, and an indexed worktree elsewhere still counts
+        let home = &roots[1];
+        assert!(worktree_owner(&idx, Some(home), "both", None).is_err());
+        same(
+            &worktree_owner(&idx, Some(home), "only", None).expect("elsewhere"),
+            &roots[0],
+        );
+        assert!(worktree_owner(&idx, Some(home), "nobody", None).is_err());
         drop(idx);
         let _ = fs::remove_dir_all(dir);
 

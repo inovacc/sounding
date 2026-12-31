@@ -1285,6 +1285,30 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
     Ok(out)
 }
 
+/// Whether `repo` has a worktree [`matches_name`] accepts for `name`. Only one whose git id or folder could be that
+/// name is read: reading a worktree asks git for its uncommitted files, and this is asked of every indexed repository.
+///
+/// # Errors
+/// Fails when git cannot list them.
+pub fn has_named(repo: &Repository, name: &str) -> Result<bool, ProjectError> {
+    let mut base = None;
+    for id in repo.worktrees()?.iter().flatten() {
+        let folder = repo.find_worktree(id).ok().is_some_and(|w| {
+            w.path()
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy() == name)
+        });
+        if !(folder || id.ends_with(name)) {
+            continue;
+        }
+        let base = base.get_or_insert_with(|| base_branch(repo));
+        if read_one(repo, base, id).is_some_and(|f| matches_name(&f, name)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The linked worktree `name` as it stands now, judged against `base`; `None` when git does not know it.
 fn read_one(repo: &Repository, base: &str, name: &str) -> Option<Feature> {
     let wt = repo.find_worktree(name).ok()?;
@@ -2123,6 +2147,46 @@ mod tests {
         assert!(!matches_name(&feature, "another-feature"));
         // the end of a longer name is another feature (BUG-200)
         assert!(!matches_name(&feature, "fixture"));
+    }
+
+    /// BUG-222: the question asked of every indexed repository answers as [`matches_name`] over the whole list does.
+    #[test]
+    fn a_repository_says_whether_it_has_a_worktree_of_a_name() {
+        let base = scratch("has-named");
+        let (_dir, repo) = main_repo(&base);
+        let at = repo.head().expect("head").peel_to_commit().expect("commit");
+        // in the last one the git id and the folder differ
+        for (id, folder, branch) in [
+            ("o_app_login", "o_app_login", "feat/login"),
+            ("o_app_sso-token", "o_app_sso-token", "feat/sso-token"),
+            ("record", "o_app_moved", "feat/moved"),
+        ] {
+            let b = repo
+                .branch(branch, &at, false)
+                .expect("branch")
+                .into_reference();
+            let mut opts = git2::WorktreeAddOptions::new();
+            opts.reference(Some(&b));
+            repo.worktree(id, &base.join(folder), Some(&opts))
+                .expect("worktree");
+        }
+        let all = list(&repo).expect("list");
+        for (name, has) in [
+            ("login", true),
+            ("o_app_login", true),
+            ("o_app_moved", true),
+            ("record", true),
+            ("token", false),
+            ("gin", false),
+            ("nobody", false),
+            ("", false),
+        ] {
+            assert_eq!(has_named(&repo, name).expect(name), has, "{name}");
+            assert_eq!(all.iter().any(|f| matches_name(f, name)), has, "{name}");
+        }
+        drop(at);
+        drop(repo);
+        let _ = fs::remove_dir_all(base);
     }
 
     /// BUG-200: two worktrees answer to one name, or one only ends in it: `--done` ends none of them, and the whole
