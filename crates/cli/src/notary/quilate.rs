@@ -60,7 +60,8 @@ fn turn(line: &str, session_name: &str) -> Option<Run> {
     })
 }
 
-/// The task a `task` command names, or nothing for any other command.
+/// The task a `task` command names, or nothing for any other command. Of several, the first that is a test, else the
+/// first that runs the product: `task build:cli check` checked something.
 fn task_name(command: &str) -> String {
     let mut words = command.split_whitespace();
     let program = words.next().unwrap_or("");
@@ -68,6 +69,7 @@ fn task_name(command: &str) -> String {
     if !program.eq_ignore_ascii_case("task") && !program.eq_ignore_ascii_case("task.exe") {
         return String::new();
     }
+    let mut named: Vec<&str> = Vec::new();
     while let Some(word) = words.next() {
         if matches!(word, "--dir" | "-d" | "--taskfile" | "-t") {
             words.next();
@@ -78,14 +80,17 @@ fn task_name(command: &str) -> String {
             let is_name = word
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, ':' | '-' | '_' | '.'));
-            return if is_name {
-                word.to_owned()
-            } else {
-                String::new()
-            };
+            if !is_name {
+                break;
+            }
+            named.push(word);
         }
     }
-    String::new()
+    [RunKind::Test, RunKind::Product]
+        .into_iter()
+        .find_map(|k| named.iter().find(|n| kind(n) == k))
+        .or(named.first())
+        .map_or_else(String::new, |n| (*n).to_owned())
 }
 
 fn kind(task: &str) -> RunKind {
@@ -239,6 +244,9 @@ mod tests {
         assert_eq!(task_name("task test:pkg -- -p x"), "test:pkg");
         assert_eq!(task_name(r"C:\tools\Task.exe --dir cli build"), "build");
         assert_eq!(task_name("task -t other.yml --force JOBS=2 lint"), "lint");
+        assert_eq!(task_name("task build:cli check JOBS=2"), "check");
+        assert_eq!(task_name("task build:cli install:cli"), "install:cli");
+        assert_eq!(task_name("task fmt build -- test"), "fmt");
         assert_eq!(task_name("cargo test"), "");
         assert_eq!(task_name("task"), "");
         assert_eq!(task_name(r"task sub\file"), "");
