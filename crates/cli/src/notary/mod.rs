@@ -28,6 +28,7 @@ mod scm;
 mod waves;
 
 use classify::{Act, inside, landing};
+pub(crate) use lumi_call::{has_key, platform};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS governed (session TEXT PRIMARY KEY, active INTEGER NOT NULL);
@@ -265,6 +266,25 @@ fn answer(desk: &Desk, event: &str, now: i64) -> Result<Option<String>> {
         }})
         .to_string()
     }))
+}
+
+/// Whether the notary's notes can be read and how many sessions it holds. It creates nothing.
+pub(crate) fn health() -> Result<String> {
+    health_of(&Desk::here().db)
+}
+
+fn health_of(db: &Path) -> Result<String> {
+    if !db.exists() {
+        return Ok("sin encender".to_owned());
+    }
+    let conn = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if governed(&conn, EVERYONE)? {
+        return Ok("encendido en todas las sesiones".to_owned());
+    }
+    let on: i64 = conn.query_row("SELECT COUNT(*) FROM governed WHERE active = 1", [], |r| {
+        r.get(0)
+    })?;
+    Ok(format!("encendido en {on} sesiones"))
 }
 
 /// Answers Claude Code before a tool call. It never fails: what goes wrong is written beside the notes and the call

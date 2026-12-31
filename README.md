@@ -17,6 +17,10 @@ From the release after 0.1.8, the installer also puts the console program in `%L
 new terminal finds `sounding`; uninstalling takes that entry out and leaves the rest of your PATH as it is.
 `sounding path` says whether the folder is there and which `sounding` a new terminal finds first.
 
+`sounding doctor` says whether what Sounding needs on this machine answers (the index, `git`, `gh`, Lumi's platform and
+key, the notary and the plugins) and what to do about what does not. It changes nothing and exits with an error when
+something fails.
+
 ### Sounding in front of `gh`
 
 `sounding shims install gh`, in an administrator's terminal, renames GitHub's `gh.exe` to `orig-gh.exe` and puts a copy

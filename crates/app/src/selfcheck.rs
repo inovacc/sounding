@@ -269,6 +269,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:path", "Línea de órdenes"),
     ("cli:shims", "Línea de órdenes"),
     ("cli:notary", "Línea de órdenes"),
+    ("cli:doctor", "Línea de órdenes"),
     ("cli:evidence", "Línea de órdenes"),
     ("cli:app", "Línea de órdenes"),
     ("cli:org", "Línea de órdenes"),
@@ -1510,7 +1511,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:notary" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:notary" | "cli:doctor" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();

@@ -247,3 +247,24 @@ fn status_says_plan_last_run_and_who_does_not_ask() {
         "{said}"
     );
 }
+
+#[test]
+fn health_says_who_is_governed_and_creates_nothing() {
+    let b = Bench::new("health");
+    assert_eq!(health_of(&b.desk.db).expect("none"), "sin encender");
+    assert!(!b.desk.db.exists());
+    let conn = b.on();
+    assert_eq!(
+        health_of(&b.desk.db).expect("one"),
+        "encendido en 1 sesiones"
+    );
+    conn.execute("INSERT INTO governed VALUES (?1, 1)", [EVERYONE])
+        .expect("everyone");
+    assert_eq!(
+        health_of(&b.desk.db).expect("all"),
+        "encendido en todas las sesiones"
+    );
+    let odd = b.root.join("odd.sqlite");
+    std::fs::write(&odd, "this is not a database, only a text long enough").expect("odd");
+    assert!(health_of(&odd).is_err());
+}
