@@ -1,5 +1,5 @@
 # Command names
-<!-- rev:003 (RFC 3339) 2026-12-31T20:30:10Z -->
+<!-- rev:004 (RFC 3339) 2026-12-31T21:55:00Z -->
 
 How the commands of `sounding` are named, and the old names that still work.
 
@@ -38,7 +38,7 @@ commands ([`README.md`](../README.md)), and they do not change.
 | `sounding /organize plan` | `sounding organize plan --dest <destino>` | 2026-12-24 | 2027-01-24 |
 | `sounding /worktrees <repo>` | `sounding worktrees --repo <repo>` | 2026-12-24 | 2027-01-24 |
 | `sounding /worktree create <repo> <nombre>` | `sounding feature <nombre> --repo <repo>` | 2026-12-24 | 2027-01-24 |
-| `sounding /worktree remove <nombre>` | `sounding remove-worktree <nombre>` | 2026-12-24 | 2027-01-24 |
+| `sounding /worktree remove <nombre>` | `sounding worktrees remove <nombre>` | 2026-12-24 | 2027-01-24 |
 | `sounding duplicates` | `sounding organize duplicates` | 2026-12-31 | 2027-01-31 |
 | `sounding plan` | `sounding organize plan` | 2026-12-31 | 2027-01-31 |
 | `sounding join` | `sounding organize join` | 2026-12-31 | 2027-01-31 |
@@ -55,3 +55,4 @@ commands ([`README.md`](../README.md)), and they do not change.
 | `sounding refs` | `sounding repo refs` | 2026-12-31 | 2027-01-31 |
 | `sounding status` | `sounding repo status` | 2026-12-31 | 2027-01-31 |
 | `sounding diff` | `sounding repo diff` | 2026-12-31 | 2027-01-31 |
+| `sounding remove-worktree` | `sounding worktrees remove` | 2026-12-31 | 2027-01-31 |

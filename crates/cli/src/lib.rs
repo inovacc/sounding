@@ -480,6 +480,8 @@ enum Cmd {
     /// under the home, with the totals. `--finish` removes the finished ones and the records without a folder (of
     /// one repository, or of all with `--all`); an open one is never touched and the branches stay. A worktree
     /// exists only while its feature is worked on: `sounding feature` refuses a new one while a finished one stays.
+    /// `worktrees remove <name>` removes one.
+    #[command(args_conflicts_with_subcommands = true)]
     Worktrees {
         #[arg(long, conflicts_with = "all")]
         repo: Option<String>,
@@ -489,9 +491,17 @@ enum Cmd {
         finish: bool,
         #[arg(long)]
         json: bool,
+        #[command(subcommand)]
+        cmd: Option<WorktreesCmd>,
     },
-    /// Remove one named worktree, only when Sounding's normal finished-worktree checks allow it.
-    RemoveWorktree { name: String },
+    /// `worktrees remove` as it was written before: an old form ([`old_forms`]), not in the help.
+    RemoveWorktree {
+        /// The worktree's folder, its feature or its whole name.
+        name: String,
+        /// The repository it belongs to (a folder, `<org>/<repo>` or a name), when several have one of that name.
+        #[arg(long)]
+        repo: Option<String>,
+    },
     /// The branches and worktrees a repository has piled up: those the base holds, those its remote holds in full, those
     /// whose remote branch is gone, those left untouched, the recent ones, the copies Organizar brought, the worktrees
     /// whose folder or record is gone. `--all`: every repository under the home, most first. `--sweep` deletes the
@@ -749,6 +759,19 @@ enum AppCmd {
         /// The signed setup executable and its adjacent `.sig` file.
         #[arg(long, value_name = "SETUP_EXE")]
         from: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorktreesCmd {
+    /// Remove one worktree by its name, only when its work is committed and its remote or its base holds it. The
+    /// branch stays.
+    Remove {
+        /// The worktree's folder, its feature or its whole name.
+        name: String,
+        /// The repository it belongs to (a folder, `<org>/<repo>` or a name), when several have one of that name.
+        #[arg(long)]
+        repo: Option<String>,
     },
 }
 
@@ -1183,6 +1206,89 @@ pub fn pruned_line(root: &str) -> String {
 pub fn cut_history_line(points: usize) -> String {
     let word = if points == 1 { "punto" } else { "puntos" };
     format!("      su historia se corta en {points} {word}: falta la anterior")
+}
+
+/// The repository (its main folder) of the one worktree `name` means: `given` when it is one, else the only indexed
+/// repository that has a worktree of that name.
+///
+/// # Errors
+/// `given` has no such worktree; or none, or more than one, of the indexed repositories has it.
+fn worktree_owner(idx: &Index, name: &str, given: Option<PathBuf>) -> Result<PathBuf> {
+    let one = given.is_some();
+    let roots = match given {
+        Some(root) => vec![root],
+        None => idx
+            .repositories()?
+            .into_iter()
+            .map(|r| PathBuf::from(r.root))
+            .collect(),
+    };
+    let mut owners = Vec::<PathBuf>::new();
+    for path in &roots {
+        let Ok(repo) = project::worktree::main_repository(path) else {
+            continue;
+        };
+        let Some(root) = repo.workdir().map(Path::to_path_buf) else {
+            continue;
+        };
+        if owners.contains(&root) {
+            continue;
+        }
+        if project::worktree::list(&repo)?
+            .iter()
+            .any(|f| project::worktree::matches_name(f, name))
+        {
+            owners.push(root);
+        }
+    }
+    match owners.as_slice() {
+        [owner] => Ok(owner.clone()),
+        [] if one => anyhow::bail!("{} no tiene un worktree «{name}»", roots[0].display()),
+        [] => anyhow::bail!("ningún repositorio del índice tiene un worktree «{name}»"),
+        several => {
+            let several: Vec<String> = several.iter().map(|p| p.display().to_string()).collect();
+            anyhow::bail!(
+                "varios repositorios tienen un worktree «{name}»: {}; di cuál con --repo",
+                several.join(", ")
+            )
+        }
+    }
+}
+
+/// `worktrees remove`: the one worktree `name` means, of `repo` when it is given.
+fn remove_worktree(idx: &Index, db: &Path, name: &str, repo: Option<&str>) -> Result<()> {
+    let home = newproject::home(db, None).ok();
+    let given = repo
+        .map(|r| workspace::resolve_repo_known(idx, home.as_deref(), Some(r)))
+        .transpose()?;
+    let owner = worktree_owner(idx, name, given)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let folders = workspace::worktree_folders(idx, home.as_deref(), Some(&owner.to_string_lossy()));
+    // read before the act: afterwards the worktree is not listed and its local branch may be gone
+    let before = workspace::removed_branch(idx, home.as_deref(), &owner, name);
+    let result = project::janitor::finish_named(&owner, name, now);
+    forget_removed_worktrees(idx, &folders);
+    let result = result?;
+    let removed = result.done.iter().any(|d| d.class == "worktree");
+    for done in result.done {
+        println!("quitado  {}  {}", done.class, done.what);
+    }
+    // BUG-81: a branch that is only pushed and has no pull request is said, after the removal
+    if removed && let Some(before) = &before {
+        let said = workspace::lines_after_removal(before, || {
+            let origin = workspace::origin_url(&owner)?;
+            Ok(Box::new(workspace::GithubForge::new(&origin)?))
+        });
+        for line in said {
+            println!("{line}");
+        }
+    }
+    for refused in result.refused {
+        println!("conservado  {}  {}", refused.what, refused.reason);
+    }
+    Ok(())
 }
 
 /// What a command that removes worktree folders does to the index once its act has returned (BUG-175): the rows
@@ -1812,7 +1918,7 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
             repo.into(),
         ]);
     } else if parts.len() == 3 && parts[0] == "/worktree" && parts[1] == "remove" {
-        out.extend(["remove-worktree".into(), parts[2].clone().into()]);
+        out.extend(["worktrees".into(), "remove".into(), parts[2].clone().into()]);
     } else {
         anyhow::bail!("comando slash desconocido: {}", parts.join(" "))
     }
@@ -2578,7 +2684,11 @@ fn execute(cli: Cli) -> Result<()> {
             all,
             finish,
             json,
+            cmd,
         } => {
+            if let Some(WorktreesCmd::Remove { name, repo }) = cmd {
+                return remove_worktree(&idx, &db, &name, repo.as_deref());
+            }
             let home = newproject::home(&db, None).ok();
             let repo = match repo {
                 Some(r) => Some(workspace::locate(&idx, home.as_deref(), &r)?),
@@ -2846,66 +2956,8 @@ fn execute(cli: Cli) -> Result<()> {
                 eprintln!("hay más: se muestran {SEARCH_MAX} de cada clase; acota el texto");
             }
         }
-        Cmd::RemoveWorktree { name } => {
-            let roots = idx
-                .repositories()?
-                .into_iter()
-                .map(|r| PathBuf::from(r.root));
-            let mut matches = Vec::<PathBuf>::new();
-            for path in roots {
-                let Ok(repo) = project::worktree::main_repository(&path) else {
-                    continue;
-                };
-                let Some(root) = repo.workdir().map(Path::to_path_buf) else {
-                    continue;
-                };
-                if matches.iter().any(|p| p == &root) {
-                    continue;
-                }
-                if project::worktree::list(&repo)?
-                    .iter()
-                    .any(|f| project::worktree::matches_name(f, &name))
-                {
-                    matches.push(root);
-                }
-            }
-            if matches.len() != 1 {
-                anyhow::bail!(
-                    "{} worktrees se llaman «{name}»; usa un nombre de carpeta único",
-                    matches.len()
-                );
-            }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-            let home = newproject::home(&db, None).ok();
-            let folders = workspace::worktree_folders(
-                &idx,
-                home.as_deref(),
-                Some(&matches[0].to_string_lossy()),
-            );
-            // read before the act: afterwards the worktree is not listed and its local branch may be gone
-            let before = workspace::removed_branch(&idx, home.as_deref(), &matches[0], &name);
-            let result = project::janitor::finish_named(&matches[0], &name, now);
-            forget_removed_worktrees(&idx, &folders);
-            let result = result?;
-            let removed = result.done.iter().any(|d| d.class == "worktree");
-            for done in result.done {
-                println!("quitado  {}  {}", done.class, done.what);
-            }
-            // BUG-81: a branch that is only pushed and has no pull request is said, after the removal
-            if removed && let Some(before) = &before {
-                let said = workspace::lines_after_removal(before, || {
-                    let origin = workspace::origin_url(&matches[0])?;
-                    Ok(Box::new(workspace::GithubForge::new(&origin)?))
-                });
-                for line in said {
-                    println!("{line}");
-                }
-            }
-            for refused in result.refused {
-                println!("conservado  {}  {}", refused.what, refused.reason);
-            }
+        Cmd::RemoveWorktree { name, repo } => {
+            remove_worktree(&idx, &db, &name, repo.as_deref())?;
         }
         Cmd::Organize { cmd } | Cmd::Organizing(cmd) => match cmd {
             OrganizeCmd::Duplicates { json } => {
@@ -3770,14 +3822,17 @@ mod tests {
             .to_string();
         for form in old_forms::OLD_FORMS.iter().filter(|f| words(f)) {
             let (group, name) = form.new.split_once(' ').expect("a group and a command");
-            assert_eq!(name, form.old);
-            assert!(["organize", "repo"].contains(&group), "{group}");
+            assert!(name == form.old || form.old == "remove-worktree", "{name}");
+            assert!(
+                ["organize", "repo", "worktrees"].contains(&group),
+                "{group}"
+            );
             let typed = args(&["sounding", "--db", "x", form.old, "--help"]);
             let start = command_start(&typed).expect("a command");
             let found = old_forms::find(&slash_words(&typed, start)).expect("in the table");
             assert_eq!(found.old, form.old);
             let old = parse(typed).err().expect("help").to_string();
-            let new = parse(args(&["sounding", group, form.old, "--help"]))
+            let new = parse(args(&["sounding", group, name, "--help"]))
                 .err()
                 .expect("help");
             let options = |s: &str| s.split_once("Options:").map(|(_, o)| o.to_owned());
@@ -3785,7 +3840,7 @@ mod tests {
             assert_eq!(options(&old), options(&new.to_string()), "{}", form.old);
             assert!(!help.contains(&format!("\n  {} ", form.old)), "{help}");
         }
-        assert_eq!(old_forms::OLD_FORMS.iter().filter(|f| words(f)).count(), 16);
+        assert_eq!(old_forms::OLD_FORMS.iter().filter(|f| words(f)).count(), 17);
         assert!(help.contains("\n  organize "), "{help}");
         let now = args(&["sounding", "organize", "plan"]);
         assert!(old_forms::find(&slash_words(&now, 1)).is_none());
@@ -4482,6 +4537,61 @@ mod tests {
         );
         drop(idx);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Two repositories with a worktree of the same name: without `--repo` both are named and none is chosen; with it,
+    /// that one; a name nobody has is refused, and `remove` does not mix with the flags of the listing.
+    #[test]
+    fn a_worktree_to_remove_is_the_only_one_of_its_name_or_that_of_the_repository_given() {
+        let dir = tree("remove-worktree-owner");
+        let mut roots = Vec::new();
+        for (name, worktrees) in [("one", &["both", "only"][..]), ("two", &["both"][..])] {
+            let root = dir.join("acme").join(name);
+            fs::create_dir_all(&root).expect("mkdir");
+            let repo = Repository::init(&root).expect("init");
+            commit(&repo, &root, "f.txt", "1\n", 1_000);
+            for w in worktrees {
+                repo.worktree(w, &dir.join(format!("acme_{name}_{w}")), None)
+                    .expect("worktree");
+            }
+            roots.push(root);
+        }
+        let mut idx = Index::open(&dir.join("index.sqlite")).expect("index");
+        scan_into(&mut idx, &dir, 3, git::ScanLimits::default(), &mut |_| {}).expect("scan");
+        let same = |a: &Path, b: &Path| assert!(workspace::same_folder(a, b), "{a:?} {b:?}");
+
+        let only = worktree_owner(&idx, "only", None).expect("only");
+        same(&only, &roots[0]);
+        let several = worktree_owner(&idx, "both", None)
+            .expect_err("two")
+            .to_string();
+        for part in ["one", "two", "--repo"] {
+            assert!(several.contains(part), "{several}");
+        }
+        let given = worktree_owner(&idx, "both", Some(roots[1].clone())).expect("two");
+        same(&given, &roots[1]);
+        assert!(worktree_owner(&idx, "only", Some(roots[1].clone())).is_err());
+        assert!(worktree_owner(&idx, "nobody", None).is_err());
+        drop(idx);
+        let _ = fs::remove_dir_all(dir);
+
+        let takes = |a: &[&str]| Cli::try_parse_from(a).is_ok();
+        assert!(takes(&[
+            "sounding",
+            "worktrees",
+            "remove",
+            "x",
+            "--repo",
+            "a/b"
+        ]));
+        assert!(takes(&["sounding", "worktrees", "--all", "--finish"]));
+        assert!(!takes(&[
+            "sounding",
+            "worktrees",
+            "--finish",
+            "remove",
+            "x"
+        ]));
     }
 
     #[test]
