@@ -27,6 +27,10 @@ fn installed_window(own: &std::path::Path) -> Option<std::path::PathBuf> {
 const STACK_BYTES: usize = 32 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    // a copy of this program named gh.exe is that tool, not `sounding` (`cli::shims`)
+    if let Some(code) = cli::shims::as_tool() {
+        std::process::exit(code);
+    }
     match std::thread::Builder::new()
         .name("sounding".into())
         .stack_size(STACK_BYTES)

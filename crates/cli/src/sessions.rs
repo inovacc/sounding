@@ -423,8 +423,28 @@ fn is_claude_image(image: &str) -> bool {
 ///
 /// # Errors
 /// Fails when Windows does not give the list, or stops before its end.
-#[allow(unsafe_code)]
 fn processes() -> Result<Vec<Process>> {
+    Ok(snapshot()?
+        .into_iter()
+        .map(|p| (p.image, u64::from(p.id)))
+        .collect())
+}
+
+/// A running process as Windows lists it.
+pub(crate) struct Running {
+    /// The name of its executable file.
+    pub(crate) image: String,
+    pub(crate) id: u32,
+    /// The process that started it, which may have ended.
+    pub(crate) parent: u32,
+}
+
+/// Every running process.
+///
+/// # Errors
+/// Fails when Windows does not give the list, or stops before its end.
+#[allow(unsafe_code)]
+pub(crate) fn snapshot() -> Result<Vec<Running>> {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -448,10 +468,11 @@ fn processes() -> Result<Vec<Process>> {
             .iter()
             .position(|c| *c == 0)
             .unwrap_or(entry.szExeFile.len());
-        out.push((
-            String::from_utf16_lossy(&entry.szExeFile[..end]),
-            u64::from(entry.th32ProcessID),
-        ));
+        out.push(Running {
+            image: String::from_utf16_lossy(&entry.szExeFile[..end]),
+            id: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+        });
         // SAFETY: as for Process32FirstW above.
         more = unsafe { Process32NextW(snapshot, &raw mut entry) };
     }

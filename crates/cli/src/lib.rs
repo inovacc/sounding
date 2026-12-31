@@ -13,6 +13,7 @@ pub mod plugin;
 pub mod remote;
 pub mod repocmd;
 pub mod sessions;
+pub mod shims;
 pub mod strings;
 mod user_path;
 pub mod workspace;
@@ -39,6 +40,32 @@ struct Cli {
     db: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum ShimsCmd {
+    /// Rename the original `gh.exe` to `orig-gh.exe`, put the copy in this program's folder and point Git's GitHub
+    /// credentials at the original's new name. Renaming in `Program Files` needs an administrator's terminal. Run
+    /// again to renew the copy, or after an update of `gh` put the original back.
+    Install {
+        /// `gh` (`git` is not installed yet).
+        tool: String,
+        /// The original program; without it, the one a new terminal finds.
+        #[arg(long)]
+        original: Option<PathBuf>,
+    },
+    /// Give the original its name back, and Git's credentials its path, and take the copy out.
+    Restore { tool: String },
+    /// Whether a new terminal's `gh` goes through Sounding.
+    Status,
+    /// What was called, most called first: what Sounding still has to do itself.
+    Report {
+        /// Only the calls of the last days.
+        #[arg(long)]
+        since_days: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -395,6 +422,12 @@ enum Cmd {
         /// Take this program's folder out of your PATH.
         #[arg(long)]
         remove: bool,
+    },
+    /// Sounding in front of GitHub's `gh`: a new terminal's `gh` is a copy of this program that runs the original as
+    /// typed and notes the call (the command and the names of its options, never a value).
+    Shims {
+        #[command(subcommand)]
+        cmd: ShimsCmd,
     },
     /// List indexed repositories.
     Repos,
@@ -1964,6 +1997,17 @@ fn execute(cli: Cli) -> Result<()> {
         return app_install::install(from);
     }
 
+    if let Cmd::Shims { cmd } = &cli.cmd {
+        let said = match cmd {
+            ShimsCmd::Install { tool, original } => shims::install_here(tool, original.as_deref())?,
+            ShimsCmd::Restore { tool } => shims::restore_here(tool)?,
+            ShimsCmd::Status => shims::status_here()?,
+            ShimsCmd::Report { since_days, json } => shims::report_here(*since_days, *json)?,
+        };
+        print!("{said}");
+        return Ok(());
+    }
+
     // The PATH is the machine's, not the index's: the installer runs this before there is an index.
     if let Cmd::Path { add, remove } = &cli.cmd {
         let act = match (add, remove) {
@@ -1991,6 +2035,9 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Path { .. } => {
             anyhow::bail!("sounding path is handled before opening the index")
+        }
+        Cmd::Shims { .. } => {
+            anyhow::bail!("sounding shims is handled before opening the index")
         }
         Cmd::Projects {
             org,
