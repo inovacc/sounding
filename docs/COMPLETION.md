@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:014 (RFC 3339) 2026-12-31T23:20:00Z -->
+<!-- rev:015 (RFC 3339) 2026-12-31T23:58:00Z -->
 
-Dónde está el trabajo (2026-12-31): el notario de sesiones (C-155) está instalado (PR #185, #186 y #191) y gobierna dos sesiones, `legein` y `sounding`. Las demás sesiones de la máquina tienen el aviso y entregan su plan (cinco ya lo hicieron); encenderlo en todas es del operador (`sounding notary on --all` y `/reload-plugins` en cada pestaña). `sounding doctor` (C-17) está instalado. Los comandos de Organizar y las lecturas de un repositorio tienen grupo (C-50, PR #188 y #190). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Después: el resto de C-50 y C-18.
+Dónde está el trabajo (2026-12-31): las 81 líneas sin empezar se compararon con el código de `main` (`9153f4f`): 2 estaban hechas (C-28 y C-36), 10 solo esperan una ejecución o una medida (C-29, C-30, C-32 a C-35, C-37 a C-39 y C-105) y las demás faltan enteras o en parte. el notario de sesiones (C-155) está instalado (PR #185, #186 y #191) y gobierna dos sesiones, `legein` y `sounding`. Las demás sesiones de la máquina tienen el aviso y entregan su plan (cinco ya lo hicieron); encenderlo en todas es del operador (`sounding notary on --all` y `/reload-plugins` en cada pestaña). `sounding doctor` (C-17) está instalado. Los comandos de Organizar, las lecturas de un repositorio y `worktrees remove` tienen su nombre nuevo (C-50, PR #188, #190, #192 y #193). Una ola solo de documentos se entrega al notario sin prueba de compilación (PR #193). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Después: C-156, que `organize map` diga por dónde va.
 
 ## Request
 
@@ -48,8 +48,9 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [x] ~~**C-14 · `BUGS BUG-195`** (agent) Traer el trabajo posterior de un repositorio sin commits — done-signal: el segundo `apply` añade una rama `wip`~~ — done 2026-12-31: `625f9d7`, PR #182; en una carpeta de prueba, el segundo `apply` añade una rama `wip` con los dos archivos y `main` no cambia (self-verified (same-model); `task check` salida 0)
 - [~] **C-15 · `BUGS BUG-54`** (agent) Distinguir un claude que espera de uno muerto — done-signal: `sessions open` dice vivo pero sin registrar — since 2026-12-31T10:10:44Z: escrito y con pruebas (PR #181); falta abrir una pestaña de claude que espere (C-129)
 - [~] **C-16 · `BUGS BUG-44`** (agent) `feature --harness` guarda la sesión que abre — done-signal: aparece en `sounding sessions list` — since 2026-12-31T14:09:56Z: el código está en el PR #182 con su prueba; falta un `feature --harness` real, que abre una pestaña en su cuenta (C-129)
-- [~] **C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra — since 2026-12-31T23:12:00Z: rama `fix/stale-sessions`
+- [x] ~~**C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra~~ — done 2026-12-31: `e7d297a`, PR #194; con el programa instalado, la sesión guardada para un worktree salió de la lista al terminarlo con `feature --done` y las otras 32 siguen (self-verified (same-model); `task check` salida 0); sin ejecutar con `janitor`, `--deliver` ni `land --apply`
 - [~] **C-155 · `BACKLOG B-100`** (agent) El notario de sesiones, olas 1 a 6 — done-signal: en `legein`, un cambio sin plan se niega, el plan corregido lo deja pasar, y `sounding notary next` dice el siguiente paso con el programa instalado — since 2026-12-31T16:10:00Z: instalado (PR #185, #186, #191). Visto en la sesión `sounding`: un cambio sin plan, negado; un plan incompleto, rechazado; con el plan aceptado, el mismo cambio pasa; fuera de las carpetas, negado desde Write, Bash y PowerShell; `notary next` contestó. En `legein`: sus cambios con plan pasan, y uno en una carpeta que su plan no tenía se negó; corrigió el plan, se aceptó y siguió
+- [ ] **C-156 · `BUGS BUG-224`** (agent) `organize map` dice por dónde va mientras recorre un disco — done-signal: sobre `B:\`, una línea de avance antes de los 5 segundos
 - [x] ~~**C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde~~ — done 2026-12-31: PR #187; on this machine `sounding doctor` answered in 2.3 s, 0 failures and 1 warning (Codex's plugin at 0.1.0), and with no index, git or gh it named each (self-verified (same-model))
 - [x] ~~**C-18 · `BUGS BUG-107`** (agent) Un mensaje por causa al comprobar la clave de Lumi — done-signal: el fallo de auditoría tiene el suyo~~ — done: `9a64f85` ya estaba en `main`; el fallo de registro tiene su mensaje (`ui/src/LumiChat.tsx:379`); no visto en la ventana (self-verified (same-model))
 - [x] ~~**C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados~~ — done 2026-12-31: `e4527e2`, PR #184; desde `inovacc/sounding`, `ask "Taskfile.yml"` enseña primero su propio archivo, de 1421 (self-verified (same-model)); el tiempo y los aciertos ajenos siguen abiertos en BUG-140
@@ -61,10 +62,10 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [ ] **C-25 · `BUGS BUG-186`** (agent) La ventana ofrece el plugin una sola vez (punto 5.4 de la ola) — done-signal: aviso visto y el «no» recordado
 - [ ] **C-26 · `BUGS BUG-1, BUG-113`** (agent) La ventana muestra cuántos proyectos lleva el plan — done-signal: contador visto y plan cronometrado
 - [ ] **C-27 · `BUGS REL-6`** (agent) Una segunda copia abierta conserva las vistas — done-signal: vistas visibles en la segunda copia, o fila en ISSUES
-- [ ] **C-28 · `BUGS BUG-16`** (agent) Un comando que dice qué contiene una carpeta y cuánto pesa — done-signal: lista carpetas que no son repositorios
-- [ ] **C-29 · `BUGS BUG-13`** (agent) Medir el tiempo del plan sobre el índice completo — done-signal: tiempo y comando en la fila
-- [ ] **C-30 · `BUGS BUG-20`** (agent) Medir en qué gasta el tiempo `repo list` — done-signal: tiempos por parte en la fila
-- [ ] **C-31 · `BUGS BUG-23`** (agent) Medir `intake` y quitar el segundo recorrido — done-signal: tiempos antes y después
+- [x] ~~**C-28 · `BUGS BUG-16`** (agent) Un comando que dice qué contiene una carpeta y cuánto pesa — done-signal: lista carpetas que no son repositorios~~ — done: `sounding organize map <carpeta>` ya estaba en `main` (`crates/cli/src/lib.rs:256`); ejecutado 2026-12-31 con el programa instalado sobre una carpeta de `B:` que no es un repositorio: 5 entradas con su tipo y su tamaño, 2.5 GB, 2 s (self-verified (same-model)); sobre un disco entero calla mientras recorre (BUG-224)
+- [ ] **C-29 · `BUGS BUG-13`** (agent) Medir el tiempo del plan sobre el índice completo — done-signal: tiempo y comando en la fila — espera: el plan completo lee los repositorios de `D:`, disco que no se usa por orden del operador (2026-12-26)
+- [x] ~~**C-30 · `BUGS BUG-20`** (agent) Medir en qué gasta el tiempo `repo list` — done-signal: tiempos por parte en la fila~~ — done 2026-12-31: medido, los tiempos están en la fila; la primera vez 17.5 s y después 3 s, donde eran 129 s (self-verified (same-model))
+- [ ] **C-31 · `BUGS BUG-23`** (agent) Medir `intake` y quitar el segundo recorrido — done-signal: tiempos antes y después — espera: la medida es sobre `D:\repos`, disco que no se usa por orden del operador (2026-12-26)
 
 ## Falta solo ejecutarlo
 
@@ -72,7 +73,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [ ] **C-33 · `BUGS BUG-103`** (agent) `org add` de una organización grande — done-signal: salida 0 y repositorios clonados
 - [ ] **C-34 · `BUGS BUG-126`** (agent) `janitor --remote --apply` en GitHub real — done-signal: el registro de la ejecución
 - [ ] **C-35 · `BUGS BUG-49`** (agent) `worktrees --all --finish` real — done-signal: una línea por carpeta
-- [ ] **C-36 · `BUGS BUG-167`** (agent) Un cambio que es solo de fin de línea — done-signal: cuenta cero archivos sin confirmar
+- [x] ~~**C-36 · `BUGS BUG-167`** (agent) Un cambio que es solo de fin de línea — done-signal: cuenta cero archivos sin confirmar~~ — done: `crates/project/src/worktree.rs:761`, con la prueba `a_file_modified_only_in_its_line_endings_is_not_uncommitted_work`, que cuenta cero (self-verified (same-model)); el estado no se ha visto en un repositorio real
 - [ ] **C-37 · `BUGS BUG-42`** (agent) `codex resume --last` en una carpeta sin sesión — done-signal: resultado escrito en la fila
 - [ ] **C-38 · `BUGS BUG-6, BUG-15, BUG-182`** (agent) Tres recorridos de la ventana: Lumi tras mover un repositorio, añadir carpeta, sin disco fijo — done-signal: lo visto en cada uno
 - [ ] **C-39 · `BACKLOG B-86`** (agent) La pregunta de la estimación en una terminal — done-signal: pregunta vista y respuesta guardada
@@ -92,7 +93,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 ## Trabajo futuro: ramas, entregas y GitHub
 
-- [ ] **C-50 · `BACKLOG B-97`** (agent) Los cambios de nombre de comandos pendientes (varias entregas) — done-signal: `APPLY.md` sin `pending` — hechos: el grupo `organize` (PR #188), las lecturas de `repo` (PR #190); `worktrees remove` va en el PR #192
+- [ ] **C-50 · `BACKLOG B-97`** (agent) Los cambios de nombre de comandos pendientes (varias entregas) — done-signal: `APPLY.md` sin `pending` — hechos: el grupo `organize` (PR #188), las lecturas de `repo` (PR #190); `worktrees remove` (PR #192 y #193); queda la fila D-1, el texto del plugin sobre `--sync-main`, escrito en el PR #194 y sin publicar hasta la próxima versión
 - [ ] **C-51 · `BACKLOG B-98`** (agent) `--json` en las lecturas que no lo tienen — done-signal: cada una imprime JSON
 - [ ] **C-52 · `BACKLOG B-59`** (agent) `--done` pone al día la base y limpia — done-signal: tras `--done`, la base es igual a origin
 - [ ] **C-53 · `BACKLOG B-68`** (agent) Tarea que devuelve la versión anterior — done-signal: vuelve `sounding.prev.exe`
@@ -201,8 +202,8 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 - Las limitaciones aceptadas de [`ISSUES.md`](ISSUES.md), I-1 a I-19.
 - Otros sistemas operativos: aplazados, Windows primero.
-- `BUGS.md` tiene 221 filas y ninguna se cierra sin la palabra del operador. De ellas, 143 dicen un cambio hecho y no
+- `BUGS.md` tiene 227 filas y ninguna se cierra sin la palabra del operador. De ellas, 143 dicen un cambio hecho y no
   nombran nada pendiente, y 6 más (BUG-11, BUG-198, REL-2 a REL-5) las cumple el código o el documento según la lectura
   del 2026-12-31.
-- `BACKLOG.md` tiene 98 filas; 7 están construidas sin trabajo pendiente (B-10, B-11, B-14, B-27, B-28, B-75, B-90). La
+- `BACKLOG.md` tiene 103 filas; 7 están construidas sin trabajo pendiente (B-10, B-11, B-14, B-27, B-28, B-75, B-90). La
   forma de nombrar las ramas que B-14 dejaba abierta es, en el código, `copia/<copia>/<rama>`.
