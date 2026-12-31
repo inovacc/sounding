@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:011 (RFC 3339) 2026-12-31T20:17:32Z -->
+<!-- rev:012 (RFC 3339) 2026-12-31T21:58:00Z -->
 
-Dónde está el trabajo (2026-12-31): el notario de sesiones (C-155) está fusionado (PR #185 y #186), instalado y encendido en `legein`; esa sesión todavía no lo consulta, porque hay que escribir `/reload-plugins` en su pestaña. `sounding doctor` (C-17) está instalado. Los diez comandos de Organizar pasan a `sounding organize` (C-50, PR #188). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Después: el resto de C-50 y C-18.
+Dónde está el trabajo (2026-12-31): el notario de sesiones (C-155) está instalado (PR #185, #186 y #191) y gobierna dos sesiones, `legein` y `sounding`. Las demás sesiones de la máquina tienen el aviso y entregan su plan; encenderlo en todas es del operador (`sounding notary on --all` y `/reload-plugins` en cada pestaña). `sounding doctor` (C-17) está instalado. Los comandos de Organizar y las lecturas de un repositorio tienen grupo (C-50, PR #188 y #190). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Después: el resto de C-50 y C-18.
 
 ## Request
 
@@ -49,7 +49,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [~] **C-15 · `BUGS BUG-54`** (agent) Distinguir un claude que espera de uno muerto — done-signal: `sessions open` dice vivo pero sin registrar — since 2026-12-31T10:10:44Z: escrito y con pruebas (PR #181); falta abrir una pestaña de claude que espere (C-129)
 - [~] **C-16 · `BUGS BUG-44`** (agent) `feature --harness` guarda la sesión que abre — done-signal: aparece en `sounding sessions list` — since 2026-12-31T14:09:56Z: el código está en el PR #182 con su prueba; falta un `feature --harness` real, que abre una pestaña en su cuenta (C-129)
 - [ ] **C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra
-- [~] **C-155 · `BACKLOG B-100`** (agent) El notario de sesiones, olas 1 a 6 — done-signal: en `legein`, un cambio sin plan se niega, el plan corregido lo deja pasar, y `sounding notary next` dice el siguiente paso con el programa instalado — since 2026-12-31T16:10:00Z: fusionado e instalado (PR #185, #186); falta verlo en una sesión real de Claude
+- [~] **C-155 · `BACKLOG B-100`** (agent) El notario de sesiones, olas 1 a 6 — done-signal: en `legein`, un cambio sin plan se niega, el plan corregido lo deja pasar, y `sounding notary next` dice el siguiente paso con el programa instalado — since 2026-12-31T16:10:00Z: instalado (PR #185, #186, #191). Visto en la sesión `sounding`: un cambio sin plan, negado; un plan incompleto, rechazado; con el plan aceptado, el mismo cambio pasa; fuera de las carpetas, negado desde Write, Bash y PowerShell; `notary next` contestó. En `legein`: sus cambios con plan pasan; todavía no se ha visto negar ninguno allí
 - [x] ~~**C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde~~ — done 2026-12-31: PR #187; on this machine `sounding doctor` answered in 2.3 s, 0 failures and 1 warning (Codex's plugin at 0.1.0), and with no index, git or gh it named each (self-verified (same-model))
 - [ ] **C-18 · `BUGS BUG-107`** (agent) Un mensaje por causa al comprobar la clave de Lumi — done-signal: el fallo de auditoría tiene el suyo
 - [x] ~~**C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados~~ — done 2026-12-31: `e4527e2`, PR #184; desde `inovacc/sounding`, `ask "Taskfile.yml"` enseña primero su propio archivo, de 1421 (self-verified (same-model)); el tiempo y los aciertos ajenos siguen abiertos en BUG-140
@@ -92,7 +92,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 ## Trabajo futuro: ramas, entregas y GitHub
 
-- [ ] **C-50 · `BACKLOG B-97`** (agent) Los cambios de nombre de comandos pendientes (varias entregas) — done-signal: `APPLY.md` sin `pending` — el grupo `organize` va en el PR #188
+- [ ] **C-50 · `BACKLOG B-97`** (agent) Los cambios de nombre de comandos pendientes (varias entregas) — done-signal: `APPLY.md` sin `pending` — hechos: el grupo `organize` (PR #188), las lecturas de `repo` (PR #190); `worktrees remove` va en el PR #192
 - [ ] **C-51 · `BACKLOG B-98`** (agent) `--json` en las lecturas que no lo tienen — done-signal: cada una imprime JSON
 - [ ] **C-52 · `BACKLOG B-59`** (agent) `--done` pone al día la base y limpia — done-signal: tras `--done`, la base es igual a origin
 - [ ] **C-53 · `BACKLOG B-68`** (agent) Tarea que devuelve la versión anterior — done-signal: vuelve `sounding.prev.exe`
