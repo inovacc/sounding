@@ -258,7 +258,7 @@ pub fn indexed_text(i: &Indexed) -> String {
     );
     if i.gone > 0 {
         out.push_str(&format!(
-            "{} contenidos ya no están en su repositorio: `sounding rescan` pone el índice al día\n",
+            "{} contenidos ya no están en su repositorio: `sounding repo rescan` pone el índice al día\n",
             i.gone
         ));
     }

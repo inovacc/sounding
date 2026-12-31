@@ -24,6 +24,7 @@ fn an_old_form_answers_the_same_and_names_the_new_one_on_stderr() {
             "2027-01-24",
         ),
         (&["states"], &["organize", "states"], "2027-01-31"),
+        (&["rescan"], &["repo", "rescan"], "2027-01-31"),
     ] {
         let was = sounding(&db, old);
         let is = sounding(&db, new);

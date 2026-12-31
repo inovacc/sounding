@@ -1157,7 +1157,7 @@ mod tests {
         assert_eq!(
             snap.dirty_count,
             Some(status.files.len() as u32),
-            "the count is what `sounding status` lists"
+            "the count is what `sounding repo status` lists"
         );
         assert_eq!(snap.stash_count(), Some(1));
         let stashes = snap.stashes.as_deref().expect("stashes");

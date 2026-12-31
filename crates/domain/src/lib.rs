@@ -104,7 +104,7 @@ pub struct RepoSnapshot {
     /// The oldest commit with no parent reachable from HEAD; `None` when the walk was cut short
     /// (limit or shallow clone) or there is no commit, because the root cannot be told then.
     pub root_commit: Option<String>,
-    /// Files `sounding status` would list: modified, staged or untracked, ignored left out.
+    /// Files `sounding repo status` would list: modified, staged or untracked, ignored left out.
     /// `None` when git could not read the working tree.
     pub dirty_count: Option<u32>,
     /// A fingerprint of those uncommitted changes (sorted relative paths, change kinds and content hashes), equal on

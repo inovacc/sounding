@@ -24,7 +24,7 @@ const fn slash(old: &'static str, new: &'static str) -> OldForm {
     }
 }
 
-/// A command of Organizar as it was written at the root.
+/// A command of a group (`organize`, `repo`) as it was written at the root.
 const fn root(old: &'static str, new: &'static str) -> OldForm {
     OldForm {
         old,
@@ -38,12 +38,15 @@ const fn root(old: &'static str, new: &'static str) -> OldForm {
 pub(crate) const OLD_FORMS: &[OldForm] = &[
     slash("/repos", "repos"),
     slash("/repo index destination", "scan <destino> --depth 2"),
-    slash("/repo refresh all", "rescan"),
-    slash("/repo refresh <nombre>", "rescan --repo <nombre>"),
-    slash("/repo status <nombre>", "status <ruta>"),
-    slash("/repo history <nombre>", "log <ruta>"),
-    slash("/repo files <nombre>", "files <ruta>"),
-    slash("/repo diff <nombre>", "diff <ruta> <commit más reciente>"),
+    slash("/repo refresh all", "repo rescan"),
+    slash("/repo refresh <nombre>", "repo rescan --repo <nombre>"),
+    slash("/repo status <nombre>", "repo status <ruta>"),
+    slash("/repo history <nombre>", "repo log <ruta>"),
+    slash("/repo files <nombre>", "repo files <ruta>"),
+    slash(
+        "/repo diff <nombre>",
+        "repo diff <ruta> <commit más reciente>",
+    ),
     slash("/repo search <texto…>", "search <texto>"),
     slash("/organize duplicates", "organize duplicates"),
     slash("/organize status", "organize states --json"),
@@ -64,6 +67,12 @@ pub(crate) const OLD_FORMS: &[OldForm] = &[
     root("map", "organize map"),
     root("apply", "organize apply"),
     root("states", "organize states"),
+    root("rescan", "repo rescan"),
+    root("log", "repo log"),
+    root("files", "repo files"),
+    root("refs", "repo refs"),
+    root("status", "repo status"),
+    root("diff", "repo diff"),
 ];
 
 impl OldForm {
