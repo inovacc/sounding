@@ -219,9 +219,9 @@ copies with an index of its own; a copy of the live index is read, never the liv
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 5.1 | - | the installer of fcb66b2 carries `bin\sounding.exe`, same sha256 as the program built | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
-| 5.2 | - | the tests of `crates/cli/src/user_path.rs`, in the gate | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
-| 5.3 | - | none in the repository | not run: the virtual machine starts with the operator's go; installer and steps given to `planchet` 2026-12-31 | built |
+| 5.1 | - | the installer of fcb66b2 carries `bin\sounding.exe`, same sha256 as the program built | Planchet, 2026-12-31: from a terminal, `sounding worktrees` prints its error and the code is 1; console program | proven |
+| 5.2 | - | the tests of `crates/cli/src/user_path.rs`, in the gate | Planchet, 2026-12-31: the entry added once by two installs, `ExpandString` and the other entry kept, removed by the uninstall | proven |
+| 5.3 | - | none in the repository | Planchet, 2026-12-31: a new terminal answers `sounding path` with the installed program; the PATH after the uninstall equals the one before | proven |
 | 5.4 | - | - | not in pull request #177 | open |
 
 ## Amendments
