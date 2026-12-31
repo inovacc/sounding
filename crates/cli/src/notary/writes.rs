@@ -356,12 +356,11 @@ fn written(shell: Shell, name: &str, args: &[Word]) -> Vec<Word> {
         "mkdir" => operands(args, &["-m"]),
         "touch" => operands(args, &["-d", "-r", "-t"]),
         "truncate" => operands(args, &["-s", "-r"]),
-        // `-t folder` names the destination first
-        "cp" | "install" | "ln"
-            if !args
-                .iter()
-                .any(|a| a.text.starts_with("-t") || a.text.starts_with("--target")) =>
-        {
+        "cp" | "install" | "ln" => {
+            // `-t folder` names the destination first
+            if let Some(to) = target_option(args) {
+                return vec![to];
+            }
             let all = operands(args, &["-m"]);
             if all.len() < 2 {
                 return Vec::new();
@@ -370,6 +369,25 @@ fn written(shell: Shell, name: &str, args: &[Word]) -> Vec<Word> {
         }
         "sed" | "perl" => in_place(args),
         _ => Vec::new(),
+    }
+}
+
+/// The folder of `-t folder`, `--target-directory folder` or `--target-directory=folder`.
+fn target_option(args: &[Word]) -> Option<Word> {
+    let long = "--target-directory";
+    let at = args
+        .iter()
+        .position(|a| a.text == "-t" || a.text.starts_with(long))?;
+    let joined = args[at]
+        .text
+        .strip_prefix(long)
+        .and_then(|r| r.strip_prefix('='));
+    match joined {
+        Some(folder) => Some(Word {
+            text: folder.to_owned(),
+            ..args[at].clone()
+        }),
+        None => args.get(at + 1).cloned(),
     }
 }
 
@@ -492,7 +510,9 @@ mod tests {
             ("O=C:/t; O=C:/u; echo x > ${O}/a", vec![]),
             ("for f in a b; do rm \"$f\" keep; done", vec!["keep"]),
             ("cp a /c/d/e", vec!["c:/d/e"]),
-            ("cp -t /c/d a b", vec![]),
+            ("cp -t /c/d a b", vec!["c:/d"]),
+            ("cp a b --target-directory=/c/d", vec!["c:/d"]),
+            ("cp a -t", vec![]),
             ("mv a /c/d", vec!["a", "c:/d"]),
             ("mkdir -p -m 755 x", vec!["x"]),
             ("touch -d yesterday x", vec!["x"]),
