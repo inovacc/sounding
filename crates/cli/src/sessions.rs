@@ -729,6 +729,60 @@ fn harness_session_vars(
 
 /// Opens `s` in a new terminal tab. It returns when the terminal took the tab, not when the harness is up.
 fn open_tab(s: &Saved, shell: &str) -> Result<()> {
+    open_tab_with(s, resumes(s), shell)
+}
+
+/// A session name for the folder `dir`: its name with every character [`valid_name`] refuses turned into `-`, cut
+/// to the length it allows.
+fn tab_name(dir: &Path) -> String {
+    let name: String = dir
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '-'
+                    }
+                })
+                .take(40)
+                .collect()
+        })
+        .unwrap_or_default();
+    if name.is_empty() {
+        "sesion".to_owned()
+    } else {
+        name
+    }
+}
+
+/// The session [`open_new`] opens: `harness` in `dir`, named after the folder, with no arguments of the person.
+fn new_session(harness: &str, dir: PathBuf) -> Saved {
+    Saved {
+        name: tab_name(&dir),
+        dir,
+        harness: harness.to_owned(),
+        args: Vec::new(),
+        last_open: None,
+        opened_pid: None,
+    }
+}
+
+/// Opens `harness` on a new conversation in `dir`, in a new terminal tab. The session is not saved in the index and
+/// its registration is not waited for.
+///
+/// # Errors
+/// Fails when the folder cannot travel to the terminal or does not exist, the harness is not on the PATH, or `wt`
+/// cannot be run or refuses.
+pub(crate) fn open_new(harness: &str, dir: &Path) -> Result<()> {
+    let dir = std::path::absolute(dir).with_context(|| format!("la carpeta {}", dir.display()))?;
+    open_tab_with(&new_session(harness, dir), false, SHELLS[0])
+}
+
+/// [`open_tab`] with the caller saying whether the harness goes on with the folder's last conversation.
+fn open_tab_with(s: &Saved, resume: bool, shell: &str) -> Result<()> {
     if let Some(why) = refusal(s) {
         bail!("{why}");
     }
@@ -739,7 +793,7 @@ fn open_tab(s: &Saved, shell: &str) -> Result<()> {
         bail!("«{}» no está en el PATH", s.harness);
     }
     let mut wt = Command::new("wt");
-    wt.args(tab_arguments(s, resumes(s), shell));
+    wt.args(tab_arguments(s, resume, shell));
     // Run from inside a claude session, the tab would inherit that session's markers and its messaging
     // token: the new claude then saves no transcript and never registers (BUG-101, observed 2026-11-29).
     // What the person set to configure claude stays.
@@ -1358,6 +1412,22 @@ mod tests {
         assert!(!valid_name(""));
         assert!(!valid_name("a b"));
         assert!(!valid_name("a;b"));
+    }
+
+    #[test]
+    fn a_tab_opened_for_a_folder_has_a_valid_name_whatever_the_folder_is_called() {
+        let dir = PathBuf::from("x").join("mi proyecto.v2 (año)");
+        let s = new_session("claude", dir.clone());
+        assert_eq!(s.name, "mi-proyecto-v2--a-o-");
+        assert_eq!(s.dir, dir);
+        assert!(s.args.is_empty());
+        assert!(refusal(&s).is_none(), "{:?}", refusal(&s));
+        assert_eq!(
+            tab_name(&Path::new("x").join("inovacc_sounding_fix")),
+            "inovacc_sounding_fix"
+        );
+        assert_eq!(tab_name(&Path::new("x").join("a".repeat(60))).len(), 40);
+        assert!(valid_name(&tab_name(Path::new(r"B:\"))));
     }
 
     #[test]

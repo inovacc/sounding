@@ -369,8 +369,45 @@ pub(crate) fn on_path(name: &str) -> Option<Command> {
     None
 }
 
-/// Opens `harness` (`claude`, `codex`) in `dir` on this terminal and waits for it.
+/// Whether the harness runs on this terminal: only when both what it reads and what it writes are one. Without
+/// that, claude falls into `--print` mode with no prompt and ends at once (BUG-79).
+fn runs_here(stdin_terminal: bool, stdout_terminal: bool) -> bool {
+    stdin_terminal && stdout_terminal
+}
+
+/// What is said when the harness was opened in a new tab.
+fn opened_in_tab(harness: &str, dir: &Path) -> String {
+    format!(
+        "aquí no hay una terminal: {harness} se abrió en una pestaña nueva de Windows Terminal, en {}",
+        dir.display()
+    )
+}
+
+/// What is said when the tab could not be opened, with the way to open the session by hand.
+fn not_opened(harness: &str, dir: &Path, why: &str) -> String {
+    format!(
+        "no se abrió ninguna sesión: {why}\n  para abrirla a mano: cd \"{}\" y después {harness}",
+        dir.display()
+    )
+}
+
+/// Opens `harness` (`claude`, `codex`) in `dir`: on this terminal, waiting for it; without a terminal, in a new
+/// Windows Terminal tab. A tab that cannot be opened is said on stderr and is not an error: what the caller made
+/// is already there.
+///
+/// # Errors
+/// Fails, on a terminal only, when the harness is not on the PATH or cannot be started.
 pub(crate) fn launch(harness: &str, dir: &Path) -> Result<()> {
+    if !runs_here(
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    ) {
+        match crate::sessions::open_new(harness, dir) {
+            Ok(()) => println!("{}", opened_in_tab(harness, dir)),
+            Err(e) => eprintln!("{}", not_opened(harness, dir, &format!("{e:#}"))),
+        }
+        return Ok(());
+    }
     let mut cmd = on_path(harness).with_context(|| format!("«{harness}» no está en el PATH"))?;
     let st = cmd
         .current_dir(dir)
@@ -501,5 +538,27 @@ mod tests {
         assert!(may_create(false, false).is_err());
         assert!(may_create(true, false).is_ok());
         assert!(may_create(false, true).is_ok());
+    }
+
+    #[test]
+    fn the_harness_runs_here_only_with_a_terminal_on_both_ends() {
+        assert!(runs_here(true, true));
+        assert!(!runs_here(false, true));
+        assert!(!runs_here(true, false));
+        assert!(!runs_here(false, false));
+    }
+
+    #[test]
+    fn the_messages_say_the_folder_and_how_to_open_it_by_hand() {
+        let dir = Path::new(r"B:\a folder");
+        let opened = opened_in_tab("claude", dir);
+        assert!(opened.contains("pestaña nueva"), "{opened}");
+        assert!(opened.contains(r"B:\a folder"), "{opened}");
+        let failed = not_opened("codex", dir, "wt no está");
+        assert!(failed.starts_with("no se abrió ninguna sesión: wt no está"));
+        assert!(
+            failed.contains("cd \"B:\\a folder\" y después codex"),
+            "{failed}"
+        );
     }
 }
