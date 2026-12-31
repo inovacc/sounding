@@ -437,6 +437,8 @@ mod tests {
             "ls & rm x",
             "cat a | tee b",
             "find . -delete",
+            "find . -execdir touch x {} +",
+            "find . -okdir touch x {} +",
             "sed -i s/a/b/ f",
             "sed -n 1p f -i",
             "sort -ro out in",

@@ -14,8 +14,7 @@ const SERVICE: &str = "sounding";
 const LEGACY_SERVICE: &str = "d-coder";
 const USER: &str = "ai.inovacc.dev";
 
-/// Shorter than the window's: the console asks for a recommendation, not a conversation.
-const MAX_TOKENS: u32 = 300;
+const MAX_TOKENS: u32 = 1500;
 
 const NO_KEY: &str = "sin clave guardada";
 const KEY_REFUSED: &str = "clave rechazada";
@@ -164,7 +163,7 @@ mod tests {
         assert_eq!(body["contents"].as_array().map(Vec::len), Some(1));
         assert_eq!(body["contents"][0]["role"], "user");
         assert_eq!(body["contents"][0]["parts"][0]["text"], "¿qué sigue?");
-        assert_eq!(body["generationConfig"]["maxOutputTokens"], 300);
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 1500);
         assert_eq!(body["generationConfig"]["temperature"], 0);
         assert!(body.get("tools").is_none());
     }

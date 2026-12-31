@@ -10,8 +10,8 @@ use super::facts::{Facts, PlanNow, Run, WaveNow, WaveState};
 use super::{Accepted, Desk, current_plan, governed, open_now, session_id};
 use super::{commands, incidents, lumi, lumi_call, plan, pulls, quilate, route, scm, waves};
 
-/// How long a session waits for Lumi before it gets the calculated order.
-const LUMI_LIMIT: Duration = Duration::from_secs(3);
+/// How long a session waits for Lumi before it gets the calculated order: at 3 seconds she never answered in time.
+const LUMI_LIMIT: Duration = Duration::from_secs(20);
 
 /// The words `rule` writes down for a call that changes something under a plan, and for one outside it.
 const ACTED: [&str; 2] = ["con plan", "con plan, efecto no comprobado"];
