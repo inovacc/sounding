@@ -107,9 +107,8 @@ impl Reader {
                 }
                 '<' => {
                     self.end_word();
-                    if chars.next_if_eq(&'<').is_none() {
-                        self.redirected = Some(false);
-                    } else if chars.next_if_eq(&'<').is_some() {
+                    // `< file` and `<<< text` are only read
+                    if chars.next_if_eq(&'<').is_none() || chars.next_if_eq(&'<').is_some() {
                         self.redirected = Some(false);
                     } else {
                         let _ = chars.next_if_eq(&'-');
