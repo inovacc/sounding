@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:032 (RFC 3339) 2026-12-31T14:30:44Z -->
+<!-- rev:033 (RFC 3339) 2026-12-31T20:24:12Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -20,6 +20,21 @@ new terminal finds `sounding`; uninstalling takes that entry out and leaves the 
 `sounding doctor` says whether what Sounding needs on this machine answers (the index, `git`, `gh`, Lumi's platform and
 key, the notary and the plugins) and what to do about what does not. It changes nothing and exits with an error when
 something fails.
+
+### The notary: a plan before the work
+
+`sounding notary on <session>` makes one open session of Claude Code hand in a plan before it changes anything: what the
+user will be able to do, what will be shown, the folders it writes in and waves of 90 minutes at most. Without an
+accepted plan its edits, and the commands that change something, are refused with the reason; reading always passes.
+Every action it takes is written down.
+
+`sounding notary status` lists each open session with its plan, its last test and its last action. `sounding notary next
+--session <name>` says what that session may do next, best first, and `sounding notary log <name>` shows what it did and
+what was refused. `sounding notary off <name>` stops asking; without a name, for all.
+
+It needs Sounding's plugin in Claude Code (`sounding plugin install --host claude`). A session that was open before the
+plugin arrived asks the notary only after `/reload-plugins` is typed in it, and `status` says so. The rules are in
+[the notary's design](docs/designs/2026-12-31-notary.md).
 
 ### Sounding in front of `gh`
 

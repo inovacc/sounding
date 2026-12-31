@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:031 (RFC 3339) 2026-12-31T14:30:44Z -->
+<!-- rev:032 (RFC 3339) 2026-12-31T20:24:12Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -25,6 +25,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
 - `crates/cli`: the command line (`sounding --help` lists its commands), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin`, or by the installer in `<install>\bin`, which it puts on the user's PATH, so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+  The notary of the sessions (`sounding notary`, `crates/cli/src/notary/`; [`docs/designs/2026-12-31-notary.md`](docs/designs/2026-12-31-notary.md)) is there too: the plugin's hook asks it before every tool call of Claude Code, and its data is `%LOCALAPPDATA%\Sounding\notary.sqlite` (`SOUNDING_NOTARY_DB` for a test);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
