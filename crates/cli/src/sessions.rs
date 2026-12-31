@@ -313,6 +313,61 @@ pub(crate) fn claude_projects() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".claude").join("projects"))
 }
 
+/// The first folder the conversation `file` names (`cwd`) in its first lines.
+///
+/// # Errors
+/// The file cannot be read.
+fn first_cwd(file: &Path) -> std::io::Result<Option<String>> {
+    for line in std::io::BufReader::new(std::fs::File::open(file)?)
+        .lines()
+        .take(40)
+    {
+        let cwd = serde_json::from_str::<serde_json::Value>(&line?)
+            .ok()
+            .and_then(|v| v.get("cwd")?.as_str().map(str::to_owned));
+        if cwd.is_some() {
+            return Ok(cwd);
+        }
+    }
+    Ok(None)
+}
+
+/// Why the conversation folder `folder` cannot be taken as `dir`'s alone, if it cannot: a conversation in it names
+/// another folder, none names one, or one cannot be read.
+fn not_only_of(folder: &Path, dir: &Path) -> Option<String> {
+    let unread = |p: &Path, e: std::io::Error| format!("no se pudo leer {}: {e}", p.display());
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => return Some(unread(folder, e)),
+    };
+    let mut named = false;
+    for entry in entries {
+        let file = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => return Some(unread(folder, e)),
+        };
+        if file.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+            continue;
+        }
+        match first_cwd(&file) {
+            Err(e) => return Some(unread(&file, e)),
+            Ok(Some(cwd)) if fold(Path::new(&cwd)) != fold(dir) => {
+                return Some(format!(
+                    "{} guarda una conversación de {cwd}",
+                    folder.display()
+                ));
+            }
+            Ok(cwd) => named |= cwd.is_some(),
+        }
+    }
+    (!named).then(|| {
+        format!(
+            "ninguna conversación de {} dice de qué carpeta es",
+            folder.display()
+        )
+    })
+}
+
 /// What a repository move does, or with a dry run would do, with claude's conversations.
 #[derive(Debug, Default)]
 pub(crate) struct Conversations {
@@ -325,12 +380,12 @@ pub(crate) struct Conversations {
 /// Renames, under `projects`, the conversation folder of `old` to the one of `new`, and likewise for the folder of
 /// each saved session inside `old`, so that `sessions open` finds them after a repository move. With `apply` false
 /// nothing is renamed. Call it before [`repoint`], which changes the saved folders it reads. Nothing is merged,
-/// overwritten or deleted, and no conversation file is opened.
+/// overwritten or deleted.
 ///
-/// The folder's name loses information (`a-b` and `a\b` give the same one), so folders are never matched by prefix.
-/// The limits that follow: conversations of a subfolder with no saved session stay under the old name; and a folder
-/// whose name is also that of a folder beside the repository, or of a saved session outside it, is left and said. A
-/// folder elsewhere that gives the same name and has no saved session cannot be told apart.
+/// The folder's name loses information (`a-b` and `a\b` give the same one), so a folder is renamed only when its
+/// conversations say it is of that folder alone: each `.jsonl` is read for the folder it names (`cwd`), and nothing
+/// else of its content is printed. Folders are never matched by prefix, so conversations of a subfolder with no
+/// saved session stay under the old name.
 ///
 /// # Errors
 /// The saved sessions cannot be read.
@@ -342,21 +397,11 @@ pub(crate) fn move_conversations(
     apply: bool,
 ) -> Result<Conversations> {
     let mut pairs = vec![(old.to_path_buf(), new.to_path_buf())];
-    let mut outside = Vec::new();
-    for s in load(idx)? {
-        match rebased(&s.dir, old, new) {
-            Some(to) => pairs.push((s.dir, to)),
-            None => outside.push(s.dir),
-        }
-    }
-    if let Some(Ok(beside)) = old.parent().map(std::fs::read_dir) {
-        outside.extend(
-            beside
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_dir() && fold(p) != fold(old)),
-        );
-    }
+    pairs.extend(
+        load(idx)?
+            .into_iter()
+            .filter_map(|s| rebased(&s.dir, old, new).map(|to| (s.dir, to))),
+    );
     let key = |dir: &Path| fold(&conversation_folder(projects, dir));
     let mut done = Conversations::default();
     let mut seen = std::collections::BTreeSet::new();
@@ -368,20 +413,15 @@ pub(crate) fn move_conversations(
             continue;
         }
         let to = conversation_folder(projects, &to_dir);
-        if let Some(other) = outside.iter().find(|o| key(o) == from_key) {
-            let _ = write!(
-                done.lines,
-                "\n  conversaciones de claude sin mover: {} es también la carpeta de {}",
-                from.display(),
-                other.display()
-            );
-        } else if to.exists() {
+        if to.exists() {
             let _ = write!(
                 done.lines,
                 "\n  conversaciones de claude sin mover: {} ya existe y no se mezcla con {}",
                 to.display(),
                 from.display()
             );
+        } else if let Some(why) = not_only_of(&from, &dir) {
+            let _ = write!(done.lines, "\n  conversaciones de claude sin mover: {why}");
         } else if let Some(e) = apply.then(|| std::fs::rename(&from, &to).err()).flatten() {
             done.failed.push(format!(
                 "conversaciones de claude: {e}; se repara cerrando las sesiones de esa carpeta y renombrando {} a {}",
@@ -1355,7 +1395,8 @@ mod tests {
     fn converse(projects: &Path, dir: &Path, file: &str) -> Result<PathBuf> {
         let folder = conversation_folder(projects, dir);
         std::fs::create_dir_all(&folder)?;
-        std::fs::write(folder.join(file), "{\"entrypoint\":\"cli\"}\n")?;
+        let line = serde_json::json!({"cwd": dir.display().to_string(), "entrypoint": "cli"});
+        std::fs::write(folder.join(file), format!("{line}\n"))?;
         Ok(folder)
     }
 
@@ -1406,7 +1447,6 @@ mod tests {
         let (projects, old, new, base) = moved_repo("sibling");
         let idx = Index::open_in_memory()?;
         let other = base.join("acme").join("tool-other");
-        std::fs::create_dir_all(&other)?;
         let kept = converse(&projects, &other, "o.jsonl")?;
         let done = move_conversations(&idx, &projects, &old, &new, true)?;
         assert!(
@@ -1428,10 +1468,10 @@ mod tests {
         let mut extra = saved("extra", "claude", &[]);
         extra.dir = old.join("extra");
         store(&idx, &[docs, extra])?;
-        // `acme\tool-extra` and `acme\tool\extra` have one conversation folder between them
-        std::fs::create_dir_all(base.join("acme").join("tool-extra"))?;
         converse(&projects, &old.join("docs"), "d.jsonl")?;
-        let shared = converse(&projects, &old.join("extra"), "e.jsonl")?;
+        // `acme\tool-extra`, unrelated to `acme\tool\extra`, has the same conversation folder
+        let unrelated = base.join("acme").join("tool-extra");
+        let shared = converse(&projects, &unrelated, "e.jsonl")?;
         let done = move_conversations(&idx, &projects, &old, &new, true)?;
         assert!(
             has_conversation(&projects, &new.join("docs")),
@@ -1440,10 +1480,56 @@ mod tests {
         );
         assert!(shared.join("e.jsonl").exists(), "{}", done.lines);
         assert!(
-            done.lines.contains("es también la carpeta de"),
+            done.lines.contains(&unrelated.display().to_string()),
             "{}",
             done.lines
         );
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_with_a_conversation_of_another_folder_stays_whole() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("mixed");
+        let idx = Index::open_in_memory()?;
+        let from = converse(&projects, &old, "ours.jsonl")?;
+        // same conversation folder as `acme\tool`, neither beside it nor saved
+        let other = base.join("acme-tool");
+        converse(&projects, &other, "theirs.jsonl")?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            done.lines.contains(&other.display().to_string()),
+            "{}",
+            done.lines
+        );
+        assert!(from.join("ours.jsonl").exists() && from.join("theirs.jsonl").exists());
+        assert!(!conversation_folder(&projects, &new).exists());
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_that_names_no_cwd_or_cannot_be_read_stays() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("nocwd");
+        let idx = Index::open_in_memory()?;
+        let from = conversation_folder(&projects, &old);
+        std::fs::create_dir_all(&from)?;
+        std::fs::write(from.join("a.jsonl"), "{\"entrypoint\":\"cli\"}\n")?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            done.lines.contains("dice de qué carpeta es"),
+            "{}",
+            done.lines
+        );
+        assert!(from.join("a.jsonl").exists());
+
+        // a folder where a file is expected cannot be read as one
+        converse(&projects, &old, "b.jsonl")?;
+        std::fs::create_dir(from.join("c.jsonl"))?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(done.lines.contains("no se pudo leer"), "{}", done.lines);
+        assert!(from.join("b.jsonl").exists());
+        assert!(!conversation_folder(&projects, &new).exists());
         let _ = std::fs::remove_dir_all(base);
         Ok(())
     }

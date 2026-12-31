@@ -1260,7 +1260,8 @@ mod tests {
         let folder = |dir: &Path| crate::sessions::conversation_folder(&projects, dir);
         for dir in [old.clone(), old.join("docs")] {
             std::fs::create_dir_all(folder(&dir)).expect("mkdir");
-            std::fs::write(folder(&dir).join("c.jsonl"), "x").expect("write");
+            let line = serde_json::json!({ "cwd": dir.display().to_string() });
+            std::fs::write(folder(&dir).join("c.jsonl"), line.to_string()).expect("write");
         }
         let fake = Fake::new(false);
         let mut go = |dry| {
