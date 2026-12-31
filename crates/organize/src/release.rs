@@ -696,7 +696,7 @@ pub fn canonical(root: &str, dest: &str) -> bool {
 
 /// Whether `folder` may be judged against `dest` as a source (`move`, `keep`, `move-review`): outside the destination,
 /// its intake beside it included (`<parent>\sounding\<dest name>\intake`). Never the destination, a folder that holds it, an organization's
-/// place or a leftover folder in it: those are carried into the intake first (`sounding intake`, a rename on the
+/// place or a leftover folder in it: those are carried into the intake first (`sounding organize intake`, a rename on the
 /// same drive).
 ///
 /// # Errors
@@ -713,7 +713,7 @@ pub fn source_allowed(folder: &Path, dest: &Path) -> Result<(), String> {
     let area = crate::intake::intake_area(dest);
     let area = area.to_string_lossy();
     Err(format!(
-        "{f} está dentro del destino {d}: solo se juzga lo que está en {area}; llévalo antes con `sounding intake {f} --dest {d} --delete`"
+        "{f} está dentro del destino {d}: solo se juzga lo que está en {area}; llévalo antes con `sounding organize intake {f} --dest {d} --delete`"
     ))
 }
 

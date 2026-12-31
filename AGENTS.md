@@ -90,7 +90,7 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   goes on. It never deletes a remote branch or a branch the base does not hold.
 - **Repositories are read, never written.** No code path may write to, fetch into or check out a repository the app
   analyses; tests run on throwaway copies.
-  **Organizar** (`sounding apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
+  **Organizar** (`sounding organize apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
   exception: it creates repositories and refs only under the destination tree the person chooses, never overwrites an
   existing target, never touches a source, and journals every step in the index. `organize_apply` asks for no PIN
   in Lumi (operator, 2026-11-12; `crates/app/src/effect.rs`).
@@ -112,7 +112,7 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   folders (`~\.claude\plugins\marketplaces\sounding`, `~\.codex\plugins\sounding`), the `enabledPlugins` entry in
   `~\.claude\settings.json` and Sounding's entry in `~\.agents\plugins\marketplace.json`, each file read and written
   back whole, refused when it is not a JSON object; it runs only when the person runs it.
-  **`sounding keep --delete`** (operator, 2026-11-14: "la única manera que permanezcan ahí es con una justificativa
+  **`sounding organize keep --delete`** (operator, 2026-11-14: "la única manera que permanezcan ahí es con una justificativa
   plausible") deletes a repository folder only when it has no reason to stay (no file uncommitted, no
   stash, no commit of its own in 90 days, not inside one that stays and tracks it, not in the home of its organization) and a repository in its place
   `<destination>\<org>\<repo>` holds every object its refs, stashes and HEAD reach, checked again just before the

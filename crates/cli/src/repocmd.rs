@@ -154,7 +154,7 @@ fn already_here(idx: &Index, full: &str, dest: &Path) -> Result<Option<String>> 
         .collect();
     Ok(Some(if inside.is_empty() {
         format!(
-            "{full} ya está en {}: no se clona otra copia; `sounding move <carpeta> --dest {}` lo trae con su trabajo",
+            "{full} ya está en {}: no se clona otra copia; `sounding organize move <carpeta> --dest {}` lo trae con su trabajo",
             roots.join(", "),
             dest.display()
         )
@@ -614,7 +614,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 }
 
 /// Which of `copies` (the rows of one project, each with its folder on disk) a move takes, as its position: the one
-/// `from` names; else the only one; else the canonical one, by the preference `sounding duplicates` uses
+/// `from` names; else the only one; else the canonical one, by the preference `sounding organize duplicates` uses
 /// ([`organize::canonical_of`], asked about these rows only).
 ///
 /// # Errors
@@ -685,7 +685,7 @@ fn repoint_lines(others: &[&str], to: &str, fallback: &str) -> String {
 }
 
 /// [`move_repo`] for a project that may have several copies on this machine (BUG-145). Without `from`, the canonical
-/// copy moves, the one `sounding duplicates` names for the project; with it, the copy at that folder, which must be
+/// copy moves, the one `sounding organize duplicates` names for the project; with it, the copy at that folder, which must be
 /// one of the project's. The other copies are neither moved nor changed: the answer, and the dry run, name each with
 /// the `git -C <folder> remote set-url origin <new address>` command its `origin` needs.
 ///
@@ -975,7 +975,7 @@ mod tests {
         let said = clone(&mut idx, "Acme/Tool", &dest).expect("answer");
         assert!(said.contains("no se clona otra copia"), "{said}");
         assert!(
-            !said.contains("sounding move"),
+            !said.contains("sounding organize move"),
             "a copy under the destination needs no move: {said}"
         );
 
@@ -987,14 +987,14 @@ mod tests {
         );
         let said = clone(&mut idx, "Acme/Old", &dest).expect("answer");
         assert!(
-            said.contains("sounding move"),
+            said.contains("sounding organize move"),
             "a copy in an old folder is brought, not taken as in place: {said}"
         );
 
         let elsewhere = base.join("other");
         let said = clone(&mut idx, "acme/tool", &elsewhere).expect("answer");
         assert!(
-            said.contains("sounding move"),
+            said.contains("sounding organize move"),
             "a copy outside the destination is brought, not cloned: {said}"
         );
         assert!(!elsewhere.exists(), "nothing is made under the destination");

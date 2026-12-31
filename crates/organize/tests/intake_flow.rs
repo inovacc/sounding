@@ -1,4 +1,4 @@
-//! `sounding intake`: a repository carried whole into the intake, then deleted where it was; nothing that differs is
+//! `sounding organize intake`: a repository carried whole into the intake, then deleted where it was; nothing that differs is
 //! ever deleted.
 
 use std::fs;

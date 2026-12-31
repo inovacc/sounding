@@ -1,5 +1,5 @@
 //! The window's read of "Organizar": the duplicates report of the index, exactly as `organize::duplicates`
-//! decides it. This file adds no logic of its own; the Tauri command and `sounding duplicates` share the
+//! decides it. This file adds no logic of its own; the Tauri command and `sounding organize duplicates` share the
 //! same function. Nothing here reads or writes a repository.
 
 use index::Index;
@@ -65,7 +65,7 @@ mod tests {
         }
     }
 
-    /// The window reads the same JSON shape as `sounding duplicates --json`: a project with its canonical copy
+    /// The window reads the same JSON shape as `sounding organize duplicates --json`: a project with its canonical copy
     /// and one copy that holds a commit of its own.
     #[test]
     fn two_copies_of_one_project_come_back_in_the_spec_shape() {

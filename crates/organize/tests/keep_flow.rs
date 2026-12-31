@@ -1,4 +1,4 @@
-//! `sounding keep` on throwaway repositories: what stays, what waits, what goes, and that only what goes is deleted.
+//! `sounding organize keep` on throwaway repositories: what stays, what waits, what goes, and that only what goes is deleted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1657,7 +1657,7 @@ fn a_leftover_submodule_checkout_is_never_deleted_nor_moved() {
     let why = organize::moving_out(&idx, &checkout, &dest, NOW, false)
         .expect_err("refused")
         .to_string();
-    assert!(why.contains("sounding intake"), "{why}");
+    assert!(why.contains("sounding organize intake"), "{why}");
 }
 
 #[test]
@@ -1675,7 +1675,7 @@ fn a_plain_folder_inside_the_destination_is_refused_as_before() {
     fs::create_dir_all(&plain).expect("mkdir");
     let why = refusal_of(&scanned(&dest), &plain, &dest, false);
     assert!(
-        why.contains("está dentro del destino") && why.contains("sounding intake"),
+        why.contains("está dentro del destino") && why.contains("sounding organize intake"),
         "{why}"
     );
 }

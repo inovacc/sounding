@@ -305,9 +305,10 @@ pub fn analyze(
             .map(|p| p.share)
             .fold(0.0_f64, f64::max);
         let advice = if copies_only {
-            "copias de un mismo proyecto: Organizar las une (sounding plan / apply)".to_owned()
+            "copias de un mismo proyecto: Organizar las une (sounding organize plan / apply)"
+                .to_owned()
         } else if top >= 0.9 {
-            "casi el mismo código con otra historia: uno es copia del otro; quédate con uno y trae el otro como copia/* (sounding join)".to_owned()
+            "casi el mismo código con otra historia: uno es copia del otro; quédate con uno y trae el otro como copia/* (sounding organize join)".to_owned()
         } else {
             "comparten buena parte del código: candidatos a unirse o a sacar lo común a una librería".to_owned()
         };

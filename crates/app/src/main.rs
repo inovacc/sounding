@@ -852,7 +852,7 @@ async fn scan_folder(
 }
 
 /// The Organizar view: which indexed repositories are the same project and what each extra copy still holds.
-/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding duplicates` prints. It reads
+/// Read-only; the decisions are `organize::duplicates`'s, the same ones `sounding organize duplicates` prints. It reads
 /// repositories with git for the branches the index cannot judge (BUG-95), so it runs off the main thread on a
 /// connection of its own, as [`organize_plan`] does: the window's index stays free while git is read.
 #[tauri::command]
@@ -913,7 +913,7 @@ fn plan_still_shown(shown: Option<&str>, now: &str) -> Result<(), String> {
 }
 
 /// The destination plan: where each indexed project goes under `dest`. The decisions are `organize::plan`'s, the same
-/// ones `sounding plan` and Lumi's `organize_plan` print. Reads the index and the destination; writes nothing. Runs on
+/// ones `sounding organize plan` and Lumi's `organize_plan` print. Reads the index and the destination; writes nothing. Runs on
 /// a connection of its own so the window's stays free.
 #[tauri::command]
 async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<ShownPlan, String> {
@@ -932,7 +932,7 @@ async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<Shown
     .map_err(|e| report(&e))?
 }
 
-/// Applies the plan under `dest`: what `sounding apply` and Lumi's `organize_apply` run. It creates repositories and
+/// Applies the plan under `dest`: what `sounding organize apply` and Lumi's `organize_apply` run. It creates repositories and
 /// refs only under the destination, never overwrites and never writes a source, so it is not destructive and takes no
 /// PIN (operator, 2026-11-12). Progress goes out as `organize-apply` events: `{ kind: "project", key, n, total }`
 /// before each project that writes and `{ kind: "step", key, step, skipped }` for each of its steps. The plan is

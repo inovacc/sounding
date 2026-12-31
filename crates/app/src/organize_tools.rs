@@ -1,6 +1,6 @@
 //! Lumi's tools for Organizar: `add_folder`, `duplicates_report` and `repository_states` (slice 1), `organize_plan`
 //! (slice 2) and `organize_apply` (slice 3). The decisions are `organize`'s and the scan is `cli::scan_into`'s pieces,
-//! the same ones `sounding scan`, `sounding duplicates`, `sounding states`, `sounding plan` and `sounding apply` run.
+//! the same ones `sounding scan`, `sounding organize duplicates`, `sounding organize states`, `sounding organize plan` and `sounding organize apply` run.
 //! The first four write only Sounding's own index and read repositories without modifying them, so
 //! `crate::effect::TOOLS` marks them read-only. `organize_apply` writes repositories under the destination only, never
 //! overwrites a target and never writes a source; it is not destructive (operator, 2026-11-12), so it runs without PIN
