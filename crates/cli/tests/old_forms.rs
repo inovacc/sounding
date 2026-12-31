@@ -16,16 +16,21 @@ fn an_old_form_answers_the_same_and_names_the_new_one_on_stderr() {
     let dir = std::env::temp_dir().join(format!("sounding-old-forms-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("scratch folder");
     let db = dir.join("index.sqlite");
-    for (old, new) in [
-        (&["/repos"][..], &["repos"][..]),
-        (&["/organize", "status"], &["states", "--json"]),
+    for (old, new, until) in [
+        (&["/repos"][..], &["repos"][..], "2027-01-24"),
+        (
+            &["/organize", "status"],
+            &["organize", "states", "--json"],
+            "2027-01-24",
+        ),
+        (&["states"], &["organize", "states"], "2027-01-31"),
     ] {
         let was = sounding(&db, old);
         let is = sounding(&db, new);
         assert_eq!(was.status.code(), is.status.code(), "{old:?}");
         assert_eq!(was.stdout, is.stdout, "{old:?}");
         let said = String::from_utf8_lossy(&was.stderr).into_owned();
-        assert!(said.contains("2027-01-24"), "{old:?}: {said}");
+        assert!(said.contains(until), "{old:?}: {said}");
         assert!(
             said.contains(&format!("«sounding {}»", new.join(" "))),
             "{old:?}: {said}"
