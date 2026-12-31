@@ -320,6 +320,15 @@ fn codex_entry(path: &str) -> Value {
     })
 }
 
+/// What Claude Code runs before every tool call. `|| true` matters: an older `sounding`, which does not know `notary`,
+/// ends with 2, and Claude Code reads that as a refusal of every call.
+fn hooks() -> Value {
+    json!({ "hooks": { "PreToolUse": [{
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "sounding notary hook || true", "timeout": 5 }],
+    }] } })
+}
+
 /// [`Host::render`] over any asset set (the tests render reordered sets).
 ///
 /// # Errors
@@ -346,6 +355,7 @@ pub fn render(host: Host, set: &[Asset]) -> Result<Vec<File>> {
                 ".claude-plugin/plugin.json".to_owned(),
                 json_bytes(&manifest),
             ));
+            files.push(("hooks/hooks.json".to_owned(), json_bytes(&hooks())));
             files.push((
                 ".claude-plugin/marketplace.json".to_owned(),
                 json_bytes(&json!({

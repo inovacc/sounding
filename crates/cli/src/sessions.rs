@@ -663,6 +663,29 @@ fn open_sessions() -> Result<Vec<Live>> {
     Ok(still_running(registry_names(&registry), &running))
 }
 
+/// The claude sessions open now, each with the identifier of its conversation.
+///
+/// # Errors
+/// As [`open_sessions`].
+pub(crate) fn open_with_id() -> Result<Vec<(String, String)>> {
+    let Some(registry) = registry_dir() else {
+        return Ok(Vec::new());
+    };
+    let live = open_sessions()?;
+    Ok(std::fs::read_dir(registry)?
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| live.iter().any(|l| Some(l.1) == v["pid"].as_u64()))
+        .filter_map(|v| {
+            Some((
+                v["name"].as_str()?.to_owned(),
+                v["sessionId"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
 /// Whether `cwd`, a folder as claude's registry writes it, is `dir`: Windows paths, compared without case, with
 /// either slash and without a slash at the end.
 fn same_folder(cwd: &str, dir: &Path) -> bool {

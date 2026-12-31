@@ -182,11 +182,21 @@ fn c8_c9_render_touches_nothing_declares_no_server_and_matches_each_layout() {
     for p in [
         ".claude-plugin/plugin.json",
         ".claude-plugin/marketplace.json",
+        "hooks/hooks.json",
         "skills/sounding/SKILL.md",
         "commands/new.md",
     ] {
         assert!(claude.contains(&p.to_owned()), "{p}");
     }
+    let (_, hooks) = Host::Claude
+        .render()
+        .expect("render")
+        .into_iter()
+        .find(|(p, _)| p == "hooks/hooks.json")
+        .expect("hooks");
+    let hooks: Value = serde_json::from_slice(&hooks).expect("json");
+    let command = &hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"];
+    assert_eq!(command, "sounding notary hook || true");
     let codex = Host::Codex.render().expect("render");
     let paths: Vec<&str> = codex.iter().map(|(p, _)| p.as_str()).collect();
     assert!(paths.contains(&".codex-plugin/plugin.json"));

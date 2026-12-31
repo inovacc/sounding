@@ -948,16 +948,21 @@ dependencies = [
  "git",
  "git2",
  "github",
+ "http",
  "index",
+ "keyring",
+ "net",
  "organize",
  "project",
  "rusqlite",
  "serde",
  "serde_json",
  "synergy",
+ "tokio",
  "update",
  "windows-registry",
  "windows-sys 0.61.2",
+ "yaml_serde",
 ]
 
 [[package]]
