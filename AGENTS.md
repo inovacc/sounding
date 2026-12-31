@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:029 (RFC 3339) 2026-12-31T03:54:30Z -->
+<!-- rev:030 (RFC 3339) 2026-12-31T07:20:03Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -56,7 +56,7 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
    program has no version line that names the installed build (B-69). The window ships only by a `vX.Y.Z` tag, on
    the operator's go for that release.
 3. **Gate.** `task check` (`Taskfile.yml:37`). Slow: clippy and the tests each compile the workspace; it has not
-   been timed end to end. It runs once per change, by Codex; a narrow run is `task test -- -p <crate> <filter>`.
+   been timed end to end. It runs once per change, in a Quilate turn (`quilate build run`); a narrow run is `task test -- -p <crate> <filter>`.
    The long-command threshold is 20 minutes. The `github` crate is a path dependency (`Cargo.toml:22`): a build
    compiles the checkout `B:\platform\inovacc-shared\github` as it stands on disk, another session's uncommitted
    files included, while a release compiles the commit pinned in `.github/workflows/release.yml:56`
@@ -140,6 +140,7 @@ the existing signing key has a password. The release assets are public with the 
 
 ## Records
 
+What is left and who has it, one line each, read first and updated with each step: [`docs/COMPLETION.md`](docs/COMPLETION.md).
 Defects to fix: [`docs/BUGS.md`](docs/BUGS.md). Future work: [`docs/BACKLOG.md`](docs/BACKLOG.md). Limitations
 accepted on purpose: [`docs/ISSUES.md`](docs/ISSUES.md). How commands are named, and the old names with their dates:
 [`docs/COMMAND-TAXONOMY.md`](docs/COMMAND-TAXONOMY.md). Living Markdown carries a `rev` tag under its H1, bumped on
