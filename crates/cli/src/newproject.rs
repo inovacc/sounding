@@ -383,32 +383,56 @@ fn opened_in_tab(harness: &str, dir: &Path) -> String {
     )
 }
 
-/// What is said when the tab could not be opened, with the way to open the session by hand.
-fn not_opened(harness: &str, dir: &Path, why: &str) -> String {
+/// What is said when the tab could not be opened, with the way to open the session by hand and, when it was saved
+/// under `saved`, the way to open it from the list.
+fn not_opened(harness: &str, dir: &Path, why: &str, saved: Option<&str>) -> String {
+    let kept = saved.map_or_else(String::new, |name| {
+        format!("\n  la sesión queda guardada: sounding sessions open {name}")
+    });
     format!(
-        "no se abrió ninguna sesión: {why}\n  para abrirla a mano: cd \"{}\" y después {harness}",
+        "no se abrió ninguna sesión: {why}\n  para abrirla a mano: cd \"{}\" y después {harness}{kept}",
         dir.display()
     )
 }
 
-/// Opens `harness` (`claude`, `codex`) in `dir`: on this terminal, waiting for it; without a terminal, in a new
-/// Windows Terminal tab. A tab that cannot be opened is said on stderr and is not an error: what the caller made
-/// is already there.
+/// Saves the session about to start and says so; returns its name. A failure is said on stderr and does not stop
+/// the opening.
+fn keep_session(idx: &Index, harness: &str, dir: &Path) -> Option<String> {
+    match crate::sessions::keep(idx, harness, dir) {
+        Ok(name) => {
+            println!("sesión guardada: {name} (sounding sessions open {name})");
+            Some(name)
+        }
+        Err(e) => {
+            eprintln!("la sesión no se guardó: {e:#}");
+            None
+        }
+    }
+}
+
+/// Opens `harness` (`claude`, `codex`) in `dir` and saves the session in `idx`: on this terminal, waiting for it;
+/// without a terminal, in a new Windows Terminal tab. A tab that cannot be opened is said on stderr and is not an
+/// error: what the caller made is already there.
 ///
 /// # Errors
 /// Fails, on a terminal only, when the harness is not on the PATH or cannot be started.
-pub(crate) fn launch(harness: &str, dir: &Path) -> Result<()> {
+pub(crate) fn launch(idx: &Index, harness: &str, dir: &Path) -> Result<()> {
     if !runs_here(
         std::io::stdin().is_terminal(),
         std::io::stdout().is_terminal(),
     ) {
-        match crate::sessions::open_new(harness, dir) {
+        let saved = keep_session(idx, harness, dir);
+        match crate::sessions::open_new(harness, dir, saved.as_deref()) {
             Ok(()) => println!("{}", opened_in_tab(harness, dir)),
-            Err(e) => eprintln!("{}", not_opened(harness, dir, &format!("{e:#}"))),
+            Err(e) => eprintln!(
+                "{}",
+                not_opened(harness, dir, &format!("{e:#}"), saved.as_deref())
+            ),
         }
         return Ok(());
     }
     let mut cmd = on_path(harness).with_context(|| format!("«{harness}» no está en el PATH"))?;
+    keep_session(idx, harness, dir);
     let st = cmd
         .current_dir(dir)
         .status()
@@ -520,7 +544,7 @@ pub fn new(idx: &mut Index, home: &Path, a: &NewArgs) -> Result<()> {
     };
     let harness = harness.to_lowercase();
     if harness == "claude" || harness == "codex" {
-        launch(&harness, &dir)?;
+        launch(idx, &harness, &dir)?;
     }
     println!("cd \"{}\"", dir.display());
     if unpublished {
@@ -554,11 +578,14 @@ mod tests {
         let opened = opened_in_tab("claude", dir);
         assert!(opened.contains("pestaña nueva"), "{opened}");
         assert!(opened.contains(r"B:\a folder"), "{opened}");
-        let failed = not_opened("codex", dir, "wt no está");
+        let failed = not_opened("codex", dir, "wt no está", None);
         assert!(failed.starts_with("no se abrió ninguna sesión: wt no está"));
         assert!(
             failed.contains("cd \"B:\\a folder\" y después codex"),
             "{failed}"
         );
+        assert!(!failed.contains("guardada"), "{failed}");
+        let kept = not_opened("codex", dir, "wt no está", Some("tool-2"));
+        assert!(kept.contains("sounding sessions open tool-2"), "{kept}");
     }
 }

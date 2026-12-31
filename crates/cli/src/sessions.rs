@@ -994,15 +994,91 @@ fn new_session(harness: &str, dir: PathBuf) -> Saved {
     }
 }
 
-/// Opens `harness` on a new conversation in `dir`, in a new terminal tab. The session is not saved in the index and
-/// its registration is not waited for.
+/// Opens `harness` on a new conversation in `dir`, in a new terminal tab, under `name` (the saved one, see [`keep`])
+/// or, without it, the folder's. Nothing is saved here and the registration is not waited for.
 ///
 /// # Errors
 /// Fails when the folder cannot travel to the terminal or does not exist, the harness is not on the PATH, or `wt`
 /// cannot be run or refuses.
-pub(crate) fn open_new(harness: &str, dir: &Path) -> Result<()> {
+pub(crate) fn open_new(harness: &str, dir: &Path, name: Option<&str>) -> Result<()> {
     let dir = std::path::absolute(dir).with_context(|| format!("la carpeta {}", dir.display()))?;
-    open_tab_with(&new_session(harness, dir), false, SHELLS[0])
+    let mut s = new_session(harness, dir);
+    if let Some(name) = name {
+        name.clone_into(&mut s.name);
+    }
+    open_tab_with(&s, false, SHELLS[0])
+}
+
+/// `base`, or the first of `base-2`, `base-3`… no session of `all` has, cut so that [`valid_name`] takes it.
+/// `base` is a [`tab_name`], so ASCII.
+fn free_name(base: &str, all: &[Saved]) -> String {
+    let mut name = base.to_owned();
+    let mut n = 1_usize;
+    while all.iter().any(|s| s.name == name) {
+        n += 1;
+        let suffix = format!("-{n}");
+        name = format!("{}{suffix}", &base[..base.len().min(40 - suffix.len())]);
+    }
+    name
+}
+
+/// Saves the session `harness` is about to start in `dir`, as `sessions add` would, and returns its name. A folder
+/// already saved for that harness is left as it is, and its name is returned.
+///
+/// # Errors
+/// The saved sessions cannot be read or written, or `add` would refuse this one.
+pub(crate) fn keep(idx: &Index, harness: &str, dir: &Path) -> Result<String> {
+    let dir = std::path::absolute(dir).with_context(|| format!("la carpeta {}", dir.display()))?;
+    let mut all = load(idx)?;
+    if let Some(s) = all
+        .iter()
+        .find(|s| s.harness == harness && fold(&s.dir) == fold(&dir))
+    {
+        return Ok(s.name.clone());
+    }
+    let mut new = new_session(harness, dir);
+    new.name = free_name(&new.name, &all);
+    let name = new.name.clone();
+    add(idx, &mut all, new)?;
+    Ok(name)
+}
+
+/// What `sessions add` does with `new`: checks its name, folder and arguments, replaces the session of that name
+/// (keeping when it was last seen open) or appends it, and stores `all`. Returns which of the two it did.
+///
+/// # Errors
+/// The name, the folder, the harness or an argument is refused, or the index cannot be written.
+fn add(idx: &Index, all: &mut Vec<Saved>, mut new: Saved) -> Result<&'static str> {
+    if !valid_name(&new.name) {
+        bail!(
+            "nombre no válido «{}»: letras, dígitos, - y _, hasta 40",
+            new.name
+        );
+    }
+    new.dir = std::path::absolute(&new.dir)
+        .with_context(|| format!("la carpeta {}", new.dir.display()))?;
+    if !new.dir.is_dir() {
+        bail!("la carpeta no existe: {}", new.dir.display());
+    }
+    new.last_open = all
+        .iter()
+        .find(|s| s.name == new.name)
+        .and_then(|s| s.last_open);
+    if let Some(why) = refusal(&new) {
+        bail!("{why}");
+    }
+    let said = match all.iter_mut().find(|s| s.name == new.name) {
+        Some(old) => {
+            *old = new;
+            "actualizada"
+        }
+        None => {
+            all.push(new);
+            "guardada"
+        }
+    };
+    store(idx, all)?;
+    Ok(said)
 }
 
 /// [`open_tab`] with the caller saying whether the harness goes on with the folder's last conversation.
@@ -1095,39 +1171,15 @@ pub fn run(idx: &Index, action: Action) -> Result<String> {
             harness,
             args,
         } => {
-            if !valid_name(&name) {
-                bail!("nombre no válido «{name}»: letras, dígitos, - y _, hasta 40");
-            }
-            let dir = std::path::absolute(&dir)
-                .with_context(|| format!("la carpeta {}", dir.display()))?;
-            if !dir.is_dir() {
-                bail!("la carpeta no existe: {}", dir.display());
-            }
             let new = Saved {
                 name: name.clone(),
                 dir,
                 harness,
                 args,
-                last_open: all
-                    .iter()
-                    .find(|s| s.name == name)
-                    .and_then(|s| s.last_open),
+                last_open: None,
                 opened_pid: None,
             };
-            if let Some(why) = refusal(&new) {
-                bail!("{why}");
-            }
-            let said = match all.iter_mut().find(|s| s.name == name) {
-                Some(old) => {
-                    *old = new;
-                    "actualizada"
-                }
-                None => {
-                    all.push(new);
-                    "guardada"
-                }
-            };
-            store(idx, &all)?;
+            let said = add(idx, &mut all, new)?;
             Ok(format!("{name} {said}"))
         }
         Action::Remove { name } => {
@@ -1881,6 +1933,36 @@ mod tests {
         );
         assert_eq!(tab_name(&Path::new("x").join("a".repeat(60))).len(), 40);
         assert!(valid_name(&tab_name(Path::new(r"B:\"))));
+    }
+
+    #[test]
+    fn a_started_session_is_saved_once_per_folder_and_harness_under_a_free_name() -> Result<()> {
+        let idx = Index::open_in_memory()?;
+        let base = std::env::temp_dir().join(format!("sounding-keep-{}", std::process::id()));
+        let one = base.join("a").join("mi proyecto.v2");
+        let two = base.join("b").join("mi proyecto.v2");
+        std::fs::create_dir_all(&one)?;
+        std::fs::create_dir_all(&two)?;
+        assert_eq!(keep(&idx, "claude", &one)?, "mi-proyecto-v2");
+        let mut all = load(&idx)?;
+        all[0].args = vec!["--model".to_owned(), "opus".to_owned()];
+        store(&idx, &all)?;
+        // the same folder, written another way: nothing changes, the person's arguments included
+        let shouted = PathBuf::from(one.to_string_lossy().to_ascii_uppercase());
+        assert_eq!(keep(&idx, "claude", &shouted)?, "mi-proyecto-v2");
+        assert_eq!(load(&idx)?, all);
+        assert_eq!(keep(&idx, "claude", &two)?, "mi-proyecto-v2-2");
+        assert_eq!(keep(&idx, "codex", &one)?, "mi-proyecto-v2-3");
+        assert!(keep(&idx, "claude", &base.join("gone")).is_err());
+        assert_eq!(load(&idx)?.len(), 3);
+        std::fs::remove_dir_all(&base)?;
+        // the suffix stays within the 40 characters of a name
+        let long = "a".repeat(40);
+        assert_eq!(
+            free_name(&long, &[saved(&long, "claude", &[])]),
+            format!("{}-2", "a".repeat(38))
+        );
+        Ok(())
     }
 
     #[test]
