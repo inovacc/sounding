@@ -100,6 +100,22 @@ impl<E: std::fmt::Display> From<E> for Stop {
     }
 }
 
+/// The text of a failed `git init` of `target`. A folder another Windows account owns (BUG-5) is named with the two
+/// ways to use it, worded as `project`'s `other_owner_message`; every other error keeps libgit2's text. `user` is the
+/// current account's name, `None` when it is not known. Ownership validation stays on.
+fn init_failure(error: &git2::Error, target: &Path, user: Option<&str>) -> String {
+    if error.code() != ErrorCode::Owner {
+        return error.to_string();
+    }
+    let shown = target.display().to_string();
+    let slashed = shown.replace('\\', "/");
+    let who = user.unwrap_or("esta cuenta");
+    format!(
+        "{shown} es de otra cuenta de Windows, no de {who}: git no la abre. Para usarla: \
+         `git config --global --add safe.directory \"{slashed}\"`, o tomar la propiedad de la carpeta"
+    )
+}
+
 #[derive(Default)]
 struct Stats {
     written: usize,
@@ -526,7 +542,10 @@ impl Run<'_, '_> {
             || git::open_repository(target).is_ok(),
             || {
                 fs::create_dir_all(target)?;
-                Repository::init(target)?;
+                Repository::init(target).map_err(|e| {
+                    let user = std::env::var("USERNAME").ok();
+                    Stop::Failed(init_failure(&e, target, user.as_deref()))
+                })?;
                 Ok(Stats {
                     detail: "repositorio creado".to_owned(),
                     ..Stats::default()
@@ -1987,4 +2006,36 @@ pub(crate) fn wip_tree_report(
     }
     let tree_id = tree_index.write_tree_to(dst)?;
     Ok((tree_id, files, left_out))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use git2::{Error, ErrorClass, ErrorCode};
+
+    use super::init_failure;
+
+    #[test]
+    fn a_folder_of_another_account_is_named_with_the_two_ways_out() {
+        let e = Error::new(
+            ErrorCode::Owner,
+            ErrorClass::Config,
+            "repository path is not owned by current user",
+        );
+        let text = init_failure(&e, Path::new(r"C:\mi casa\org\repo"), Some("ana"));
+        assert!(text.starts_with(r"C:\mi casa\org\repo es de otra cuenta de Windows, no de ana:"));
+        assert!(
+            text.contains("`git config --global --add safe.directory \"C:/mi casa/org/repo\"`")
+        );
+        assert!(text.contains("tomar la propiedad de la carpeta"));
+        assert!(!text.contains("not owned by current user"));
+    }
+
+    #[test]
+    fn any_other_init_error_keeps_its_own_text() {
+        let e = Error::new(ErrorCode::Locked, ErrorClass::Os, "disco lleno");
+        let text = init_failure(&e, Path::new(r"C:\casa\org\repo"), Some("ana"));
+        assert_eq!(text, e.to_string());
+    }
 }

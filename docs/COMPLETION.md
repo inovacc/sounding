@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:002 (RFC 3339) 2026-12-31T07:26:28Z -->
+<!-- rev:003 (RFC 3339) 2026-12-31T08:17:39Z -->
 
-Dónde está el trabajo (2026-12-31): el `sounding` instalado ya trae el comando del shim de `gh`, y el shim no está puesto (C-128). Lo siguiente de un agente es C-01.
+Dónde está el trabajo (2026-12-31): el `sounding` instalado ya trae el comando del shim de `gh`, y el shim no está puesto (C-128). Tres errores de «Roto hoy» cambiaron en el PR #179. Lo siguiente de un agente es C-03.
 
 ## Request
 
@@ -29,10 +29,10 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 ## Roto hoy
 
-- [ ] **C-01 · `BUGS BUG-217`** (agent) Una carpeta de trabajo terminada que otro programa retiene no debe impedir abrir trabajo nuevo — done-signal: con la carpeta retenida, `sounding feature <n> --check` responde `sí`
-- [ ] **C-02 · `BUGS BUG-79`** (agent) `--harness` sin terminal: abrir una pestaña o decir que no se abrió nada — done-signal: lanzado desde un agente, termina sin el error de claude
+- [x] ~~**C-01 · `BUGS BUG-217`** (agent) Una carpeta de trabajo terminada que otro programa retiene no debe impedir abrir trabajo nuevo — done-signal: con la carpeta retenida, `sounding feature <n> --check` responde `sí`~~ — done 2026-12-31: `0c7398a`, PR #179; en un repositorio de prueba con la carpeta retenida, `--check` responde `sí` (el programa anterior, `no`) (self-verified (same-model); `task check` salida 0)
+- [x] ~~**C-02 · `BUGS BUG-79`** (agent) `--harness` sin terminal: abrir una pestaña o decir que no se abrió nada — done-signal: lanzado desde un agente, termina sin el error de claude~~ — done 2026-12-31: `0c7398a`, PR #179; sin terminal y sin claude en el PATH, salida 0 y dice que no se abrió ninguna sesión; la pestaña real no se ha ejecutado (C-129) (self-verified (same-model); `task check` salida 0)
 - [ ] **C-03 · `BUGS BUG-178`** (agent) Entrega por squash: encontrar el fallo del push y comparar con la otra base — done-signal: una entrega por squash termina con salida 0
-- [ ] **C-04 · `BUGS BUG-5`** (agent) Decir qué hacer cuando la carpeta es de otra cuenta de Windows — done-signal: `apply` imprime la instrucción y no el error de libgit2
+- [~] **C-04 · `BUGS BUG-5`** (agent) Decir qué hacer cuando la carpeta es de otra cuenta de Windows — done-signal: `apply` imprime la instrucción y no el error de libgit2 — since 2026-12-31T08:17:39Z: escrito y con pruebas (PR #179); falta ejecutarlo sobre una carpeta de otra cuenta, en una máquina virtual de Planchet
 - [ ] **C-05 · `BUGS REL-1`** (agent) La ventana explica que el índice es de una versión más nueva — done-signal: un diálogo con un índice de esquema mayor
 
 ## Errores
