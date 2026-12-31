@@ -56,7 +56,7 @@ pub(crate) const OLD_FORMS: &[OldForm] = &[
         "/worktree create <repo> <nombre>",
         "feature <nombre> --repo <repo>",
     ),
-    slash("/worktree remove <nombre>", "remove-worktree <nombre>"),
+    slash("/worktree remove <nombre>", "worktrees remove <nombre>"),
     root("duplicates", "organize duplicates"),
     root("plan", "organize plan"),
     root("join", "organize join"),
@@ -73,6 +73,7 @@ pub(crate) const OLD_FORMS: &[OldForm] = &[
     root("refs", "repo refs"),
     root("status", "repo status"),
     root("diff", "repo diff"),
+    root("remove-worktree", "worktrees remove"),
 ];
 
 impl OldForm {

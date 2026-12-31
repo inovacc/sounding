@@ -1,5 +1,5 @@
 # Backlog
-<!-- rev:093 (RFC 3339) 2026-12-31T20:30:10Z -->
+<!-- rev:094 (RFC 3339) 2026-12-31T21:55:00Z -->
 
 Future work, in the order the operator set. Accepted limitations are in [`ISSUES.md`](ISSUES.md).
 
@@ -106,3 +106,4 @@ Future work, in the order the operator set. Accepted limitations are in [`ISSUES
 | B-100 | 2026-12-31 | The notary ([`designs/2026-12-31-notary.md`](designs/2026-12-31-notary.md), pull request #185): what waves 1 to 6 leave out. (a) Wave 7: the operator's verdict through a channel no session can use; until then a delivery stays "sin veredicto". (b) A command that changes files is not held to the plan's folders, only the file tools are. (c) A question to Lumi from the console leaves its note in `notary.sqlite` and not the upload row the window writes in the index. (d) `lumi_call.rs` repeats constants and the key's reading of `crates/app/src/lumi.rs`; one of the two should use the other. (e) Pull requests are not told apart by session: another session's in the same repository counts |
 | B-101 | 2026-12-31 | Remove the ten commands of Organizar written at the root (`sounding duplicates`, `plan`, `join`, `release`, `keep`, `intake`, `move`, `map`, `apply`, `states`), old since 2026-12-31, not before 2027-01-31 and only when no caller is left. Known callers outside this repository: `~/.claude/CLAUDE.md` (*No copies of a repository*). They are `root(...)` in `crates/cli/src/old_forms.rs` and `Organizing` in `crates/cli/src/lib.rs`. |
 | B-102 | 2026-12-31 | Remove the six reads of one repository written at the root (`sounding rescan`, `log`, `files`, `refs`, `status`, `diff`), old since 2026-12-31, not before 2027-01-31 and only when no caller is left. They are `root(...)` in `crates/cli/src/old_forms.rs` and `Reading` in `crates/cli/src/lib.rs`. |
+| B-103 | 2026-12-31 | Remove `sounding remove-worktree <name>`, old since 2026-12-31 (now `sounding worktrees remove <name>`), not before 2027-01-31 and only when no caller is left. It is `root(...)` in `crates/cli/src/old_forms.rs` and `RemoveWorktree` in `crates/cli/src/lib.rs`. |
