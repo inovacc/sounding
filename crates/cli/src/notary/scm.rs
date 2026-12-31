@@ -158,20 +158,46 @@ fn last_doc(repo: &Repository, commits: &[Commit<'_>]) -> Option<i64> {
         .max()
 }
 
+/// The working folders a plan writes in: the repository of each folder of `scope` and, for a folder that only holds
+/// repositories (the one of the worktrees), those directly in it that belong to a repository of the plan; all of them
+/// when the plan names none.
+fn written_in(scope: &[PathBuf]) -> Vec<Repository> {
+    let mut named: Vec<Repository> = Vec::new();
+    let mut held: Vec<Repository> = Vec::new();
+    for folder in scope.iter().filter(|f| f.is_dir()) {
+        // a folder its repository ignores is not that repository's work
+        let own = Repository::discover(folder)
+            .ok()
+            .filter(|r| !r.is_path_ignored(folder).unwrap_or(false));
+        if let Some(repo) = own {
+            named.push(repo);
+        } else if let Ok(entries) = std::fs::read_dir(folder) {
+            held.extend(
+                entries
+                    .filter_map(Result::ok)
+                    .filter_map(|e| Repository::open(e.path()).ok()),
+            );
+        }
+    }
+    if !named.is_empty() {
+        held.retain(|h| named.iter().any(|n| n.commondir() == h.commondir()));
+    }
+    named.extend(held);
+    let mut seen: Vec<PathBuf> = Vec::new();
+    named.retain(|r| {
+        let new = !seen.iter().any(|s| s == r.path());
+        seen.push(r.path().to_path_buf());
+        new
+    });
+    named
+}
+
 /// Whether the work committed in the folders of `scope` since `since` is documents only, and all of it is on a remote:
 /// at least one commit, none that touches a file that is not Markdown, none only here, and no file changed since then
 /// without a commit. What cannot be read is not documents.
 pub(super) fn only_documents(scope: &[PathBuf], since: i64) -> bool {
-    let mut seen: Vec<PathBuf> = Vec::new();
     let mut found = false;
-    for folder in scope.iter().filter(|f| f.is_dir()) {
-        let Ok(repo) = Repository::discover(folder) else {
-            continue;
-        };
-        if seen.iter().any(|s| s == repo.path()) {
-            continue;
-        }
-        seen.push(repo.path().to_path_buf());
+    for repo in written_in(scope) {
         let (Some(root), Some(head)) = (repo.workdir(), repo.head().ok().and_then(|h| h.target()))
         else {
             continue;
@@ -455,6 +481,33 @@ mod tests {
         assert!(!docs(400), "a merge that writes code");
         assert!(!only_documents(&[dir.join("absent")], 0));
         drop(repo);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The plan names a repository and the folder of the worktrees, which lies in another repository that ignores it.
+    #[test]
+    fn code_in_a_worktree_of_the_plan_is_not_documents_only() {
+        let dir = scratch();
+        let outer = init(&dir);
+        std::fs::write(dir.join(".gitignore"), "/app/\n/worktrees/\n").expect("ignore");
+        std::fs::create_dir_all(dir.join("worktrees")).expect("mkdir");
+        let app = init(&dir.join("app"));
+        let base = commit(&app, Some("README.md"), 200, &[]);
+        track(&app, "main", base);
+        let scope = [dir.join("app"), dir.join("worktrees")];
+        assert!(only_documents(&scope, 200));
+        // another repository's folder there is another session's
+        let other = init(&dir.join("worktrees").join("other"));
+        commit(&other, Some("x.rs"), 300, &[]);
+        assert!(only_documents(&scope, 200));
+        let tree = app
+            .worktree("w", &dir.join("worktrees").join("w"), None)
+            .expect("worktree");
+        let tree = Repository::open_from_worktree(&tree).expect("open");
+        assert!(only_documents(&scope, 200));
+        commit(&tree, Some("b.rs"), 300, &[]);
+        assert!(!only_documents(&scope, 200));
+        drop((tree, other, app, outer));
         let _ = std::fs::remove_dir_all(dir);
     }
 
