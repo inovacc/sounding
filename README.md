@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:031 (RFC 3339) 2026-12-31T07:20:03Z -->
+<!-- rev:032 (RFC 3339) 2026-12-31T14:30:44Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -49,7 +49,7 @@ not installed this way yet.
 4. **Lumi** opens from the tab on the right edge, whether or not you have indexed repositories; whether it is open is remembered. It receives the active Sounding section with each question. It can select another indexed repository and, when asked, read that repository's pull requests, issues, and comments through the official GitHub API using the authenticated `gh` CLI. The results are sent to `api.inovacc.dev` for Lumi to analyze. Keep `gh` installed and authenticated with `gh auth login`. Ask about the open
    repository: Lumi sends your question and a summary of it (branch, HEAD, the last 30 commits with their author,
    the names and line counts of uncommitted changes) to `api.inovacc.dev`, never a file's content, and changes
-   nothing. GitHub descriptions are not retrieved for lists; comment text is fetched only when requested. The requested GitHub results are sent to `api.inovacc.dev` for analysis. If no platform key is detected, the chat shows a setup card: open https://platform.inovacc.dev, choose “AI services” / “Serviços de IA”, then “Create service” / “Criar serviço”, enable the “Chat” and “Knowledge” / “Conhecimento” capabilities, and copy the secret when it is shown (the platform shows it once). Paste it into the separate masked field in Lumi. Sounding checks the key with a request that has no model or messages, then saves it in Windows Credential Manager (service `sounding`, user `ai.inovacc.dev`) only for the accepted validation statuses. The existing Credential Manager entry still works, including a key under the earlier service name `d-coder` until 2026-11-26. The assumption that a validation error means the key authenticated is unproven until tried against the real platform with a real key; a 2xx response is treated as unreachable and is never saved.
+   nothing. GitHub descriptions are not retrieved for lists; comment text is fetched only when requested. The requested GitHub results are sent to `api.inovacc.dev` for analysis. If no platform key is detected, the chat shows a setup card: open https://platform.inovacc.dev, choose “AI services” / “Serviços de IA”, then “Create service” / “Criar serviço”, enable the “Chat” and “Knowledge” / “Conhecimento” capabilities, and copy the secret when it is shown (the platform shows it once). Paste it into the separate masked field in Lumi. Sounding checks the key with a request that has no model or messages, then saves it in Windows Credential Manager (service `sounding`, user `ai.inovacc.dev`) only for the accepted validation statuses. The existing Credential Manager entry still works, including a key under the earlier service name `d-coder` (deprecated; this version still reads it). The assumption that a validation error means the key authenticated is unproven until tried against the real platform with a real key; a 2xx response is treated as unreachable and is never saved.
    The camera button attaches a capture of the screen (Sounding's window left out), sent with the question; an image
    can also be pasted or dropped. The microphone's recording is sent to `api.inovacc.dev` to be transcribed into the
    box. Neither the image nor the recording is kept.
@@ -102,7 +102,7 @@ To walk the seven main tabs and Lumi in a real WebView2 window, capture screensh
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-cargo tauri dev --manifest-path crates/app/Cargo.toml
+task run:dev
 ```
 
 In another terminal, run `npm run selfcheck --prefix ui`. Images and `report.json` go to `ui/out/selfcheck/`.
@@ -115,9 +115,10 @@ once). `task --list` names the rest. Releases: [`docs/RELEASING.md`](docs/RELEAS
 
 ## Known limitations
 
-See [`docs/ISSUES.md`](docs/ISSUES.md): Lumi keeps no
-conversation history and takes no actions, an agent pairs by an eight-digit code over a plaintext local link, **Buscar** does not look inside files (only an agent's `search_code` does), and very
-large diffs and histories are capped.
+See [`docs/ISSUES.md`](docs/ISSUES.md): Lumi keeps
+its conversations only in this window (the last 200 turns) and writes only to Sounding's own stores and, by cloning
+and by Organizar, under the destination folder, never into a repository you added; an agent pairs by an eight-digit code over a plaintext local link, **Buscar** does not look inside files
+(`sounding ask` and an agent's `search_code` do), and very large diffs and histories are capped.
 ## Lumi app and agent mentions (PROPOSED, Q-26.39)
 
 The shared Lumi panel proposal uses `@app/<id>` and `@agent/<id>` from a host-declared catalogue. Mentions are routing

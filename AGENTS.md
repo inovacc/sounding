@@ -1,5 +1,5 @@
 # Sounding: agent instructions
-<!-- rev:030 (RFC 3339) 2026-12-31T07:20:03Z -->
+<!-- rev:031 (RFC 3339) 2026-12-31T14:30:44Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
@@ -24,7 +24,7 @@ A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.to
   (`B:\platform\inovacc-shared\specs\aihost`): its commands (`/sounding:new`, `projects`, `feature`, `janitor`, `synergy`)
   and its `sounding` skill as string literals, rendered, installed, registered and diagnosed (`sounding plugin`); CLI-first,
   no MCP server declared; Gemini CLI not built;
-- `crates/cli`: the command line (`scan`, `repos`, `repo`, `projects`, `new`, `intake`, `move`, `feature`, `worktrees`, `janitor`, `land`, `synergy`, `plugin`, `duplicates`, `states`, `plan`, `apply`, `release`, `keep`, `map`, `join`, `log`, `files`, `refs`, `status`, `diff`, `path`), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin`, or by the installer in `<install>\bin`, which it puts on the user's PATH, so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
+- `crates/cli`: the command line (`sounding --help` lists its commands), a library run by `sounding.exe`, and the console program `sounding-cli` installed as `sounding.exe` in `~/.local/bin`, or by the installer in `<install>\bin`, which it puts on the user's PATH, so that `sounding` works in any terminal and can ask questions (the window's binary is a GUI program a terminal does not wait for; without arguments the console program opens the window through `window.path` next to the index);
 - `crates/app`: the Tauri host and the one binary `sounding` (window, command line, MCP bridge `sounding mcp`), including Lumi;
 - `ui/`: the React front end.
 
@@ -92,8 +92,8 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   analyses; tests run on throwaway copies.
   **Organizar** (`sounding apply`, Lumi's `organize_apply`; [`docs/ORGANIZE.md`](docs/ORGANIZE.md), ADR-0002) is the one
   exception: it creates repositories and refs only under the destination tree the person chooses, never overwrites an
-  existing target, never touches a source, and journals every step in the index. `organize_apply` is gated in Lumi (PIN
-  active plus the person's grant).
+  existing target, never touches a source, and journals every step in the index. `organize_apply` asks for no PIN
+  in Lumi (operator, 2026-11-12; `crates/app/src/effect.rs`).
   **`sounding new`** (operator, 2026-11-14) is the second: it creates one new repository at `<home>\<org>\<name>`,
   refusing a folder that exists and is not empty, makes its GitHub repository (private unless `--public`) and pushes
   `main` to it; it writes into no existing repository.
@@ -116,14 +116,15 @@ What `~/.claude/docs/DELIVERY_FLOW.md` (R14) leaves to each product.
   plausible") deletes a repository folder only when it has no reason to stay (no file uncommitted, no
   stash, no commit of its own in 90 days, not inside one that stays and tracks it, not in the home of its organization) and a repository in its place
   `<destination>\<org>\<repo>` holds every object its refs, stashes and HEAD reach, checked again just before the
-  deletion; it never judges a source under the destination, which holds only `<org>\<repo>`: Sounding's work area
+  deletion; it judges nothing under the destination but a submodule checkout its repository no longer tracks, in place
+  and never with `--delete` (BUG-153). The destination holds only `<org>\<repo>`: Sounding's work area
   (`intake`, `files`) lies beside it, at `<parent>\sounding\<destination name>` (operator, 2026-11-15).
 - **Lumi's rules come from the Lumi specification** at `B:\platform\inovacc-shared\specs\lumi` (folder `lumi/` of
   `github.com/inovacc-shared/specs`, branch `main`; moved there from `B:\rust\lumi` on 2026-10-28, ADR 0017, with
   its history, so the commit ids in earlier readings still resolve), never from this code. A difference is a
   distance recorded here, in [`docs/lumi/conformance/`](docs/lumi/conformance/), and never written into that tree.
 - **Secrets stay in the Windows Credential Manager** (the platform key: service `sounding`, user `ai.inovacc.dev`;
-  agent tokens: service `sounding agente`; the earlier `d-coder` and `d-coder agente` are read until 2026-11-26). Never print, log or commit one.
+  agent tokens: service `sounding agente`; the earlier `d-coder` and `d-coder agente` are deprecated and still read, B-6). Never print, log or commit one.
 - Lumi conversations and repository summaries go to `api.inovacc.dev` as documented in `README.md`. The signed updater checks and downloads release artifacts from `github.com/inovacc/sounding`; it does not send repository data.
 - Every crate keeps `publish = false`. Windows comes first; other platforms are deferred.
 - The visual design comes from the company Figma file `IG1gDRsAOOHHhyanW2ObUj`; the app is Sounding, never shown as
