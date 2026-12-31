@@ -437,10 +437,11 @@ mod tests {
         track(&repo, "main", code);
         assert!(!docs(200), "code");
         // a merge that brings documents and writes code of its own
-        let head = repo.find_commit(code).expect("head");
         let side = {
+            let head = repo.find_commit(code).expect("head");
             let sig = Signature::new("t", "t@example.invalid", &Time::new(50, 0)).expect("sig");
-            repo.commit(None, &sig, &sig, "s", &head.tree().expect("tree"), &[])
+            let tree = head.tree().expect("tree");
+            repo.commit(None, &sig, &sig, "s", &tree, &[])
                 .expect("side")
         };
         let brings = commit(&repo, None, 400, &[side]);
