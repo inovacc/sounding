@@ -34,7 +34,7 @@ use organize::{Project, Report, Verdict};
 #[derive(Parser)]
 #[command(
     name = "sounding",
-    about = "Sounding: a local, read-only repository index"
+    about = "Sounding: a local index of your repositories, and the life of their branches and worktrees"
 )]
 struct Cli {
     /// Index file; defaults to `SOUNDING_DB`, else %LOCALAPPDATA%\Sounding\index.sqlite.
@@ -436,7 +436,7 @@ enum Cmd {
         /// Only this repository (a folder, `<org>/<repo>` or a name).
         #[arg(long, conflicts_with = "all")]
         repo: Option<String>,
-        /// Every repository of the register (the same as giving no `--repo`).
+        /// Old: it does nothing, every repository is listed when there is no `--repo`.
         #[arg(long)]
         all: bool,
         #[arg(long)]
@@ -647,7 +647,7 @@ enum Cmd {
     Plugin {
         /// install, uninstall, status, doctor or package.
         action: String,
-        /// claude or codex.
+        /// claude, codex or all.
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -724,7 +724,8 @@ enum Cmd {
     /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
     /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
     /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names; writes only the
-    /// index. `sounding scan` and `sounding repo rescan` do the same for what they read, so this command is for an index
+    /// index. `sounding scan` and `sounding repo rescan` do the same for what they read (`scan --from-almanac`
+    /// does not), so this command is for an index
     /// made before it existed, or a run that was stopped.
     Strings {
         /// Only this organization.
@@ -1234,10 +1235,7 @@ fn worktree_owner(idx: &Index, name: &str, given: Option<PathBuf>) -> Result<Pat
         if owners.contains(&root) {
             continue;
         }
-        if project::worktree::list(&repo)?
-            .iter()
-            .any(|f| project::worktree::matches_name(f, name))
-        {
+        if project::worktree::has_named(&repo, name)? {
             owners.push(root);
         }
     }
@@ -1985,6 +1983,9 @@ fn unused_with(mode: &str, given: &[(&str, bool)]) -> Option<String> {
     (!names.is_empty()).then(|| format!("aviso: {} no se usa con {mode}", names.join(", ")))
 }
 
+/// What `workstreams --all` says: the flag never did anything.
+const WORKSTREAMS_ALL_NOTICE: &str = "aviso: «--all» no cambia nada: sin --repo ya salen todos los repositorios. Sigue aceptándose y no se quita antes de 2027-01-31";
+
 /// Refuses `--delete` beside a `--fate` that would show other folders than the ones deleted (BUG-208).
 fn check_fate_with_delete(fate: Option<&str>, delete: bool) -> Result<()> {
     if let Some(f) = fate
@@ -2566,7 +2567,10 @@ fn execute(cli: Cli) -> Result<()> {
             forget_removed_worktrees(&idx, &folders);
             ended?;
         }
-        Cmd::Workstreams { repo, all: _, json } => {
+        Cmd::Workstreams { repo, all, json } => {
+            if all {
+                eprintln!("{WORKSTREAMS_ALL_NOTICE}");
+            }
             let home = newproject::home(&db, None).ok();
             let label = match repo.as_deref() {
                 Some(r) => {
@@ -3064,6 +3068,11 @@ fn execute(cli: Cli) -> Result<()> {
                     .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
                 let k = organize::keep(&idx, &folder, &dest, now, delete)?;
                 if json {
+                    if fate.is_some() {
+                        eprintln!(
+                            "aviso: --fate no acota la salida de --json: salen todos los veredictos"
+                        );
+                    }
                     println!("{}", serde_json::to_string_pretty(&k)?);
                 } else {
                     print!("{}", render_keep(&k, fate.as_deref()));
