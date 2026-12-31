@@ -19,8 +19,8 @@ use classify::{Act, inside, landing};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS governed (session TEXT PRIMARY KEY, active INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS seen (session TEXT PRIMARY KEY, cwd TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS plans (session TEXT NOT NULL, revision INTEGER NOT NULL, accepted INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS seen (session TEXT PRIMARY KEY, first INTEGER NOT NULL, last INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS plans (session TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL, accepted INTEGER NOT NULL,
   value TEXT NOT NULL, demo TEXT NOT NULL, scope TEXT NOT NULL, waves INTEGER NOT NULL, yaml TEXT NOT NULL,
   PRIMARY KEY (session, revision));
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, session TEXT NOT NULL,
@@ -69,6 +69,18 @@ impl Desk {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         Ok(conn)
+    }
+
+    /// Writes down a failure of the notary itself.
+    fn failed(&self, what: &str, now: i64) {
+        let log = self.db.with_file_name("notary-failures.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(f, "{now}\t{what}");
+        }
     }
 
     /// Notes of the session itself, not work: its temporary folder, its memory, its plans and its hand-offs.
@@ -213,19 +225,25 @@ fn answer(desk: &Desk, event: &str, now: i64) -> Result<Option<String>> {
         .context("el aviso no dice la herramienta")?;
     let cwd = v["cwd"].as_str().unwrap_or("");
     let conn = desk.open()?;
-    conn.execute(
-        "INSERT INTO seen VALUES (?1, ?2, ?3, ?3) ON CONFLICT (session) DO UPDATE SET cwd = ?2, last = ?3",
-        params![session, cwd, now],
-    )?;
+    // what is only noted never changes the answer: a note that cannot be written is said and the call is still judged
+    let noted = |r: rusqlite::Result<usize>| {
+        if let Err(e) = r {
+            desk.failed(&format!("no se pudo anotar: {e}"), now);
+        }
+    };
+    noted(conn.execute(
+        "INSERT INTO seen (session, first, last) VALUES (?1, ?2, ?2) ON CONFLICT (session) DO UPDATE SET last = ?2",
+        params![session, now],
+    ));
     if !governed(&conn, session)? {
         return Ok(None);
     }
     let act = classify::act(tool, &v["tool_input"]);
     let ruling = rule(&conn, desk, session, Path::new(cwd), &act)?;
-    conn.execute(
+    noted(conn.execute(
         "INSERT INTO events (ts, session, tool, decision) VALUES (?1, ?2, ?3, ?4)",
         params![now, session, tool, ruling.word],
-    )?;
+    ));
     Ok(ruling.refusal.map(|why| {
         serde_json::json!({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -248,16 +266,7 @@ pub(crate) fn hook() {
     match said {
         Ok(Some(json)) => println!("{json}"),
         Ok(None) => {}
-        Err(e) => {
-            let log = desk.db.with_file_name("notary-failures.log");
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log)
-            {
-                let _ = writeln!(f, "{}\t{e:#}", crate::workspace::now());
-            }
-        }
+        Err(e) => desk.failed(&format!("{e:#}"), crate::workspace::now()),
     }
 }
 
@@ -267,15 +276,13 @@ struct Open {
     id: String,
 }
 
-/// The session a person or a session names, by its name or its id.
-fn session_id(given: &str, open: &[Open], conn: &Connection) -> Result<String> {
-    let mut named = open.iter().filter(|o| o.name == given || o.id == given);
-    if let Some(o) = named.next() {
-        if named.next().is_some() {
-            bail!("hay varias sesiones abiertas llamadas {given}: usa su identificador");
-        }
-        return Ok(o.id.clone());
-    }
+/// The session a person or a session names, by its name or its id. The open sessions are only read when the id is not
+/// one that already asked the notary.
+fn session_id(
+    given: &str,
+    conn: &Connection,
+    open: impl Fn() -> Result<Vec<Open>>,
+) -> Result<String> {
     let seen: Option<String> = conn
         .query_row(
             "SELECT session FROM seen WHERE session = ?1",
@@ -283,7 +290,21 @@ fn session_id(given: &str, open: &[Open], conn: &Connection) -> Result<String> {
             |r| r.get(0),
         )
         .optional()?;
-    seen.with_context(|| format!("no hay ninguna sesión abierta que se llame {given}"))
+    if let Some(id) = seen {
+        return Ok(id);
+    }
+    let mut ids: Vec<String> = open()?
+        .into_iter()
+        .filter(|o| o.name == given || o.id == given)
+        .map(|o| o.id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    match ids.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => bail!("no hay ninguna sesión abierta que se llame {given}"),
+        _ => bail!("hay varias sesiones abiertas llamadas {given}: usa su identificador"),
+    }
 }
 
 fn open_now() -> Result<Vec<Open>> {
@@ -295,19 +316,24 @@ fn open_now() -> Result<Vec<Open>> {
 
 /// Turns the notary on or off for one session, or for all of them. Off for all is the way out: it also forgets who was
 /// governed one by one.
-fn switch(conn: &Connection, open: &[Open], session: Option<&str>, active: bool) -> Result<String> {
+fn switch(
+    conn: &Connection,
+    open: impl Fn() -> Result<Vec<Open>>,
+    session: Option<&str>,
+    active: bool,
+) -> Result<String> {
     let word = if active { "encendido" } else { "apagado" };
     let Some(given) = session else {
         conn.execute("DELETE FROM governed", [])?;
         conn.execute(
-            "INSERT INTO governed VALUES (?1, ?2)",
+            "INSERT INTO governed (session, active) VALUES (?1, ?2)",
             params![EVERYONE, active],
         )?;
         return Ok(format!("notario {word} para todas las sesiones\n"));
     };
-    let id = session_id(given, open, conn)?;
+    let id = session_id(given, conn, open)?;
     conn.execute(
-        "INSERT INTO governed VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET active = ?2",
+        "INSERT INTO governed (session, active) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET active = ?2",
         params![id, active],
     )?;
     let mut said = format!("notario {word} para {given} ({id})\n");
@@ -324,11 +350,20 @@ fn switch(conn: &Connection, open: &[Open], session: Option<&str>, active: bool)
     Ok(said)
 }
 
-fn submit(conn: &Connection, desk: &Desk, session: &str, text: &str, now: i64) -> Result<String> {
+/// Checks the plan of `who`, a session's id and its name now, and puts it in force. The name is kept because Quilate
+/// knows sessions by it.
+fn submit(
+    conn: &Connection,
+    desk: &Desk,
+    who: (&str, &str),
+    text: &str,
+    now: i64,
+) -> Result<String> {
     let kept = [
         landing(&desk.data, &desk.data),
         landing(&desk.home, &desk.home),
     ];
+    let session = who.0;
     let before = current_plan(conn, session)?;
     let plan = match plan::read(text, &kept) {
         Ok(p) => p,
@@ -345,7 +380,7 @@ fn submit(conn: &Connection, desk: &Desk, session: &str, text: &str, now: i64) -
     };
     let revision = before.map_or(1, |b| b.revision.saturating_add(1));
     conn.execute(
-        "INSERT INTO plans VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO plans (session, name, revision, accepted, value, demo, scope, waves, yaml) VALUES (?1, ?9, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             session,
             revision,
@@ -354,7 +389,8 @@ fn submit(conn: &Connection, desk: &Desk, session: &str, text: &str, now: i64) -
             plan.demo,
             serde_json::to_string(&plan.scope)?,
             i64::try_from(plan.waves)?,
-            text
+            text,
+            who.1
         ],
     )?;
     Ok(format!(
@@ -488,7 +524,6 @@ pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
     use crate::{NotaryCmd as N, NotaryPlanCmd as P};
     let desk = Desk::here();
     let conn = desk.open()?;
-    let open = open_now()?;
     let now = crate::workspace::now();
     match cmd {
         N::Hook => bail!("sounding notary hook is handled before this"),
@@ -497,7 +532,7 @@ pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
             if active && session.is_none() && !all {
                 bail!("di qué sesión, o --all para todas");
             }
-            switch(&conn, &open, session.as_deref(), active)
+            switch(&conn, open_now, session.as_deref(), active)
         }
         N::Status => {
             let log = std::fs::read_to_string(
@@ -508,13 +543,13 @@ pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
                     .join("history.log"),
             )
             .unwrap_or_default();
-            status(&conn, &open, &log, now)
+            status(&conn, &open_now()?, &log, now)
         }
-        N::Log { session } => log(&conn, &session_id(session, &open, &conn)?, now),
+        N::Log { session } => log(&conn, &session_id(session, &conn, open_now)?, now),
         N::Plan {
             cmd: P::Show { session },
         } => {
-            let id = session_id(session, &open, &conn)?;
+            let id = session_id(session, &conn, open_now)?;
             let yaml: Option<String> = conn
                 .query_row(
                     "SELECT yaml FROM plans WHERE session = ?1 ORDER BY revision DESC LIMIT 1",
@@ -529,13 +564,18 @@ pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
         N::Plan {
             cmd: P::Submit { session, file },
         } => {
-            let id = session_id(session, &open, &conn)?;
+            let id = session_id(session, &conn, open_now)?;
             let text = match file {
                 Some(f) => std::fs::read_to_string(f)
                     .with_context(|| format!("no se pudo leer {}", f.display()))?,
                 None => std::io::read_to_string(std::io::stdin())?,
             };
-            submit(&conn, &desk, &id, &text, now)
+            let name = open_now()
+                .ok()
+                .and_then(|l| l.into_iter().find(|o| o.id == id))
+                .map(|o| o.name)
+                .unwrap_or_default();
+            submit(&conn, &desk, (&id, &name), &text, now)
         }
     }
 }

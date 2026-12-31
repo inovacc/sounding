@@ -53,7 +53,7 @@ pub(super) struct Plan {
 pub(super) fn read(text: &str, kept: &[PathBuf]) -> Result<Plan, Vec<String>> {
     if has_secret(text) {
         return Err(vec![
-            "El plan parece llevar un secreto (una clave o un token): quítalo. No se ha guardado nada.".to_owned(),
+            "El plan lleva 24 o más letras y cifras seguidas que parecen una clave o un token: quítalas. No se ha guardado nada.".to_owned(),
         ]);
     }
     let raw: Raw = yaml_serde::from_str(text)
@@ -143,12 +143,25 @@ fn only_activity(value: &str) -> bool {
     counts.iter().any(|w| v.contains(w)) && !someone.iter().any(|w| v.contains(w))
 }
 
+fn folders(of: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(of).map_or_else(
+        |_| Vec::new(),
+        |list| {
+            list.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        },
+    )
+}
+
 fn folder_ok(folder: &Path, kept: &[PathBuf]) -> Result<PathBuf, &'static str> {
     if !folder.is_absolute() {
         return Err("escribe la ruta completa");
     }
-    if !folder.is_dir() {
-        return Err("esa carpeta no existe");
+    // a folder about to be made (a new repository, a worktree) is named before it is there
+    if folder.is_file() || !(folder.is_dir() || folder.parent().is_some_and(Path::is_dir)) {
+        return Err("no es una carpeta, ni existe la carpeta donde estaría");
     }
     let real = landing(folder, folder);
     if real.parent().is_none() {
@@ -158,9 +171,13 @@ fn folder_ok(folder: &Path, kept: &[PathBuf]) -> Result<PathBuf, &'static str> {
         return Err("abarca tu carpeta personal o los datos de Sounding; nombra el repositorio");
     }
     let repo = |d: &Path| d.join(".git").exists();
-    if !real.ancestors().any(repo)
-        && std::fs::read_dir(&real).is_ok_and(|d| d.flatten().any(|e| repo(&e.path())))
-    {
+    // two levels down: a shelf holds repositories, or organizations that hold them
+    let shelf = || {
+        folders(&real)
+            .iter()
+            .any(|d| repo(d) || folders(d).iter().any(|r| repo(r)))
+    };
+    if !real.ancestors().any(repo) && shelf() {
         return Err("contiene varios repositorios; nombra el que vas a cambiar");
     }
     Ok(real)
@@ -169,14 +186,12 @@ fn folder_ok(folder: &Path, kept: &[PathBuf]) -> Result<PathBuf, &'static str> {
 /// A long run of letters of both cases and digits, or a key's header: what a token looks like and a plan does not.
 fn has_secret(text: &str) -> bool {
     text.contains("PRIVATE KEY")
-        || text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .any(|w| {
-                w.len() >= 24
-                    && w.chars().any(|c| c.is_ascii_uppercase())
-                    && w.chars().any(|c| c.is_ascii_lowercase())
-                    && w.chars().filter(char::is_ascii_digit).count() >= 3
-            })
+        || text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+            w.len() >= 24
+                && w.chars().any(|c| c.is_ascii_uppercase())
+                && w.chars().any(|c| c.is_ascii_lowercase())
+                && w.chars().filter(char::is_ascii_digit).count() >= 3
+        })
 }
 
 #[cfg(test)]
@@ -255,8 +270,17 @@ mod tests {
             "relative"
         );
         assert!(
-            read(&text(&d.join("gone"), "podrá", 9), &[]).is_err(),
+            read(&text(&d.join("gone/two"), "podrá", 9), &[]).is_err(),
             "absent"
+        );
+        assert!(
+            read(&text(&d.join("one").join("new"), "podrá", 9), &[]).is_ok(),
+            "about to be made"
+        );
+        std::fs::create_dir_all(d.join("org").join("deep").join(".git")).expect("dir");
+        assert!(
+            read(&text(&d.join("org"), "podrá", 9), &[]).is_err(),
+            "an organization"
         );
         let drive = d.ancestors().last().expect("root");
         assert!(read(&text(drive, "podrá", 9), &[]).is_err(), "a drive");
@@ -276,9 +300,9 @@ mod tests {
         let said = read(&format!("value: {token}"), &[])
             .expect_err("refused")
             .join(" ");
-        assert!(said.contains("secreto") && !said.contains(&token));
+        assert!(said.contains("token") && !said.contains(&token));
         assert!(!has_secret(
-            "B:\\platform\\worktrees\\inovacc_sounding_notary 0d5d160b-ce48-4261-b1f7-610c473e5c97"
+            "B:\\platform\\worktrees\\fix-BUG-140-ask-file-names 0d5d160b-ce48-4261-b1f7-610c473e5c97"
         ));
     }
 }

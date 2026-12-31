@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::{Value, json};
 
+fn nobody() -> Result<Vec<Open>> {
+    Ok(Vec::new())
+}
+
 struct Bench {
     root: PathBuf,
     desk: Desk,
@@ -42,11 +46,13 @@ impl Bench {
     }
     fn on(&self) -> Connection {
         let conn = self.desk.open().expect("open");
-        let open = [Open {
-            name: "uno".into(),
-            id: "s1".into(),
-        }];
-        switch(&conn, &open, Some("uno"), true).expect("on");
+        let open = || {
+            Ok(vec![Open {
+                name: "uno".into(),
+                id: "s1".into(),
+            }])
+        };
+        switch(&conn, open, Some("uno"), true).expect("on");
         conn
     }
     fn plan(&self) -> String {
@@ -81,7 +87,7 @@ fn no_plan_no_change_then_the_corrected_plan_opens_its_folder_only() {
     assert_eq!(b.call("Read", &json!({})), None);
     assert_eq!(b.write("temp/plan.yaml"), None, "its own notes");
 
-    let gaps = submit(&conn, &b.desk, "s1", "value: podrá ver X\n", 1_000)
+    let gaps = submit(&conn, &b.desk, ("s1", "uno"), "value: podrá ver X\n", 1_000)
         .expect_err("gaps")
         .to_string();
     assert!(
@@ -90,7 +96,7 @@ fn no_plan_no_change_then_the_corrected_plan_opens_its_folder_only() {
     );
     assert!(b.write("repo/a.rs").is_some());
 
-    submit(&conn, &b.desk, "s1", &b.plan(), 1_000).expect("accepted");
+    submit(&conn, &b.desk, ("s1", "uno"), &b.plan(), 1_000).expect("accepted");
     assert_eq!(b.write("repo/a.rs"), None);
     assert!(
         b.write("other/a.rs")
@@ -99,7 +105,7 @@ fn no_plan_no_change_then_the_corrected_plan_opens_its_folder_only() {
     );
     assert_eq!(b.call("Bash", &json!({"command": "git push"})), None);
 
-    let bad = submit(&conn, &b.desk, "s1", "value: x\n", 1_000)
+    let bad = submit(&conn, &b.desk, ("s1", "uno"), "value: x\n", 1_000)
         .expect_err("bad")
         .to_string();
     assert!(bad.contains("Sigue vigente la revisión 1"), "{bad}");
@@ -114,13 +120,13 @@ fn no_plan_no_change_then_the_corrected_plan_opens_its_folder_only() {
 fn a_governed_session_cannot_switch_the_notary_nor_write_its_data() {
     let b = Bench::new("control");
     let conn = b.on();
-    submit(&conn, &b.desk, "s1", &b.plan(), 1).expect("accepted");
+    submit(&conn, &b.desk, ("s1", "uno"), &b.plan(), 1).expect("accepted");
     assert!(
         b.call("Bash", &json!({"command": "sounding notary off"}))
             .is_some()
     );
     assert!(b.write("data/notary.sqlite").is_some());
-    switch(&conn, &[], None, false).expect("off for all");
+    switch(&conn, nobody, None, false).expect("off for all");
     assert_eq!(b.write("other/a.rs"), None);
 }
 
@@ -128,15 +134,17 @@ fn a_governed_session_cannot_switch_the_notary_nor_write_its_data() {
 fn on_for_all_leaves_out_the_one_switched_off() {
     let b = Bench::new("all");
     let conn = b.on();
-    switch(&conn, &[], None, true).expect("all");
+    switch(&conn, nobody, None, true).expect("all");
     assert!(governed(&conn, "s2").expect("s2"));
-    let open = [Open {
-        name: "dos".into(),
-        id: "s2".into(),
-    }];
-    switch(&conn, &open, Some("dos"), false).expect("off");
+    let open = || {
+        Ok(vec![Open {
+            name: "dos".into(),
+            id: "s2".into(),
+        }])
+    };
+    switch(&conn, open, Some("dos"), false).expect("off");
     assert!(!governed(&conn, "s2").expect("s2") && governed(&conn, "s1").expect("s1"));
-    assert!(switch(&conn, &open, Some("nadie"), true).is_err());
+    assert!(switch(&conn, open, Some("nadie"), true).is_err());
 }
 
 #[test]
@@ -161,6 +169,36 @@ fn nothing_of_a_call_but_its_names_is_kept() {
             );
         }
     }
+}
+
+#[test]
+fn an_id_open_twice_is_one_session_and_a_known_one_needs_no_list() {
+    let b = Bench::new("twice");
+    let conn = b.on();
+    let twice = || {
+        let o = || Open {
+            name: "dos".into(),
+            id: "s2".into(),
+        };
+        Ok(vec![o(), o()])
+    };
+    assert_eq!(session_id("s2", &conn, twice).expect("one"), "s2");
+    let _ = b.call("Read", &json!({}));
+    let broken = || bail!("no list");
+    assert_eq!(session_id("s1", &conn, broken).expect("known"), "s1");
+    assert!(session_id("s3", &conn, broken).is_err());
+}
+
+#[test]
+fn a_note_that_cannot_be_written_does_not_let_a_refused_call_through() {
+    let b = Bench::new("notes");
+    let conn = b.on();
+    conn.execute_batch(
+        "CREATE TRIGGER no_notes BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    )
+    .expect("trigger");
+    assert!(b.write("repo/a.rs").is_some());
+    assert!(b.root.join("data/notary-failures.log").is_file());
 }
 
 #[test]
@@ -196,7 +234,7 @@ fn status_says_plan_last_run_and_who_does_not_ask() {
         said.contains("hace 91 min, task check, salida 0; hace demasiado"),
         "{said}"
     );
-    submit(&conn, &b.desk, "s1", &b.plan(), 600).expect("accepted");
+    submit(&conn, &b.desk, ("s1", "uno"), &b.plan(), 600).expect("accepted");
     let _ = b.write("repo/a.rs");
     let said = status(&conn, &open, quilate, 600 + 90 * 60).expect("status");
     assert!(

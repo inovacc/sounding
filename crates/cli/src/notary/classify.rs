@@ -21,7 +21,7 @@ pub(super) enum Act {
 
 /// Tools that change nothing outside the conversation. `Agent` is here because each call its agent makes comes through
 /// the same gate, under the same session.
-const FREE_TOOLS: [&str; 30] = [
+const FREE_TOOLS: [&str; 35] = [
     "Read",
     "Glob",
     "Grep",
@@ -52,6 +52,11 @@ const FREE_TOOLS: [&str; 30] = [
     "PushNotification",
     "SendUserFile",
     "ReportFindings",
+    "SubagentHandback",
+    "CrossSessionMessage",
+    "FetchInboxMessage",
+    "ReadMcpResourceTool",
+    "Workflow",
 ];
 
 /// First words of a connector's tool that only reads.
@@ -96,12 +101,16 @@ fn shell(command: &str) -> Act {
     if plan_from_heredoc(command) {
         return Act::Free;
     }
-    if switches(command) {
+    let Some(parts) = segments(command) else {
+        return if switches(command) {
+            Act::Control
+        } else {
+            Act::Other
+        };
+    };
+    if parts.iter().any(|p| switches_itself(p)) {
         return Act::Control;
     }
-    let Some(parts) = segments(command) else {
-        return Act::Other;
-    };
     if !parts.is_empty() && parts.iter().all(|p| reads(p)) {
         Act::Free
     } else {
@@ -109,7 +118,19 @@ fn shell(command: &str) -> Act {
     }
 }
 
-/// Whether `sounding notary on` or `off` is anywhere in the line.
+/// Whether one command is `sounding … notary on` or `off`, not one that only mentions it.
+fn switches_itself(words: &[String]) -> bool {
+    let program = words.first().map(|w| w.to_ascii_lowercase());
+    let program = program
+        .as_deref()
+        .and_then(|p| p.rsplit(['/', '\\']).next());
+    matches!(program, Some("sounding" | "sounding.exe"))
+        && words
+            .windows(2)
+            .any(|w| w[0] == "notary" && matches!(w[1].as_str(), "on" | "off"))
+}
+
+/// The same for a line whose parts cannot be told apart: the words anywhere in it.
 fn switches(command: &str) -> bool {
     let words: Vec<&str> = command
         .split(|c: char| !c.is_alphanumeric())
@@ -454,6 +475,7 @@ mod tests {
             "sounding notary off",
             "ls && sounding.exe  notary   off legein",
             "(sounding notary on x)",
+            "sounding --db x notary off",
         ] {
             assert_eq!(sh(c), Act::Control, "{c}");
         }
