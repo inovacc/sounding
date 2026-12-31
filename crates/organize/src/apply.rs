@@ -1677,6 +1677,15 @@ fn tree_of_in(
     Ok((n > 0).then(|| builder.write()).transpose()?)
 }
 
+/// The message of the initial commit [`snapshot`] makes of `source`; a later plan knows by it that a target was made
+/// from that folder (BUG-195).
+pub(crate) fn snapshot_subject(source: &Path) -> String {
+    format!(
+        "Commit inicial del código sin historia de {}",
+        source.display()
+    )
+}
+
 /// Code without history: one initial commit of the folder's files on `main`.
 fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
@@ -1708,10 +1717,7 @@ fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
         Some("HEAD"),
         &sig,
         &sig,
-        &format!(
-            "Commit inicial del código sin historia de {}",
-            source.display()
-        ),
+        &snapshot_subject(source),
         &dst.find_tree(tree_id)?,
         &[],
     )?;
@@ -1739,7 +1745,7 @@ const WIP_BIG: u64 = 100 * 1024 * 1024;
 
 /// Whether an untracked file of `len` bytes at `rel` is build output or too big to carry in a wip commit: a folder
 /// or an extension [`crate::keep::regenerable`] knows, a `.exe`, `.dll` or `.jar`, or a file over [`WIP_BIG`].
-fn is_build_output(rel: &str, len: u64) -> bool {
+pub(crate) fn is_build_output(rel: &str, len: u64) -> bool {
     len > WIP_BIG
         || crate::keep::regenerable(rel)
         || Path::new(rel)

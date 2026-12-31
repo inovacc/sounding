@@ -676,9 +676,9 @@ pub fn plan_with_progress(
             .and_then(normalize_origin)
             .map(|o| o.org);
         let origin = row.origin.as_deref().map(without_credentials);
-        items.push(no_history_item(
-            index, &row.root, org, origin, dest, opts, &mut namer,
-        ));
+        let mut item = no_history_item(index, &row.root, org, origin, dest, opts, &mut namer);
+        later_work(index, dest, row, &mut item);
+        items.push(item);
         planned = planned.saturating_add(1);
         progress(PlanProgress::Planned(planned, total));
     }
@@ -1009,6 +1009,10 @@ struct DestRepo {
     /// Every commit reachable from a local branch, walked once on first use (BUG-1: one walk per target instead of a
     /// graph search per source branch and target tip).
     reachable: std::cell::OnceCell<HashSet<Oid>>,
+    /// The commits the tags point at (libgit2 only).
+    tag_tips: Vec<Oid>,
+    /// Every commit reachable from a tag (of a reftable target, from any reference), walked once on first use.
+    tagged: std::cell::OnceCell<HashSet<Oid>>,
 }
 
 /// How the target's refs and objects are read: libgit2, or the `github` crate for a repository libgit2 cannot open
@@ -1040,6 +1044,8 @@ impl DestRepo {
             heads: list.into_iter().collect(),
             refs: names.into_iter().collect(),
             reachable: std::cell::OnceCell::new(),
+            tag_tips: Vec::new(),
+            tagged: std::cell::OnceCell::new(),
         })
     }
 
@@ -1065,6 +1071,7 @@ impl DestRepo {
         let mut tips = Vec::new();
         let mut heads = HashMap::new();
         let mut refs = HashSet::new();
+        let mut tag_tips = Vec::new();
         {
             let all = repo
                 .references()
@@ -1074,6 +1081,11 @@ impl DestRepo {
                     continue;
                 };
                 refs.insert(name.clone());
+                if name.starts_with("refs/tags/")
+                    && let Ok(commit) = r.peel(ObjectType::Commit)
+                {
+                    tag_tips.push(commit.id());
+                }
                 if let Some(short) = name.strip_prefix("refs/heads/")
                     && let Ok(commit) = r.peel(ObjectType::Commit)
                 {
@@ -1088,6 +1100,8 @@ impl DestRepo {
             heads,
             refs,
             reachable: std::cell::OnceCell::new(),
+            tag_tips,
+            tagged: std::cell::OnceCell::new(),
         })
     }
 
@@ -1143,6 +1157,21 @@ impl DestRepo {
                 .iter()
                 .any(|&tip| reftable::reaches(repo, tip, oid)),
         }
+    }
+
+    /// The target keeps the commit: it is in the history of a local branch or of a tag (of a reftable target, of any
+    /// reference).
+    fn keeps(&self, oid: Oid) -> bool {
+        self.represented(oid)
+            || self
+                .tagged
+                .get_or_init(|| match &self.backend {
+                    Backend::Libgit(repo) => reachable_from(repo, &self.tag_tips),
+                    Backend::Reftable(repo) => reftable::reached(repo)
+                        .map(|(commits, _)| commits)
+                        .unwrap_or_default(),
+                })
+                .contains(&oid)
     }
 }
 
@@ -1332,8 +1361,71 @@ fn head_add(
     })
 }
 
+/// The commits only a tag of the source `row` brings to an existing target (BUG-194), each as the branch
+/// `copia/<slug>/tag/<tag>` (or the first free `-<n>`): a tag whose commit the target does not keep and that no
+/// branch, stash or detached `HEAD` already in `adds` (those of this source) brings. No tag is written in the target.
+fn tag_adds(
+    slug: &str,
+    row: &RepositoryRow,
+    row_refs: &[domain::RefInfo],
+    dest: &DestRepo,
+    adds: &mut Vec<BranchAdd>,
+    notes: &mut Vec<String>,
+) {
+    // a repository already in its place keeps its tags where they are
+    if dest.is_at(&row.root) {
+        return;
+    }
+    let mut lacking = Vec::new();
+    for r in row_refs.iter().filter(|r| r.kind == RefKind::Tag) {
+        let tag = r.name.strip_prefix("refs/tags/").unwrap_or(&r.name);
+        match r.target.as_deref().and_then(parse_oid) {
+            None => notes.push(format!(
+                "{}: la etiqueta {tag} no apunta a un commit que se pueda leer: no se trae",
+                row.root
+            )),
+            Some(oid) if !dest.keeps(oid) => lacking.push((r, tag, oid)),
+            Some(_) => {}
+        }
+    }
+    if lacking.is_empty() {
+        return;
+    }
+    let brought = git::open_repository(Path::new(&row.root))
+        .map(|repo| {
+            let tips: Vec<Oid> = adds
+                .iter()
+                .filter_map(|a| a.oid.as_deref().and_then(parse_oid))
+                .collect();
+            reachable_from(&repo, &tips)
+        })
+        .unwrap_or_default();
+    for (r, tag, oid) in lacking {
+        if brought.contains(&oid) {
+            continue;
+        }
+        let base = format!("copia/{slug}/tag/{tag}");
+        let Some(name) = free_name(&base, &taken_names(adds, Some(dest), &[])) else {
+            notes.push(format!(
+                "{}: la etiqueta {tag} no se trae: no hay un nombre de rama libre para {base}",
+                row.root
+            ));
+            continue;
+        };
+        adds.push(BranchAdd {
+            name,
+            kind: AddKind::Branch,
+            fallback: None,
+            source: row.root.clone(),
+            source_ref: Some(r.name.clone()),
+            oid: r.target.clone(),
+            dirty_hash: None,
+        });
+    }
+}
+
 /// The refs a copy would add to an existing target: its branches with commits of their own, its stashes, a commit
-/// only its detached `HEAD` holds and its uncommitted work, minus what the target already has.
+/// only its detached `HEAD` or a tag holds and its uncommitted work, minus what the target already has.
 fn copy_adds(
     index: &Index,
     copy: &Copy,
@@ -1447,6 +1539,9 @@ fn copy_adds(
     stash_adds(index, &copy.slug, row, dest, &[], &mut adds);
     if let Some(h) = head_add(&copy.slug, row, &row_refs, dest, false, &adds) {
         adds.push(h);
+    }
+    if let Some(d) = dest {
+        tag_adds(&copy.slug, row, &row_refs, d, &mut adds, notes);
     }
     if let Some(w) = wip_add(&copy.slug, row, dest, &adds, notes) {
         adds.push(w);
@@ -1755,6 +1850,10 @@ fn project_item(
     ) {
         own_adds.push(h);
     }
+    if let Some(d) = &existing {
+        let slug = slug(&row.root, None);
+        tag_adds(&slug, row, &row_refs, d, &mut own_adds, &mut notes);
+    }
     // the canonical copy's own uncommitted work comes too, into a new target as into an existing one
     if let Some(w) = wip_add(
         &slug(&row.root, None),
@@ -1773,10 +1872,6 @@ fn project_item(
         &mut notes,
     ));
     for k in &c.copies {
-        if k.verdict == Verdict::Redundant {
-            notes.push(format!("copia redundante {}: no aporta nada", k.root));
-            continue;
-        }
         let Some(copy_row) = index
             .repositories()
             .ok()
@@ -1784,7 +1879,20 @@ fn project_item(
         else {
             continue;
         };
-        let copy = copy_adds(index, k, &copy_row, existing.as_ref(), own, &mut notes);
+        let copy = if k.verdict == Verdict::Redundant {
+            // grouping does not look at tags: one may still hold a commit of its own
+            let mut tags = Vec::new();
+            if let Some(d) = &existing {
+                let refs = index.refs(copy_row.id).unwrap_or_default();
+                tag_adds(&k.slug, &copy_row, &refs, d, &mut tags, &mut notes);
+            }
+            if tags.is_empty() {
+                notes.push(format!("copia redundante {}: no aporta nada", k.root));
+            }
+            tags
+        } else {
+            copy_adds(index, k, &copy_row, existing.as_ref(), own, &mut notes)
+        };
         adds.extend(settled(
             &journal,
             copy,
@@ -2154,12 +2262,124 @@ fn no_history_item(
     item
 }
 
+/// BUG-195: what a repository with no commit got after its target was made from it comes as a `wip` branch, named as
+/// any other ([`wip_add`]). Only into a target this source made: the journal says so and the target holds the initial
+/// commit of this folder. Otherwise `item` stays as it is.
+fn later_work(index: &Index, dest: &Path, row: &RepositoryRow, item: &mut Item) {
+    if item.action != Action::Present {
+        return;
+    }
+    let Some(target) = item.target.as_deref() else {
+        return;
+    };
+    let made_here = index
+        .journal(&dest.to_string_lossy(), Some(&item.key))
+        .unwrap_or_default()
+        .iter()
+        .any(|r| r.step == "snapshot" && r.status == "done");
+    if !made_here {
+        return;
+    }
+    let Ok(d) = DestRepo::open(Path::new(target)) else {
+        return;
+    };
+    if d.is_at(&row.root) {
+        return;
+    }
+    let Backend::Libgit(holder) = &d.backend else {
+        item.notes.push(format!(
+            "{}: trabajo sin confirmar: no se compara con un destino reftable",
+            row.root
+        ));
+        return;
+    };
+    let subject = crate::apply::snapshot_subject(Path::new(&row.root));
+    let from_here = reachable_from(holder, &d.tips).into_iter().any(|id| {
+        holder.find_commit(id).is_ok_and(|c| {
+            c.parent_count() == 0 && c.message().map(str::trim_end) == Some(subject.as_str())
+        })
+    });
+    if !from_here {
+        return;
+    }
+    match lacks_files(index, holder, Path::new(&row.root)) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => {
+            item.notes.push(format!(
+                "{}: no se pudo comparar su trabajo con el destino: {e}",
+                row.root
+            ));
+            return;
+        }
+    }
+    let slug = slug(&row.root, None);
+    let Some(wip) = wip_add(&slug, row, Some(&d), &[], &mut item.notes) else {
+        return;
+    };
+    item.action = Action::AddBranches;
+    item.branches = vec![wip];
+    item.reason =
+        "el destino existe: se añade el trabajo posterior al commit inicial como rama wip, sin tocar lo demás"
+            .to_owned();
+}
+
+/// Whether the working tree at `root` has a file that no tip of `holder` has at its path, among those a `wip` commit
+/// carries (not in a skipped folder, not build output, not ignored). A file that differs only by CRLF line ends is
+/// held: git may have stored it with LF (`core.autocrlf`).
+///
+/// # Errors
+/// Git's words when the source or the target cannot be read.
+fn lacks_files(index: &Index, holder: &Repository, root: &Path) -> Result<bool, String> {
+    let repo = git::open_repository(root).map_err(|e| format!("{e:#}"))?;
+    let known: HashSet<String> = index
+        .repositories()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|r| crate::release::norm(&r.root))
+        .collect();
+    let files =
+        crate::keep::uncommitted_files(&repo, root, &known).map_err(|e| e.message().to_owned())?;
+    let held = crate::reach::Reached::of(holder).map_err(|e| e.message().to_owned())?;
+    Ok(files.into_iter().any(|(rel, blob)| {
+        let skipped = Path::new(&rel)
+            .parent()
+            .is_some_and(|p| p.components().any(|c| git::is_skipped(c.as_os_str())));
+        let full = root.join(&rel);
+        let len = full.metadata().map_or(0, |m| m.len());
+        if skipped
+            || crate::apply::is_build_output(&rel, len)
+            || held.holds_file(holder, &rel, blob)
+        {
+            return false;
+        }
+        let as_stored = fs::read(&full)
+            .ok()
+            .and_then(|b| Oid::hash_object(ObjectType::Blob, &with_lf(&b)).ok());
+        !as_stored.is_some_and(|o| held.holds_file(holder, &rel, o))
+    }))
+}
+
+/// `bytes` with every CRLF read as LF.
+fn with_lf(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .split_inclusive(|&b| b == b'\n')
+        .flat_map(|line| match line.strip_suffix(b"\r\n") {
+            Some(text) => [text, &b"\n"[..]],
+            None => [line, &b""[..]],
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// A plan of one item that brings `sources` into the existing repository `target` (operator, 2026-11-14: "trae todo
 /// aquí B:\platform\inovacc\lensr"): copies of a project the grouping keeps apart (another origin, another root commit)
 /// are joined by the person's choice. Each source's local branches come in as `copia/<slug>/<branch>`, its stashes as
 /// `copia/<slug>/stash-<n>` and its uncommitted work as `copia/<slug>/wip`, by the same rules as a copy of a project
-/// (`copy_adds`); what the target already has is left out; the target's own branches are never touched. Tags are not
-/// brought. Apply writes it like any `añadir ramas` item: only into `target`, never into a source.
+/// (`copy_adds`); what the target already has is left out; the target's own branches are never touched. No tag is
+/// written: a commit only a tag of a source reaches comes as `copia/<slug>/tag/<tag>` (BUG-194). Apply writes it like
+/// any `añadir ramas` item: only into `target`, never into a source.
 ///
 /// # Errors
 /// Fails when the index cannot be read; a target that cannot be opened, or a source the index does not hold, refuses

@@ -1,5 +1,5 @@
 # Organizar: map a disk, group repeated repositories and consolidate them
-<!-- rev:020 (RFC 3339) 2026-12-24T00:20:55Z -->
+<!-- rev:021 (RFC 3339) 2026-12-31T13:14:25Z -->
 
 Specification of Sounding's **Organizar** capability. Status: **specified** (2026-11-01); slice 1 (identity in the index
 and `sounding duplicates`), slice 2 (`sounding plan`, `organize::plan`) and slice 3 (`sounding apply`, `organize::apply`)
@@ -119,6 +119,9 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   lies beside the destination. Only a repository in its place, exactly `<destination>\<org>\<repo>` with `org` starting
   with a letter or digit (`release::canonical`), holds a source for `keep` and `move`: never the source itself, the
   intake or a leftover folder.
+  **Amendment (2026-12-31, BUG-153):** `keep` judges in place, and never with `--delete`, one folder inside the
+  destination: a submodule checkout (its `.git` a file that names `<repo>\.git\modules`) that its repository no longer
+  tracks. That repository never counts as holding it. A tracked submodule is not judged alone.
   **Amendment (2026-11-15, operator: «no es sano tener esas carpetas en la misma raíz de los repositorios … si mañana
   yo quiero destruir la carpeta repos, ahí me va a llevar lógica de negocio, que no es aceptable»):** the destination
   holds only `<org>\<repo>`. Sounding's work area (`intake`, `files`) lies beside it on the same drive, at
@@ -175,8 +178,8 @@ there, `recuperable` = recoverable, `omitir` = skip, `conflicto` = conflict), a 
 
 | Class | What it is | Action |
 |---|---|---|
-| `normal` | history, with or without `origin` | `crear` if the destination does not exist: a mirror of the canonical (all its branches and tags, HEAD, `origin` without credentials) plus, from each copy that contributes (not redundant), its branches with own commits, its stashes as `copia/<slug>/stash-<n>` and its uncommitted changes as `copia/<slug>/wip` (R-14 to R-16). The canonical's uncommitted changes are not brought: the canonical never appears as safe to delete |
-| `sin_historia` (no history) | a `.git` without objects or empty, or a repository without commits, with files in the tree | `crear` under `<owner>/<folder>` (or `<org>/<repo>` if there is an `origin`): a single initial commit on `main` with the working tree minus `.git` and the `SKIPPED_DIRS` table |
+| `normal` | history, with or without `origin` | `crear` if the destination does not exist: a mirror of the canonical (all its branches and tags, HEAD, `origin` without credentials) plus, from each copy that contributes (not redundant), its branches with own commits, its stashes as `copia/<slug>/stash-<n>` and its uncommitted changes as `copia/<slug>/wip` (R-14 to R-16). Into a destination that exists, a commit that only a tag of a source reaches comes as the branch `copia/<slug>/tag/<tag>`; no tag is written there (BUG-194). The canonical's uncommitted changes are not brought: the canonical never appears as safe to delete |
+| `sin_historia` (no history) | a `.git` without objects or empty, or a repository without commits, with files in the tree | `crear` under `<owner>/<folder>` (or `<org>/<repo>` if there is an `origin`): a single initial commit on `main` with the working tree minus `.git` and the `SKIPPED_DIRS` table. Files added or changed in a repository without commits after that come as `copia/<slug>/wip`, only into the destination made from it (BUG-195); a folder with no readable `.git` is brought once |
 | `recuperable` | a `.git` with objects and without HEAD, refs or config (`partial_recoverable`) | with at least one commit, an applicable `recuperable`: destination `<owner>/<folder>` (the owner for repositories without `origin`, R-11); `apply` copies **all** the source's objects into the destination (the commits with incomplete history too) and creates a branch `recuperado/<first 12 characters of the commit>` (`recuperado` = recovered) for each tip whose complete history (parents, trees and blobs) is present; HEAD follows the newest complete tip. A tip with incomplete history gets no branch, and the plan names it (`historia incompleta: falta <oid>`, "incomplete history: missing <oid>"). Without any commit, nothing is applied and the plan gives the reason. `broken_refs` is still not recovered |
 | `historia_incompleta` (incomplete history) | a source whose mirror an earlier apply refused, after the last scan, because none of its branches or tags has its complete history in the source | `omitir`, with the reason, until the source is scanned again; release reports it as `desconocido` |
 | `nada` (nothing) | no history and no files | `omitir` |
@@ -202,7 +205,7 @@ into the destination's object store the objects reachable from each branch tip t
 what it already has), creates each `refs/heads/copia/...` with `Repository::create_ref` (create only: if the ref already
 exists at the same commit it counts as "already there"; at another commit it is not touched) and reads it back. Limits:
 the crate writes no reflog (`git reflog` shows no record of the added branch; the repository stays readable and
-`git fsck` is clean), it does not move or delete refs, and uncommitted work (`wip`) and tags are not brought into a
+`git fsck` is clean), it does not move or delete refs, and uncommitted work (`wip`) is not brought into a
 reftable destination (the plan notes it). Each `apply` adds one table to the repository (`tables.list`); git compacts it
 on its next write.
 
@@ -240,7 +243,7 @@ Operator, 2026-11-14 (translated): "bring everything here: B:\platform\inovacc\l
 grouping keeps apart (another `origin`, another root commit) are joined by the person's decision:
 `organize::join(index, destination, sources)` makes a one-item `añadir ramas` plan that brings from each source its
 local branches as `copia/<slug>/<branch>`, its stashes and its uncommitted work, under the same rules as a project copy
-(3.5). What the destination already has is not brought, its branches are not touched, and tags are not brought. A
+(3.5). What the destination already has is not brought, its branches are not touched, and no tag is written (a commit only a tag reaches comes as `copia/<slug>/tag/<tag>`). A
 source outside the index, or a destination that does not open, refuses the plan. `apply` writes it like any
 `añadir ramas`: only into the destination. CLI: `sounding join <destination> <source>... [--apply] [--json]`.
 
