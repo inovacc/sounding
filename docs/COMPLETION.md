@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:006 (RFC 3339) 2026-12-31T14:09:56Z -->
+<!-- rev:007 (RFC 3339) 2026-12-31T14:35:20Z -->
 
-Dónde está el trabajo (2026-12-31): el PR #182 cambia cuatro errores más (C-11, C-13, C-14, C-16). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-17.
+Dónde está el trabajo (2026-12-31): el PR #182 cambia cuatro errores más (C-11, C-13, C-14, C-16). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-19, porque se usa a diario (regla de sprints, 2026-12-31); después C-17.
 
 ## Request
 
