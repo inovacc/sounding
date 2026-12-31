@@ -187,7 +187,7 @@ fn told(all: &[Check]) -> (String, usize) {
 /// # Errors
 ///
 /// Only when the JSON cannot be written.
-pub fn run(db: &Path, json: bool) -> Result<(String, usize)> {
+pub(crate) fn run(db: &Path, json: bool) -> Result<(String, usize)> {
     let all = checks(db);
     let (text, failed) = told(&all);
     if json {

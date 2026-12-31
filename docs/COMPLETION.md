@@ -1,5 +1,5 @@
 # Sounding: lista de lo que falta
-<!-- rev:009 (RFC 3339) 2026-12-31T18:31:42Z -->
+<!-- rev:010 (RFC 3339) 2026-12-31T19:33:50Z -->
 
 Dónde está el trabajo (2026-12-31): el PR #184 hace que `ask` enseñe primero los archivos del repositorio en que estás (C-19). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). En marcha: el notario de sesiones (C-155, PR #185), por delante del tablero; después C-17.
 
@@ -50,7 +50,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [~] **C-16 · `BUGS BUG-44`** (agent) `feature --harness` guarda la sesión que abre — done-signal: aparece en `sounding sessions list` — since 2026-12-31T14:09:56Z: el código está en el PR #182 con su prueba; falta un `feature --harness` real, que abre una pestaña en su cuenta (C-129)
 - [ ] **C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra
 - [~] **C-155 · `BACKLOG B-100`** (agent) El notario de sesiones, olas 1 a 6 — done-signal: en `legein`, un cambio sin plan se niega, el plan corregido lo deja pasar, y `sounding notary next` dice el siguiente paso con el programa instalado — since 2026-12-31T16:10:00Z: el código está en el PR #185
-- [ ] **C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde
+- [x] ~~**C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde~~ — done 2026-12-31: PR #187; on this machine `sounding doctor` answered in 2.3 s, 0 failures and 1 warning (Codex's plugin at 0.1.0), and with no index, git or gh it named each (self-verified (same-model))
 - [ ] **C-18 · `BUGS BUG-107`** (agent) Un mensaje por causa al comprobar la clave de Lumi — done-signal: el fallo de auditoría tiene el suyo
 - [x] ~~**C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados~~ — done 2026-12-31: `e4527e2`, PR #184; desde `inovacc/sounding`, `ask "Taskfile.yml"` enseña primero su propio archivo, de 1421 (self-verified (same-model)); el tiempo y los aciertos ajenos siguen abiertos en BUG-140
 - [ ] **C-20 · `BUGS BUG-174`** (agent) Pruebas directas de cinco funciones de remoto y worktree — done-signal: cada una falla al romper su función
