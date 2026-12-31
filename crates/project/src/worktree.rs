@@ -312,8 +312,14 @@ fn refusal(repo: &Repository, existing: &[Feature]) -> Option<String> {
                 .join(", ")
         ));
     }
-    // an empty leftover of a removal is no open worktree (BUG-78)
-    let counted: Vec<&Feature> = existing.iter().filter(|f| !f.leftover).collect();
+    // an empty leftover of a removal is no open worktree (BUG-78), nor is a finished one that only waits for the
+    // process holding its folder (BUG-217)
+    let counted: Vec<&Feature> = existing
+        .iter()
+        .filter(|f| {
+            !f.leftover && !(f.finished() && crate::janitor::waits_for_holder(repo, &f.name))
+        })
+        .collect();
     (counted.len() >= MAX_OPEN).then(|| {
         format!(
             "este repositorio ya tiene {} worktrees abiertos ({}) y el máximo es {MAX_OPEN}: entrega uno (commit, push, «sounding feature <nombre> --done») antes de abrir otro",
@@ -1615,6 +1621,7 @@ pub struct Done {
     /// No worktree answered to the name: only its branch was judged (an earlier `--done` removed the folder).
     pub branch_only: bool,
     /// A process holds the folder: nothing was deleted, and the folder, its record and its branch stay (BUG-150 a).
+    /// A finished one is also locked with [`crate::janitor::HELD_LOCK`] (BUG-217).
     pub held: bool,
     /// The worktree's branch, when it has one.
     pub branch: Option<String>,
@@ -1623,6 +1630,10 @@ pub struct Done {
 /// Ends the feature worktree named `name` (its git name, or the feature name it was started with): removes its folder
 /// when nothing in it is uncommitted, and deletes its branch when the base holds the branch's tip. Nothing that is not
 /// held elsewhere is removed: an uncommitted file keeps the folder, an unmerged commit keeps the branch.
+///
+/// A finished worktree ([`Feature::finished`]) whose folder a process holds is locked with
+/// [`crate::janitor::HELD_LOCK`], so it does not stop another one from being opened; a later `done` or `--finish`
+/// takes it once the folder is free (BUG-217).
 ///
 /// # Errors
 /// Fails when no such worktree exists, when two or more answer to `name`, or git fails.
@@ -1692,7 +1703,17 @@ pub fn done_against(
         // a process holds the folder: nothing was deleted
         Err(e @ ProjectError::Held { .. }) => {
             out.held = true;
-            out.kept.push(e.to_string());
+            let mut line = e.to_string();
+            // only a finished one: an unfinished worktree still counts as open (BUG-217)
+            if f.finished() {
+                match crate::janitor::lock_for_holder(repo, &f.name) {
+                    Ok(()) => line.push_str(
+                        "; queda bloqueado y ya no impide abrir otro: lo quita el próximo --done o --finish cuando se libere",
+                    ),
+                    Err(e) => line = format!("{line}; tampoco se pudo bloquear: {e}"),
+                }
+            }
+            out.kept.push(line);
             return Ok(out);
         }
         Err(e) => return Err(e),
@@ -2311,6 +2332,88 @@ mod tests {
         let acts = crate::janitor::finish(&dir, 0).expect("finish");
         assert!(acts.done.iter().any(|a| a.class == "worktree"), "{acts:#?}");
         assert!(!f.path.exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn done_locks_a_finished_worktree_a_process_holds_and_ends_it_once_free() {
+        // BUG-217: `--done` left the held worktree unlocked, so the repository was closed to every new branch
+        let base = scratch("done-held");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        pushed(&repo, "feat/one");
+        assert!(list(&repo).expect("list")[0].finished());
+        // held like a process whose working directory it is
+        let handle = hold(&f.path, true);
+
+        // twice: a second `done` while still held keeps the lock it finds
+        for _ in 0..2 {
+            let d = done(&repo, "one").expect("done");
+            assert!(
+                d.held && !d.removed_folder && d.deleted_branch.is_none(),
+                "{d:#?}"
+            );
+            assert!(
+                d.kept[0].contains("no se borró nada") && d.kept[0].contains("ya no impide abrir"),
+                "{d:#?}"
+            );
+        }
+        assert!(f.path.join("a.txt").is_file(), "nothing deleted while held");
+        let status = repo
+            .find_worktree(&f.name)
+            .expect("wt")
+            .is_locked()
+            .expect("lock");
+        assert_eq!(
+            status,
+            git2::WorktreeLockStatus::Locked(Some(crate::janitor::HELD_LOCK.to_owned()))
+        );
+        let v = consult(&repo, "two", "feat", None, &root).expect("consult");
+        assert_eq!(
+            v.refusal, None,
+            "the held one does not close the repository"
+        );
+        // nor does it take one of the places: as many as the maximum still open beside it
+        for i in 0..MAX_OPEN {
+            start(&repo, &format!("f{i}"), None, &root).expect("start beside the held one");
+        }
+
+        drop(handle);
+        let d = done(&repo, "one").expect("done");
+        assert!(d.removed_folder && !f.path.exists(), "{d:#?}");
+        assert_eq!(d.deleted_branch.as_deref(), Some("feat/one"));
+        assert!(repo.find_worktree(&f.name).is_err(), "the record goes");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn done_does_not_lock_a_held_worktree_that_is_not_finished() {
+        let base = scratch("done-held-open");
+        let (_dir, repo) = main_repo(&base);
+        let root = base.join("wts");
+        let f = start(&repo, "one", None, &root).expect("start");
+        let wt = Repository::open(&f.path).expect("open");
+        commit(&wt, &f.path, "b.txt", "work\n");
+        drop(wt);
+        // pushed and clean, but the base does not hold the branch
+        pushed(&repo, "feat/one");
+        assert!(!list(&repo).expect("list")[0].finished());
+        let handle = hold(&f.path, true);
+
+        let d = done(&repo, "one").expect("done");
+        assert!(d.held && !d.removed_folder, "{d:#?}");
+        assert!(!d.kept[0].contains("bloque"), "{d:#?}");
+        let status = repo
+            .find_worktree(&f.name)
+            .expect("wt")
+            .is_locked()
+            .expect("lock");
+        assert_eq!(status, git2::WorktreeLockStatus::Unlocked);
+        assert_eq!(open_names(&repo).expect("open").len(), 1, "still open");
+        drop(handle);
         let _ = fs::remove_dir_all(base);
     }
 

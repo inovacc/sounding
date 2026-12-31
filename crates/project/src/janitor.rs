@@ -1580,8 +1580,29 @@ fn may_take(repo: &Repository, name: &str) -> bool {
         })
 }
 
-/// Locks a worktree another process holds with [`HELD_LOCK`] (it no longer blocks a new one) and refuses it with
-/// `why`; an existing [`HELD_LOCK`] is kept.
+/// Whether the worktree `name` is locked by Sounding itself with [`HELD_LOCK`]. Nothing is changed.
+pub(crate) fn waits_for_holder(repo: &Repository, name: &str) -> bool {
+    repo.find_worktree(name)
+        .and_then(|w| w.is_locked())
+        .is_ok_and(
+            |s| matches!(s, git2::WorktreeLockStatus::Locked(r) if r.as_deref() == Some(HELD_LOCK)),
+        )
+}
+
+/// Locks the worktree `name` with [`HELD_LOCK`]; a lock it already has is left as it is.
+///
+/// # Errors
+/// The worktree cannot be found or locked.
+pub(crate) fn lock_for_holder(repo: &Repository, name: &str) -> Result<(), git2::Error> {
+    let wt = repo.find_worktree(name)?;
+    if matches!(wt.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
+        return Ok(());
+    }
+    wt.lock(Some(HELD_LOCK))
+}
+
+/// Locks a worktree another process holds ([`lock_for_holder`]: it no longer blocks a new one) and refuses it with
+/// `why`.
 fn lock_held(
     repo: &Repository,
     f: &crate::worktree::Feature,
@@ -1589,14 +1610,7 @@ fn lock_held(
     label: &str,
     out: &mut Acts,
 ) {
-    let locked = repo.find_worktree(&f.name).and_then(|w| {
-        if matches!(w.is_locked(), Ok(git2::WorktreeLockStatus::Locked(_))) {
-            Ok(())
-        } else {
-            w.lock(Some(HELD_LOCK))
-        }
-    });
-    match locked {
+    match lock_for_holder(repo, &f.name) {
         Ok(()) => out.refuse(
             label,
             format!("{why}; queda bloqueado y ya no impide abrir otro: se quita en el próximo --finish cuando se libere"),
