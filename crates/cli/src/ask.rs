@@ -281,6 +281,55 @@ pub fn name_terms(terms: &[String]) -> Vec<&str> {
         .collect()
 }
 
+/// Where a file's repository stands for the person who asks, nearest first: the files of `ask` by name are listed in
+/// this order (BUG-140).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Nearness {
+    /// The repository the question is asked from.
+    Here,
+    /// A project in its place, `<home>\<org>\<repo>` with that `origin`, of the same organization as `Here`.
+    SameOrg,
+    /// A project in its place, of another organization.
+    InPlace,
+    /// Everything else: a copy, a worktree, a submodule, a folder of another name.
+    Elsewhere,
+}
+
+/// The [`Nearness`] of the repository at `root` with the identity `origin_key` (`github:<org>/<repo>`), for a question
+/// asked from the repository whose roots are `here` (its folder and, in a linked worktree, its main checkout).
+#[must_use]
+pub fn nearness(root: &str, origin_key: Option<&str>, home: &str, here: &[String]) -> Nearness {
+    let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let (root, home) = (plain(root), plain(home));
+    let project = |path: &str| -> Option<(String, String)> {
+        let (org, repo) = path
+            .strip_prefix(&home)?
+            .strip_prefix('/')?
+            .split_once('/')?;
+        (!repo.contains('/')).then(|| (org.to_owned(), repo.to_owned()))
+    };
+    if here.iter().any(|h| plain(h) == root) {
+        return Nearness::Here;
+    }
+    let Some((org, repo)) = project(&root) else {
+        return Nearness::Elsewhere;
+    };
+    let named = origin_key
+        .and_then(|k| k.rsplit_once(':'))
+        .map(|(_, name)| name);
+    if named != Some(format!("{org}/{repo}").as_str()) {
+        return Nearness::Elsewhere;
+    }
+    if here
+        .iter()
+        .any(|h| project(&plain(h)).is_some_and(|(o, _)| o == org))
+    {
+        Nearness::SameOrg
+    } else {
+        Nearness::InPlace
+    }
+}
+
 /// The last component of `path`, whichever slash it is written with.
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -659,6 +708,34 @@ mod tests {
         assert_eq!(lines[1], "  r00/go.mod");
         assert_eq!(lines[20], "  r19/go.mod");
         assert_eq!(lines[21], "  … y 3 más");
+    }
+
+    /// BUG-140: the repository one stands in comes first, then the projects in their place, and copies last.
+    #[test]
+    fn the_nearest_repository_comes_first() {
+        let here = owned(&[
+            r"B:\platform\worktrees\acme_tool_x",
+            r"B:\platform\acme\tool",
+        ]);
+        let of = |root: &str, key: Option<&str>| nearness(root, key, r"b:\Platform\", &here);
+        assert_eq!(of("B:/platform/acme/tool", None), Nearness::Here);
+        assert_eq!(
+            of(r"B:\platform\acme\Other", Some("github:acme/other")),
+            Nearness::SameOrg
+        );
+        assert_eq!(
+            of(r"B:\platform\else\lib", Some("github:else/lib")),
+            Nearness::InPlace
+        );
+        for (root, key) in [
+            (r"B:\platform\acme\other (8)", Some("github:acme/other")),
+            (r"B:\platform\acme\other", None),
+            (r"B:\platform\acme\tool\shared\lib", Some("github:else/lib")),
+            (r"D:\old\acme\other", Some("github:acme/other")),
+        ] {
+            assert_eq!(of(root, key), Nearness::Elsewhere, "{root}");
+        }
+        assert!(Nearness::Here < Nearness::SameOrg && Nearness::InPlace < Nearness::Elsewhere);
     }
 
     #[test]
