@@ -774,6 +774,73 @@ fn registered_since<'a>(
     match_live(s, &new, saved)
 }
 
+/// Whether an ancestor of `p` in `now` is claude. A parent id may name a later process that reused it, so the walk
+/// is bounded by the length of the list.
+fn under_claude(p: &Running, now: &[Running]) -> bool {
+    let mut parent = p.parent;
+    for _ in 0..now.len() {
+        match now.iter().find(|q| q.id == parent) {
+            Some(q) if q.image.to_ascii_lowercase().starts_with("claude") => return true,
+            Some(q) => parent = q.parent,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// How many claude processes are running that were not in `before` (the processes read before the tabs were
+/// opened) and that `registry` does not hold: a claude waiting at its first question (BUG-54). The new claude is no
+/// descendant of ours, so it is known only by being new. One started by another claude is not a tab.
+///
+/// `None` when it cannot be told that there is none: a new `node` may be claude installed by npm, which does not run
+/// as `claude…`, and a new claude registered under a process not in `claimed` (the ones matched to a session) may be
+/// one of the missing ones, as when two share a folder.
+fn unregistered_claude(
+    before: &[Running],
+    now: &[Running],
+    registry: &[Live],
+    claimed: &[(String, u64)],
+) -> Option<usize> {
+    let is = |p: &Running, name: &str| p.image.to_ascii_lowercase().starts_with(name);
+    // a process id is reused, so a process is an old one only with the same image too
+    let new: Vec<&Running> = now
+        .iter()
+        .filter(|p| {
+            !before
+                .iter()
+                .any(|b| b.id == p.id && b.image.eq_ignore_ascii_case(&p.image))
+        })
+        .filter(|p| !under_claude(p, now))
+        .collect();
+    let waiting = new
+        .iter()
+        .filter(|p| is(p, "claude"))
+        .filter(|p| !registry.iter().any(|(_, pid, _)| *pid == u64::from(p.id)))
+        .count();
+    if waiting > 0 {
+        return Some(waiting);
+    }
+    let unknown = new.iter().any(|p| {
+        is(p, "node")
+            || (is(p, "claude") && !claimed.iter().any(|(_, pid)| *pid == u64::from(p.id)))
+    });
+    (!unknown).then_some(0)
+}
+
+/// What is said of each of the `missing` sessions when the wait ends, from what [`unregistered_claude`] told.
+/// With fewer claude processes waiting than sessions missing, it cannot be told which session each one is.
+fn not_registered(waiting: Option<usize>, missing: usize) -> String {
+    match waiting {
+        Some(0) => "la pestaña se abrió y no hay ningún proceso claude nuevo en marcha: terminó o no llegó a arrancar; mira la pestaña".to_owned(),
+        Some(n) if n >= missing => format!(
+            "claude está en marcha y no se ha registrado en {REGISTER_WAIT_SECS} s: espera una respuesta tuya en su pestaña"
+        ),
+        _ => format!(
+            "la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)"
+        ),
+    }
+}
+
 /// One line of progress, shown at once: `open` takes seconds and says what it is doing while it does it.
 fn say(line: &str) {
     println!("{line}");
@@ -782,8 +849,13 @@ fn say(line: &str) {
 
 /// Waits for each of `pending` (claude sessions whose tab was just opened) to appear in claude's registry, saying
 /// each one as it appears and, every five seconds, which ones are still missing. Returns the name and process id of each
-/// one that appeared; the sessions being opened together are the rivals of [`match_live`].
-fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> Vec<(String, u64)> {
+/// one that appeared; the sessions being opened together are the rivals of [`match_live`]. `running_before`, the
+/// processes read before the tabs, tells at the end whether a missing one is waiting or ended; `None` if unread.
+fn wait_registered(
+    mut pending: Vec<Saved>,
+    before: &[u64],
+    running_before: Option<&[Running]>,
+) -> Vec<(String, u64)> {
     let rivals = pending.clone();
     let mut seen: Vec<(String, u64)> = Vec::new();
     let total = pending.len();
@@ -831,11 +903,17 @@ fn wait_registered(mut pending: Vec<Saved>, before: &[u64]) -> Vec<(String, u64)
             say(&format!("  {secs} s, faltan: {}", names.join(", ")));
         }
     }
-    for s in &pending {
-        say(&format!(
-            "  {}: la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)",
-            s.name
-        ));
+    if !pending.is_empty() {
+        // the processes first: one that registers between the two reads then counts as registered, not as waiting
+        let waiting = running_before.and_then(|then| {
+            let now = snapshot().ok()?;
+            let registry = registry_names(&registry_dir()?);
+            unregistered_claude(then, &now, &registry, &seen)
+        });
+        let why = not_registered(waiting, pending.len());
+        for s in &pending {
+            say(&format!("  {}: {why}", s.name));
+        }
     }
     let _ = total;
     seen
@@ -1149,6 +1227,8 @@ fn open_chosen(
             .into_iter()
             .map(|(_, pid, _)| pid)
             .collect();
+        // unread, it only leaves the last line unable to say why a session is missing
+        let running_before = snapshot().ok();
         let n = chosen.len();
         let (mut tabs, mut failed, mut skipped) = (0, 0, 0);
         let mut pending: Vec<Saved> = Vec::new();
@@ -1201,7 +1281,7 @@ fn open_chosen(
             return Ok(String::new());
         }
         let waited = pending.len();
-        let seen = wait_registered(pending, &before);
+        let seen = wait_registered(pending, &before, running_before.as_deref());
         let registered = seen.len();
         // what `list` reads to know which saved session each new process is (rule 1 of [`match_live`])
         if !seen.is_empty() {
@@ -1600,6 +1680,81 @@ mod tests {
         );
         assert!(registered_since(&[7, 9], &now, &prumo, &[]).is_none());
         assert!(registered_since(&[], &now, &saved("lastro", "claude", &[]), &[]).is_none());
+    }
+
+    fn proc(image: &str, id: u32, parent: u32) -> Running {
+        Running {
+            image: image.to_owned(),
+            id,
+            parent,
+        }
+    }
+
+    #[test]
+    fn a_new_claude_outside_the_registry_is_waiting_and_none_has_ended() {
+        let before = [proc("WindowsTerminal.exe", 1, 0)];
+        let shell = || proc("powershell.exe", 2, 1);
+        let waiting = [shell(), proc("Claude.EXE", 3, 2)];
+        assert_eq!(unregistered_claude(&before, &waiting, &[], &[]), Some(1));
+        assert_eq!(unregistered_claude(&before, &[shell()], &[], &[]), Some(0));
+        // the id was there under another image: it is a new process
+        let reused = [proc("notepad.exe", 3, 0)];
+        assert_eq!(unregistered_claude(&reused, &waiting, &[], &[]), Some(1));
+        // the same process as before is not new
+        assert_eq!(unregistered_claude(&waiting, &waiting, &[], &[]), Some(0));
+    }
+
+    #[test]
+    fn a_registered_claude_or_one_started_by_claude_is_not_waiting() {
+        let before = [proc("claude.exe", 10, 0)];
+        // a child and a grandchild of a claude that was already there; parents that form a loop end the walk
+        let children = [
+            proc("claude.exe", 10, 0),
+            proc("claude.exe", 11, 10),
+            proc("bash.exe", 12, 10),
+            proc("claude.exe", 13, 12),
+            proc("a.exe", 20, 21),
+            proc("b.exe", 21, 20),
+        ];
+        assert_eq!(unregistered_claude(&before, &children, &[], &[]), Some(0));
+        let registry = [("prumo".to_owned(), 3, String::new())];
+        let claimed = [("prumo".to_owned(), 3)];
+        let two = [proc("claude.exe", 3, 0), proc("claude.exe", 4, 0)];
+        assert_eq!(
+            unregistered_claude(&before, &two, &registry, &claimed),
+            Some(1)
+        );
+        assert_eq!(
+            unregistered_claude(&before, &two[..1], &registry, &claimed),
+            Some(0)
+        );
+        // registered and matched to no session: it may be a missing one, so «ended» is not said
+        assert_eq!(
+            unregistered_claude(&before, &two[..1], &registry, &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_node_alone_does_not_say_that_claude_ended() {
+        let node = [proc("node.exe", 3, 0)];
+        assert_eq!(unregistered_claude(&[], &node, &[], &[]), None);
+        // the server of another session's claude is not a tab
+        let server = [proc("claude.exe", 1, 0), proc("node.exe", 3, 1)];
+        assert_eq!(
+            unregistered_claude(&server[..1], &server, &[], &[]),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_last_line_of_the_wait_says_waiting_ended_or_that_it_cannot_tell() {
+        let cannot = not_registered(None, 2);
+        assert!(cannot.contains("espera una respuesta tuya o terminó"));
+        assert!(not_registered(Some(2), 2).starts_with("claude está en marcha"));
+        assert!(not_registered(Some(3), 2).starts_with("claude está en marcha"));
+        assert!(not_registered(Some(0), 2).contains("no hay ningún proceso claude nuevo"));
+        assert_eq!(not_registered(Some(1), 2), cannot);
     }
 
     #[test]
