@@ -9,6 +9,7 @@
 //! (`~/.claude/sessions/<pid>.json`, the record's `name` and a live `pid`); codex keeps no such registry, so a
 //! codex session is never reported as open.
 
+use std::fmt::Write as _;
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -154,22 +155,11 @@ fn store(idx: &Index, all: &[Saved]) -> Result<()> {
 /// # Errors
 /// The saved sessions cannot be read or written.
 pub(crate) fn repoint(idx: &Index, old: &Path, new: &Path, apply: bool) -> Result<usize> {
-    let fold = |p: &Path| {
-        p.to_string_lossy()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_ascii_lowercase()
-    };
-    let old_l = fold(old);
     let mut all = load(idx)?;
     let mut n = 0;
     for s in &mut all {
-        let dir_l = fold(&s.dir);
-        if dir_l == old_l || dir_l.starts_with(&format!("{old_l}\\")) {
-            // ASCII lowercasing keeps byte offsets, so the tail is cut from the original text
-            let dir = s.dir.to_string_lossy().replace('/', "\\");
-            let tail = dir.trim_end_matches('\\').get(old_l.len()..).unwrap_or("");
-            s.dir = PathBuf::from(format!("{}{tail}", new.display()));
+        if let Some(dir) = rebased(&s.dir, old, new) {
+            s.dir = dir;
             n += 1;
         }
     }
@@ -177,6 +167,26 @@ pub(crate) fn repoint(idx: &Index, old: &Path, new: &Path, apply: bool) -> Resul
         store(idx, &all)?;
     }
     Ok(n)
+}
+
+/// The form of `p` in which two paths Windows takes as one are the same text.
+fn fold(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Where `dir` is once `old` is renamed to `new`; `None` when `dir` is neither `old` nor inside it.
+fn rebased(dir: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let (old_l, dir_l) = (fold(old), fold(dir));
+    if dir_l != old_l && !dir_l.starts_with(&format!("{old_l}\\")) {
+        return None;
+    }
+    // ASCII lowercasing keeps byte offsets, so the tail is cut from the original text
+    let dir = dir.to_string_lossy().replace('/', "\\");
+    let tail = dir.trim_end_matches('\\').get(old_l.len()..).unwrap_or("");
+    Some(PathBuf::from(format!("{}{tail}", new.display())))
 }
 
 /// A name is what the tab is titled and what other sessions address it by: letters, digits, `-` and `_`.
@@ -251,7 +261,7 @@ fn shell_prefix(shell: &str) -> Vec<String> {
 
 /// The folder under `projects` (claude's `~/.claude/projects`) where claude keeps the conversations of `dir`: the
 /// path with every character that is not a letter or a digit turned into `-`.
-fn conversation_folder(projects: &Path, dir: &Path) -> PathBuf {
+pub(crate) fn conversation_folder(projects: &Path, dir: &Path) -> PathBuf {
     projects.join(
         dir.display()
             .to_string()
@@ -291,9 +301,105 @@ fn resumes(s: &Saved) -> bool {
     if s.harness != "claude" {
         return true;
     }
-    std::env::var_os("USERPROFILE").is_some_and(|home| {
-        has_conversation(&Path::new(&home).join(".claude").join("projects"), &s.dir)
-    })
+    claude_projects().is_some_and(|projects| has_conversation(&projects, &s.dir))
+}
+
+/// Claude's `~/.claude/projects` of this account. Always `None` in this crate's tests, which therefore never read or
+/// rename anything of the person's: they pass a temporary folder to the functions that take one.
+pub(crate) fn claude_projects() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".claude").join("projects"))
+}
+
+/// What a repository move does, or with a dry run would do, with claude's conversations.
+#[derive(Debug, Default)]
+pub(crate) struct Conversations {
+    /// Lines for the report, each starting with a line break; empty when there is nothing to say.
+    pub(crate) lines: String,
+    /// Renames that failed, each with what to do.
+    pub(crate) failed: Vec<String>,
+}
+
+/// Renames, under `projects`, the conversation folder of `old` to the one of `new`, and likewise for the folder of
+/// each saved session inside `old`, so that `sessions open` finds them after a repository move. With `apply` false
+/// nothing is renamed. Call it before [`repoint`], which changes the saved folders it reads. Nothing is merged,
+/// overwritten or deleted, and no conversation file is opened.
+///
+/// The folder's name loses information (`a-b` and `a\b` give the same one), so folders are never matched by prefix.
+/// The limits that follow: conversations of a subfolder with no saved session stay under the old name; and a folder
+/// whose name is also that of a folder beside the repository, or of a saved session outside it, is left and said. A
+/// folder elsewhere that gives the same name and has no saved session cannot be told apart.
+///
+/// # Errors
+/// The saved sessions cannot be read.
+pub(crate) fn move_conversations(
+    idx: &Index,
+    projects: &Path,
+    old: &Path,
+    new: &Path,
+    apply: bool,
+) -> Result<Conversations> {
+    let mut pairs = vec![(old.to_path_buf(), new.to_path_buf())];
+    let mut outside = Vec::new();
+    for s in load(idx)? {
+        match rebased(&s.dir, old, new) {
+            Some(to) => pairs.push((s.dir, to)),
+            None => outside.push(s.dir),
+        }
+    }
+    if let Some(Ok(beside)) = old.parent().map(std::fs::read_dir) {
+        outside.extend(
+            beside
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && fold(p) != fold(old)),
+        );
+    }
+    let key = |dir: &Path| fold(&conversation_folder(projects, dir));
+    let mut done = Conversations::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut moved = 0_usize;
+    for (dir, to_dir) in pairs {
+        let from_key = key(&dir);
+        let from = conversation_folder(projects, &dir);
+        if from_key == key(&to_dir) || !from.is_dir() || !seen.insert(from_key.clone()) {
+            continue;
+        }
+        let to = conversation_folder(projects, &to_dir);
+        if let Some(other) = outside.iter().find(|o| key(o) == from_key) {
+            let _ = write!(
+                done.lines,
+                "\n  conversaciones de claude sin mover: {} es también la carpeta de {}",
+                from.display(),
+                other.display()
+            );
+        } else if to.exists() {
+            let _ = write!(
+                done.lines,
+                "\n  conversaciones de claude sin mover: {} ya existe y no se mezcla con {}",
+                to.display(),
+                from.display()
+            );
+        } else if let Some(e) = apply.then(|| std::fs::rename(&from, &to).err()).flatten() {
+            done.failed.push(format!(
+                "conversaciones de claude: {e}; se repara cerrando las sesiones de esa carpeta y renombrando {} a {}",
+                from.display(),
+                to.display()
+            ));
+        } else {
+            moved += 1;
+        }
+    }
+    if moved > 0 {
+        let went = if apply { "fueron" } else { "irían" };
+        let _ = write!(
+            done.lines,
+            "\n  conversaciones de claude: {went} con la carpeta (carpetas de conversaciones: {moved})"
+        );
+    }
+    Ok(done)
 }
 
 /// The harness's command line for `s`, without the terminal around it. With `resume` it goes on with the folder's
@@ -1233,6 +1339,112 @@ mod tests {
         )?;
         assert!(has_conversation(&projects, dir));
         let _ = std::fs::remove_dir_all(&projects);
+        Ok(())
+    }
+
+    /// A temporary folder holding `projects` and a repository moved from `acme\tool` to `beta\tool`.
+    fn moved_repo(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("sounding-mc-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let old = base.join("acme").join("tool");
+        let new = base.join("beta").join("tool");
+        (base.join("projects"), old, new, base)
+    }
+
+    /// A conversation of `dir` that `claude --continue` goes on with.
+    fn converse(projects: &Path, dir: &Path, file: &str) -> Result<PathBuf> {
+        let folder = conversation_folder(projects, dir);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(file), "{\"entrypoint\":\"cli\"}\n")?;
+        Ok(folder)
+    }
+
+    #[test]
+    fn a_move_takes_the_conversations_when_the_new_name_is_free() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("free");
+        let idx = Index::open_in_memory()?;
+        let from = converse(&projects, &old, "a.jsonl")?;
+
+        let dry = move_conversations(&idx, &projects, &old, &new, false)?;
+        assert!(dry.lines.contains("irían con la carpeta"), "{}", dry.lines);
+        assert!(from.join("a.jsonl").exists() && !has_conversation(&projects, &new));
+
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            done.lines.contains("fueron con la carpeta"),
+            "{}",
+            done.lines
+        );
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert!(has_conversation(&projects, &new) && !from.exists());
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn conversations_under_the_new_name_are_neither_merged_nor_replaced() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("taken");
+        let idx = Index::open_in_memory()?;
+        let from = converse(&projects, &old, "old.jsonl")?;
+        let to = converse(&projects, &new, "new.jsonl")?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            done.lines.contains(&from.display().to_string())
+                && done.lines.contains(&to.display().to_string()),
+            "{}",
+            done.lines
+        );
+        assert!(!done.lines.contains("fueron"), "{}", done.lines);
+        assert!(from.join("old.jsonl").exists() && !from.join("new.jsonl").exists());
+        assert!(to.join("new.jsonl").exists() && !to.join("old.jsonl").exists());
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn without_conversations_nothing_is_said_and_a_longer_named_sibling_stays() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("sibling");
+        let idx = Index::open_in_memory()?;
+        let other = base.join("acme").join("tool-other");
+        std::fs::create_dir_all(&other)?;
+        let kept = converse(&projects, &other, "o.jsonl")?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            done.lines.is_empty() && done.failed.is_empty(),
+            "{}",
+            done.lines
+        );
+        assert!(kept.join("o.jsonl").exists());
+        let _ = std::fs::remove_dir_all(base);
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_subfolder_follows_unless_a_sibling_gives_the_same_name() -> Result<()> {
+        let (projects, old, new, base) = moved_repo("sub");
+        let idx = Index::open_in_memory()?;
+        let mut docs = saved("docs", "claude", &[]);
+        docs.dir = old.join("docs");
+        let mut extra = saved("extra", "claude", &[]);
+        extra.dir = old.join("extra");
+        store(&idx, &[docs, extra])?;
+        // `acme\tool-extra` and `acme\tool\extra` have one conversation folder between them
+        std::fs::create_dir_all(base.join("acme").join("tool-extra"))?;
+        converse(&projects, &old.join("docs"), "d.jsonl")?;
+        let shared = converse(&projects, &old.join("extra"), "e.jsonl")?;
+        let done = move_conversations(&idx, &projects, &old, &new, true)?;
+        assert!(
+            has_conversation(&projects, &new.join("docs")),
+            "{}",
+            done.lines
+        );
+        assert!(shared.join("e.jsonl").exists(), "{}", done.lines);
+        assert!(
+            done.lines.contains("es también la carpeta de"),
+            "{}",
+            done.lines
+        );
+        let _ = std::fs::remove_dir_all(base);
         Ok(())
     }
 

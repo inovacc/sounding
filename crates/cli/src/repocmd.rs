@@ -699,6 +699,23 @@ pub fn move_repo_from(
     dry_run: bool,
     gh: &dyn Transfer,
 ) -> Result<String> {
+    let projects = crate::sessions::claude_projects();
+    move_repo_in(idx, arg, to, from, dry_run, gh, projects.as_deref())
+}
+
+/// [`move_repo_from`] with claude's conversations under `projects` (BUG-147); with `None` they are left alone.
+///
+/// # Errors
+/// As [`move_repo_from`].
+fn move_repo_in(
+    idx: &mut Index,
+    arg: &str,
+    to: &str,
+    from: Option<&Path>,
+    dry_run: bool,
+    gh: &dyn Transfer,
+    projects: Option<&Path>,
+) -> Result<String> {
     let Some((org, repo)) = arg.split_once('/').filter(|(o, r)| {
         !o.is_empty() && !r.is_empty() && !r.contains('/') && !o.contains(':') && !r.contains(':')
     }) else {
@@ -769,8 +786,12 @@ pub fn move_repo_from(
     let other_copies = repoint_lines(&others, to, &new_origin);
 
     if dry_run {
+        let conversations = match projects {
+            Some(p) => crate::sessions::move_conversations(idx, p, &old, &new, false)?.lines,
+            None => String::new(),
+        };
         return Ok(format!(
-            "con --dry-run no se cambia nada. Se haría:\n  GitHub: transferir {arg} a {to}\n  carpeta: {} -> {}\n  origin: {origin} -> {new_origin}\n  índice: se olvidan {} filas bajo la carpeta vieja y se lee la nueva\n  sesiones guardadas que apuntarían a la nueva carpeta: {sessions}{other_copies}",
+            "con --dry-run no se cambia nada. Se haría:\n  GitHub: transferir {arg} a {to}\n  carpeta: {} -> {}\n  origin: {origin} -> {new_origin}\n  índice: se olvidan {} filas bajo la carpeta vieja y se lee la nueva\n  sesiones guardadas que apuntarían a la nueva carpeta: {sessions}{conversations}{other_copies}",
             old.display(),
             new.display(),
             nested.len()
@@ -796,6 +817,19 @@ pub fn move_repo_from(
     })?;
     // The folder moved: from here no step aborts the rest. Each failure is a line with the command that repairs it.
     let mut failed: Vec<String> = Vec::new();
+    // before the sessions are repointed: their old folders say which conversations go too
+    let mut conversations = String::new();
+    if let Some(p) = projects {
+        match crate::sessions::move_conversations(idx, p, &old, &new, true) {
+            Ok(done) => {
+                conversations = done.lines;
+                failed.extend(done.failed);
+            }
+            Err(e) => failed.push(format!(
+                "conversaciones de claude: {e:#}; no se movieron: renombra su carpeta en ~/.claude/projects"
+            )),
+        }
+    }
     let repointed = crate::sessions::repoint(idx, &old, &new, true).unwrap_or_else(|e| {
         failed.push(format!(
             "sesiones guardadas: {e:#}; se repara con `sounding sessions remove <nombre>` y `sounding sessions add <nombre> {}`",
@@ -847,6 +881,7 @@ pub fn move_repo_from(
         nested.len(),
         seen.indexed
     );
+    s.push_str(&conversations);
     if re_read < nested.len() {
         let _ = write!(
             s,
@@ -1211,6 +1246,46 @@ mod tests {
             folded(&dirs["sibling"]).ends_with(r"acme\tool-extra"),
             "{dirs:?}"
         );
+    }
+
+    #[test]
+    fn a_move_and_its_dry_run_say_and_take_the_conversations() {
+        let base = scratch("conversations");
+        let old = base.join("acme").join("tool");
+        let new = base.join("beta").join("tool");
+        let projects = base.join("projects");
+        let mut idx = Index::open_in_memory().expect("index");
+        indexed(&mut idx, &old, "https://github.com/acme/tool.git");
+        add_session(&idx, "sub", &old.join("docs"));
+        let folder = |dir: &Path| crate::sessions::conversation_folder(&projects, dir);
+        for dir in [old.clone(), old.join("docs")] {
+            std::fs::create_dir_all(folder(&dir)).expect("mkdir");
+            std::fs::write(folder(&dir).join("c.jsonl"), "x").expect("write");
+        }
+        let fake = Fake::new(false);
+        let mut go = |dry| {
+            move_repo_in(
+                &mut idx,
+                "acme/tool",
+                "beta",
+                None,
+                dry,
+                &fake,
+                Some(&projects),
+            )
+            .expect("move")
+        };
+
+        let said = go(true);
+        assert!(said.contains("irían con la carpeta"), "{said}");
+        assert!(folder(&old).join("c.jsonl").exists(), "{said}");
+
+        let said = go(false);
+        assert!(said.contains("fueron con la carpeta"), "{said}");
+        for dir in [new.clone(), new.join("docs")] {
+            assert!(folder(&dir).join("c.jsonl").exists(), "{said}");
+        }
+        assert!(!folder(&old).exists(), "{said}");
     }
 
     #[test]
