@@ -4,6 +4,12 @@ import { invoke } from "@tauri-apps/api/core";
 import type { LumiContentBlock } from "panel";
 import type { ApplyOutcome, DuplicatesReport, OrganizePlan } from "./organize";
 
+/** The plan as `organize_plan` answers it: with the fingerprint Aplicar sends back. */
+export type ShownPlan = OrganizePlan & { fingerprint: string };
+
+/** The first words of the backend's refusal when the plan is no longer the one shown (`PLAN_CHANGED` in main.rs). */
+export const PLAN_CHANGED = "El plan cambió desde que se mostró";
+
 /** One Organizar apply run (or part `I/N` of a parallel one), from whichever process started it. */
 export type OrganizeRun = {
   dest: string;
@@ -494,8 +500,9 @@ export const api = {
   search: (query: string) => invoke<SearchResult>("search", { query }),
   scanFolder: (path: string, depth?: number) => invoke<ScanReport>("scan_folder", { path, depth }),
   duplicatesReport: () => invoke<DuplicatesReport>("duplicates_report"),
-  organizePlan: (dest: string) => invoke<OrganizePlan>("organize_plan", { dest }),
-  organizeApply: (dest: string) => invoke<ApplyOutcome>("organize_apply", { dest }),
+  organizePlan: (dest: string) => invoke<ShownPlan>("organize_plan", { dest }),
+  // `fingerprint` is the shown plan's: the backend writes nothing when the plan it computes now has another.
+  organizeApply: (dest: string, fingerprint: string) => invoke<ApplyOutcome>("organize_apply", { dest, fingerprint }),
   organizeProgress: () => invoke<OrganizeProgress>("organize_progress"),
   activity: () => invoke<Activity[]>("activity"),
   rescan: (repoIds: number[]) => invoke<ScanReport>("rescan_repositories", { repoIds }),

@@ -4,14 +4,13 @@
 // so it asks for no PIN and no confirmation.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText, folderSaveState, REPOSITORY_FOLDERS_SAVED, REPOSITORY_FOLDERS_SAVING, type RepositoryFolders } from "./api";
+import { api, errorText, folderSaveState, PLAN_CHANGED, REPOSITORY_FOLDERS_SAVED, REPOSITORY_FOLDERS_SAVING, type RepositoryFolders, type ShownPlan } from "./api";
 import {
   PLAN_ACTIONS,
   itemName,
   writesItem,
   type ApplyOutcome,
   type ApplyStatus,
-  type OrganizePlan,
   type PlanItem,
 } from "./organize";
 
@@ -101,7 +100,7 @@ export function PlanSection() {
     window.addEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
     return () => window.removeEventListener(REPOSITORY_FOLDERS_SAVED, onSaved);
   }, []);
-  const [plan, setPlan] = useState<OrganizePlan | null>(null);
+  const [plan, setPlan] = useState<ShownPlan | null>(null);
   // The destination the shown plan was computed for: Aplicar needs the plan of the destination it writes to.
   const [planDest, setPlanDest] = useState<string | null>(null);
   // Configuración is saving folders or an area: no plan is computed or applied until it ends (Codex review of PR #34,
@@ -158,6 +157,9 @@ export function PlanSection() {
   }, [dest]);
 
   const apply = useCallback(async () => {
+    // Aplicar is off without a plan; its fingerprint is read before the plan leaves the screen.
+    if (!plan) return;
+    const shown = plan.fingerprint;
     const gen = saves.current;
     applyingTo.current = dest;
     setApplying(true);
@@ -170,9 +172,28 @@ export function PlanSection() {
     try {
       let outcome: ApplyOutcome;
       try {
-        outcome = await api.organizeApply(dest);
+        outcome = await api.organizeApply(dest, shown);
       } catch (e) {
-        setError(destNow.current === dest ? errorText(e) : `Aplicar en ${dest}: ${errorText(e)}`);
+        const message = errorText(e);
+        setError(destNow.current === dest ? message : `Aplicar en ${dest}: ${message}`);
+        // The plan changed and nothing was written: the new one is computed and shown under the message, unless the
+        // destination changed or something was saved in between. Nothing is being applied while it is computed.
+        if (message.startsWith(PLAN_CHANGED) && destNow.current === dest && saves.current === gen) {
+          applyingTo.current = null;
+          setApplying(false);
+          setPlanning(true);
+          try {
+            const answer = await api.organizePlan(dest);
+            if (destNow.current === dest && saves.current === gen) {
+              setPlan(answer);
+              setPlanDest(dest);
+            }
+          } catch (again) {
+            if (destNow.current === dest && saves.current === gen) setError(`${message} El plan nuevo no se pudo calcular: ${errorText(again)}`);
+          } finally {
+            setPlanning(false);
+          }
+        }
         return;
       }
       // What an apply wrote is always shown, with its destination, even after a save (Codex review of PR #34, pass 17).
@@ -192,7 +213,7 @@ export function PlanSection() {
       setApplying(false);
       setProgress(null);
     }
-  }, [dest]);
+  }, [dest, plan]);
 
   const writes = plan ? plan.items.filter(writesItem) : [];
   const conflicts = plan ? plan.items.filter((i) => i.action === "conflicto") : [];
@@ -221,7 +242,7 @@ export function PlanSection() {
         <button className="btn btn-sm t-button-sm" type="button" onClick={apply} disabled={!idle || dest.trim() === "" || !plan || planDest !== dest || !!plan.refused}>
           {applyingHere ? "Aplicando…" : "Aplicar"}
         </button>
-        <span className="t-body-sm muted">Aplicar se habilita con el plan de este destino calculado y lo calcula de nuevo al escribir: no sobrescribe nada y nunca escribe en las copias de origen.</span>
+        <span className="t-body-sm muted">Aplicar se habilita con el plan de este destino calculado y lo calcula de nuevo al escribir: si cambió, no escribe y muestra el nuevo. No sobrescribe nada y nunca escribe en las copias de origen.</span>
       </div>
       {error && <div className="t-body-sm err pad">{error}</div>}
       {applyingHere && (

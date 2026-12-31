@@ -30,6 +30,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2.5.5"
+# The error dialog of a start that fails before there is a window. The same version and features tauri-plugin-dialog
+# already builds (its `gtk3` default included), so nothing new is compiled.
+rfd = { version = "0.16", default-features = false, features = ["common-controls-v6", "gtk3"] }
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
 git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }

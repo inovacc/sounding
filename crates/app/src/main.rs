@@ -888,11 +888,35 @@ impl Drop for OrganizeBusy {
     }
 }
 
+/// The plan as the window gets it: the plan's own fields and [`organize::Plan::fingerprint`], which Aplicar sends back.
+#[derive(Serialize)]
+struct ShownPlan {
+    #[serde(flatten)]
+    plan: organize::Plan,
+    fingerprint: String,
+}
+
+/// What Aplicar answers when the plan it recomputes is not the one shown. `ui/src/api.ts` (`PLAN_CHANGED`) reads its
+/// first words to show the new plan.
+const PLAN_CHANGED: &str = "El plan cambió desde que se mostró: no se escribió nada. Revisa el plan nuevo antes de aplicar.";
+
+/// Lets an apply through when the fingerprint `shown` to the person is the one of the plan about to be written (`now`).
+/// Without `shown` (an older caller) nothing is compared.
+///
+/// # Errors
+/// Fails with [`PLAN_CHANGED`] when the two differ.
+fn plan_still_shown(shown: Option<&str>, now: &str) -> Result<(), String> {
+    match shown {
+        Some(shown) if shown != now => Err(PLAN_CHANGED.to_owned()),
+        _ => Ok(()),
+    }
+}
+
 /// The destination plan: where each indexed project goes under `dest`. The decisions are `organize::plan`'s, the same
 /// ones `sounding plan` and Lumi's `organize_plan` print. Reads the index and the destination; writes nothing. Runs on
 /// a connection of its own so the window's stays free.
 #[tauri::command]
-async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organize::Plan, String> {
+async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<ShownPlan, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
         return Err("Indica la carpeta destino.".to_owned());
@@ -900,7 +924,9 @@ async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organ
     let db = state.index_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
-        organize::plan(&idx, Path::new(&dest)).map_err(|e| report(&e))
+        let plan = organize::plan(&idx, Path::new(&dest)).map_err(|e| report(&e))?;
+        let fingerprint = plan.fingerprint().map_err(|e| report(&e))?;
+        Ok(ShownPlan { plan, fingerprint })
     })
     .await
     .map_err(|e| report(&e))?
@@ -909,12 +935,14 @@ async fn organize_plan(state: State<'_, AppState>, dest: String) -> Result<organ
 /// Applies the plan under `dest`: what `sounding apply` and Lumi's `organize_apply` run. It creates repositories and
 /// refs only under the destination, never overwrites and never writes a source, so it is not destructive and takes no
 /// PIN (operator, 2026-11-12). Progress goes out as `organize-apply` events: `{ kind: "project", key, n, total }`
-/// before each project that writes and `{ kind: "step", key, step, skipped }` for each of its steps.
+/// before each project that writes and `{ kind: "step", key, step, skipped }` for each of its steps. The plan is
+/// computed again; when its fingerprint is not `fingerprint`, the one of the plan shown, nothing is written (BUG-110).
 #[tauri::command]
 async fn organize_apply(
     app: AppHandle,
     state: State<'_, AppState>,
     dest: String,
+    fingerprint: Option<String>,
 ) -> Result<organize::Outcome, String> {
     let dest = dest.trim().to_owned();
     if dest.is_empty() {
@@ -926,6 +954,8 @@ async fn organize_apply(
         let _busy = busy;
         let idx = Index::open(Path::new(&db)).map_err(|e| report(&e))?;
         let plan = organize::plan(&idx, Path::new(&dest)).map_err(|e| report(&e))?;
+        let now = plan.fingerprint().map_err(|e| report(&e))?;
+        plan_still_shown(fingerprint.as_deref(), &now)?;
         let total = plan
             .items
             .iter()
@@ -1940,6 +1970,31 @@ fn run_with_command_stack(task: impl FnOnce() -> i32 + Send + 'static) -> i32 {
     }
 }
 
+/// What the error dialog says when the window cannot open the index at `path`.
+fn index_open_message(path: &Path, error: &index::IndexError) -> String {
+    match error {
+        index::IndexError::SchemaTooNew { .. } => format!(
+            "El índice de Sounding lo escribió una versión más nueva de Sounding, así que esta no puede abrirlo.\n\n\
+             No se cambió nada. Se resuelve instalando la versión más reciente de Sounding.\n\nÍndice: {}",
+            path.display()
+        ),
+        _ => format!(
+            "No se pudo abrir el índice de Sounding.\n\nÍndice: {}\nError: {}",
+            path.display(),
+            report(error)
+        ),
+    }
+}
+
+/// A native error dialog for a start that fails before there is a window; returns when the person closes it.
+fn show_startup_error(text: &str) {
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Sounding")
+        .set_description(text)
+        .show();
+}
+
 fn main() {
     // One binary (operator, 2026-10-26): no argument opens the window; `sounding mcp` is the MCP
     // bridge an agent starts, with no window and no index; any other argument is the command line.
@@ -1960,12 +2015,17 @@ fn main() {
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         eprintln!("cannot create {}: {e}", dir.display());
+        show_startup_error(&format!(
+            "No se pudo crear la carpeta del índice de Sounding.\n\nCarpeta: {}\nError: {e}",
+            dir.display()
+        ));
         std::process::exit(1);
     }
     let index = match Index::open(&path) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("cannot open index {}: {}", path.display(), report(&e));
+            show_startup_error(&index_open_message(&path, &e));
             std::process::exit(1);
         }
     };
@@ -2265,6 +2325,45 @@ mod repository_folder_tests {
             check(r"D:\repos\.config\x", "").is_ok(),
             "a step that starts with a period"
         );
+    }
+}
+
+#[cfg(test)]
+mod startup_and_apply_tests {
+    use std::path::Path;
+
+    /// REL-1: a newer index is explained in plain words; any other error keeps its text. Both name the index.
+    #[test]
+    fn the_index_dialog_says_what_happened_and_where() {
+        let path = Path::new(r"C:\datos\Sounding\index.sqlite");
+        let newer = super::index_open_message(
+            path,
+            &index::IndexError::SchemaTooNew {
+                found: 13,
+                supported: 6,
+            },
+        );
+        assert!(newer.contains("versión más nueva de Sounding"), "{newer}");
+        assert!(newer.contains("No se cambió nada"), "{newer}");
+        assert!(newer.contains("la versión más reciente"), "{newer}");
+        assert!(newer.contains(r"C:\datos\Sounding\index.sqlite"), "{newer}");
+        let other = index::IndexError::UnknownRepository("x".to_owned());
+        let text = super::index_open_message(path, &other);
+        assert!(text.starts_with("No se pudo abrir el índice"), "{text}");
+        assert!(text.contains(r"C:\datos\Sounding\index.sqlite"), "{text}");
+        assert!(text.contains(&other.to_string()), "{text}");
+        assert!(!text.contains("más nueva"), "{text}");
+    }
+
+    /// BUG-110: another fingerprint than the one shown writes nothing; an older caller sends none.
+    #[test]
+    fn apply_goes_on_only_with_the_plan_shown() {
+        assert_eq!(super::plan_still_shown(Some("a"), "a"), Ok(()));
+        assert_eq!(super::plan_still_shown(None, "a"), Ok(()));
+        let refused = super::plan_still_shown(Some("a"), "b").unwrap_err();
+        // ui/src/api.ts `PLAN_CHANGED`
+        assert!(refused.starts_with("El plan cambió desde que se mostró"));
+        assert!(refused.contains("no se escribió nada"));
     }
 }
 

@@ -209,6 +209,69 @@ pub struct Plan {
     pub possible_forks: Vec<PossibleFork>,
 }
 
+impl Plan {
+    /// A fingerprint of what [`crate::apply()`] would write for this plan (BUG-110): the destination, the refusal and,
+    /// per item, every field apply reads to write. The time of the plan and the texts that decide no write are left
+    /// out, and neither the items' nor the branches' order counts. The same in every process.
+    ///
+    /// # Errors
+    /// Fails when libgit2 cannot hash the text.
+    pub fn fingerprint(&self) -> Result<String, OrganizeError> {
+        let mut items: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| {
+                // every field is named, so a new one does not compile until it is classed here
+                let Item {
+                    key,
+                    org,
+                    repo,
+                    target,
+                    action,
+                    class,
+                    source,
+                    origin,
+                    head_ref,
+                    branches,
+                    mirrored_branches: _,
+                    copies: _,
+                    notes: _,
+                    unbringable: _,
+                    reason: _,
+                } = item;
+                let mut adds: Vec<String> = branches
+                    .iter()
+                    .map(|add| {
+                        let BranchAdd {
+                            name,
+                            kind,
+                            source,
+                            source_ref,
+                            oid,
+                            fallback,
+                            dirty_hash,
+                        } = add;
+                        format!(
+                            "{:?}",
+                            (name, kind, source, source_ref, oid, fallback, dirty_hash)
+                        )
+                    })
+                    .collect();
+                adds.sort_unstable();
+                format!(
+                    "{:?}",
+                    (
+                        key, org, repo, target, action, class, source, origin, head_ref, adds
+                    )
+                )
+            })
+            .collect();
+        items.sort_unstable();
+        let text = format!("{:?}", (&self.dest, &self.refused, items));
+        Ok(Oid::hash_object(ObjectType::Blob, text.as_bytes())?.to_string())
+    }
+}
+
 /// Options the person chooses.
 #[derive(Debug, Clone)]
 pub struct PlanOptions {
@@ -2363,6 +2426,56 @@ mod tests {
             dirty_hash_trailer("wip: cambios en D:\\Sounding-Dirty-Hash: abc"),
             None
         );
+    }
+
+    /// A plan with one item that writes one branch, built by hand for the fingerprint tests.
+    fn shown_plan() -> Plan {
+        let mut item = left_out(r"D:\src", Class::Normal, "copia");
+        item.action = Action::AddBranches;
+        item.target = Some(r"D:\dest\acme\one".to_owned());
+        let mut branch = add("copia/s/main", None);
+        branch.oid = Some("1".repeat(40));
+        item.branches.push(branch);
+        Plan {
+            generated_at: "2026-12-31T00:00:00Z".to_owned(),
+            dest: r"D:\dest".to_owned(),
+            refused: None,
+            items: vec![item],
+            by_action: BTreeMap::new(),
+            by_class: BTreeMap::new(),
+            nested: Vec::new(),
+            possible_forks: Vec::new(),
+        }
+    }
+
+    /// BUG-110: what does not decide a write does not make Aplicar refuse.
+    #[test]
+    fn the_plan_fingerprint_ignores_the_time_and_the_texts() {
+        let shown = shown_plan().fingerprint().expect("hash");
+        assert_eq!(shown_plan().fingerprint().expect("hash"), shown);
+        let mut later = shown_plan();
+        later.generated_at = "2027-01-01T00:00:00Z".to_owned();
+        later.items[0].reason = "otra".to_owned();
+        later.items[0].notes.push("nota".to_owned());
+        assert_eq!(later.fingerprint().expect("hash"), shown);
+    }
+
+    /// BUG-110: another destination path, action or commit is another plan.
+    #[test]
+    fn the_plan_fingerprint_changes_with_what_apply_would_write() {
+        let shown = shown_plan().fingerprint().expect("hash");
+        let changes: [fn(&mut Plan); 5] = [
+            |p| p.items[0].target = Some(r"D:\other\acme\one".to_owned()),
+            |p| p.items[0].action = Action::Create,
+            |p| p.items[0].branches[0].oid = Some("2".repeat(40)),
+            |p| p.items[0].branches[0].name = "copia/t/main".to_owned(),
+            |p| p.items.clear(),
+        ];
+        for (n, change) in changes.into_iter().enumerate() {
+            let mut now = shown_plan();
+            change(&mut now);
+            assert_ne!(now.fingerprint().expect("hash"), shown, "change {n}");
+        }
     }
 
     /// BUG-19: a branch `wip/<x>` of the person's own organization that cannot move forward is written under its
