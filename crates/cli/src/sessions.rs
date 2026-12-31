@@ -833,7 +833,7 @@ fn not_registered(waiting: Option<usize>, missing: usize) -> String {
     match waiting {
         Some(0) => "la pestaña se abrió y no hay ningún proceso claude nuevo en marcha: terminó o no llegó a arrancar; mira la pestaña".to_owned(),
         Some(n) if n >= missing => format!(
-            "claude está en marcha y no se ha registrado en {REGISTER_WAIT_SECS} s: espera una respuesta tuya en su pestaña"
+            "claude está en marcha y no se ha registrado en {REGISTER_WAIT_SECS} s: seguramente espera una respuesta tuya en su pestaña"
         ),
         _ => format!(
             "la pestaña se abrió y claude no la registró en {REGISTER_WAIT_SECS} s; mira la pestaña (espera una respuesta tuya o terminó)"
