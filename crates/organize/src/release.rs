@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use git2::{ObjectType, Oid, Repository, StatusOptions};
 use index::Index;
@@ -715,6 +715,63 @@ pub fn source_allowed(folder: &Path, dest: &Path) -> Result<(), String> {
     Err(format!(
         "{f} está dentro del destino {d}: solo se juzga lo que está en {area}; llévalo antes con `sounding intake {f} --dest {d} --delete`"
     ))
+}
+
+/// For a `folder` that [`source_allowed`] refuses only for lying under `dest`: whether it is the checkout of a
+/// submodule inside a repository in its place (`<dest>\<org>\<repo>`), which `keep` judges in place (BUG-153). Its
+/// `.git` is a file whose `gitdir:` names a folder inside that repository's `.git\modules`, no other repository lies
+/// between the two, and that repository does not track it. `None` when `folder` is not such a checkout.
+///
+/// # Errors
+/// The checkout is one the repository tracks, or whether it tracks it cannot be read: why `folder` is not judged.
+pub(crate) fn leftover_checkout(folder: &Path, dest: &Path) -> Option<Result<PathBuf, String>> {
+    if folder.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let d = dest.to_string_lossy();
+    let parent = folder
+        .ancestors()
+        .skip(1)
+        .find(|a| canonical(&a.to_string_lossy(), &d))?;
+    let nested = folder
+        .ancestors()
+        .skip(1)
+        .take_while(|a| *a != parent)
+        .any(|a| a.join(".git").exists());
+    if nested {
+        return None;
+    }
+    let text = fs::read_to_string(folder.join(".git")).ok()?;
+    let gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let gitdir = by_name(&folder.join(gitdir));
+    let modules = parent.join(".git").join("modules");
+    let (gitdir, modules) = (gitdir.to_string_lossy(), modules.to_string_lossy());
+    if same(&gitdir, &modules) || !under(&gitdir, &modules) {
+        return None;
+    }
+    Some(match git::tracks(parent, folder) {
+        Some(false) => Ok(parent.to_path_buf()),
+        _ => Err(format!(
+            "{} está dentro del destino {d} y es un submódulo de {}: no se juzga solo",
+            folder.display(),
+            parent.display()
+        )),
+    })
+}
+
+/// `path` with `.` and `..` worked out by name, without asking the disk.
+fn by_name(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for step in path.components() {
+        match step {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

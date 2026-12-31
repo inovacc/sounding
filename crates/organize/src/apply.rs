@@ -1174,6 +1174,18 @@ fn head_commit(src: &Repository, planned: Oid) -> Result<Oid, git2::Error> {
     Ok(planned)
 }
 
+/// The commit a branch add brings: the source is read again, so a branch that moved on since the plan gives its newer
+/// commit. A tag gives the planned commit: one that moved no longer leads to it, and nothing else would bring it.
+fn branch_commit(src: &Repository, name: &str, planned: Option<&str>) -> Result<Oid, git2::Error> {
+    let object = match planned {
+        Some(oid) if name.starts_with("refs/tags/") => {
+            src.find_object(Oid::from_str(oid)?, None)?
+        }
+        _ => return Ok(src.find_reference(name)?.peel(ObjectType::Commit)?.id()),
+    };
+    Ok(object.peel(ObjectType::Commit)?.id())
+}
+
 /// Branches, stashes and a detached `HEAD` of one source as refs of the target.
 fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats, Stop> {
     let src = git::open_repository(Path::new(source))?;
@@ -1195,15 +1207,12 @@ fn import_refs(source: &str, adds: &[&BranchAdd], target: &Path) -> Result<Stats
     let mut broken_refs: Vec<String> = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+            (AddKind::Branch | AddKind::Advance, Some(r), planned) => {
                 // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
-                match src
-                    .find_reference(r)
-                    .and_then(|x| x.peel(ObjectType::Commit))
-                {
-                    Ok(c) => {
-                        source_of.push((c.id(), r.clone()));
-                        c.id()
+                match branch_commit(&src, r, planned.as_deref()) {
+                    Ok(oid) => {
+                        source_of.push((oid, r.clone()));
+                        oid
                     }
                     Err(e) => {
                         unreadable.push(format!(
@@ -1420,13 +1429,10 @@ fn import_refs_reftable(
     let mut unreadable = Vec::new();
     for add in adds {
         let oid = match (&add.kind, &add.source_ref, &add.oid) {
-            (AddKind::Branch | AddKind::Advance, Some(r), _) => {
+            (AddKind::Branch | AddKind::Advance, Some(r), planned) => {
                 // one branch of the source that cannot be read (BUG-3) is named and left out; the rest still go
-                match src
-                    .find_reference(r)
-                    .and_then(|x| x.peel(ObjectType::Commit))
-                {
-                    Ok(c) => c.id(),
+                match branch_commit(src, r, planned.as_deref()) {
+                    Ok(oid) => oid,
                     Err(e) => {
                         unreadable.push(format!(
                             "{r}: no se puede leer en la fuente ({e}); no se trae"
@@ -1677,6 +1683,15 @@ fn tree_of_in(
     Ok((n > 0).then(|| builder.write()).transpose()?)
 }
 
+/// The message of the initial commit [`snapshot`] makes of `source`; a later plan knows by it that a target was made
+/// from that folder (BUG-195).
+pub(crate) fn snapshot_subject(source: &Path) -> String {
+    format!(
+        "Commit inicial del código sin historia de {}",
+        source.display()
+    )
+}
+
 /// Code without history: one initial commit of the folder's files on `main`.
 fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
     let dst = git::open_repository(target)?;
@@ -1708,10 +1723,7 @@ fn snapshot(source: &Path, target: &Path) -> Result<Stats, Stop> {
         Some("HEAD"),
         &sig,
         &sig,
-        &format!(
-            "Commit inicial del código sin historia de {}",
-            source.display()
-        ),
+        &snapshot_subject(source),
         &dst.find_tree(tree_id)?,
         &[],
     )?;
@@ -1739,7 +1751,7 @@ const WIP_BIG: u64 = 100 * 1024 * 1024;
 
 /// Whether an untracked file of `len` bytes at `rel` is build output or too big to carry in a wip commit: a folder
 /// or an extension [`crate::keep::regenerable`] knows, a `.exe`, `.dll` or `.jar`, or a file over [`WIP_BIG`].
-fn is_build_output(rel: &str, len: u64) -> bool {
+pub(crate) fn is_build_output(rel: &str, len: u64) -> bool {
     len > WIP_BIG
         || crate::keep::regenerable(rel)
         || Path::new(rel)

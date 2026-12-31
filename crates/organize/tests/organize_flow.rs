@@ -3671,3 +3671,139 @@ fn a_worktree_record_whose_head_cannot_be_read_holds_its_repository() {
         "el HEAD del worktree wt no es una rama ni un commit",
     );
 }
+
+// ---- BUG-194 (b): a commit only a tag of the source reaches comes to an existing target ----
+
+/// Every tag reference of `repo` with what it points at, by name.
+fn tag_refs(repo: &Repository) -> Vec<(String, git2::Oid)> {
+    let mut v: Vec<(String, git2::Oid)> = repo
+        .references_glob("refs/tags/*")
+        .expect("tags")
+        .flatten()
+        .filter_map(|r| Some((r.name()?.to_owned(), r.target()?)))
+        .collect();
+    v.sort();
+    v
+}
+
+/// A commit over `HEAD` that no reference names, told apart by `message`.
+fn unnamed_commit(repo: &Repository, message: &str) -> git2::Oid {
+    let base = repo.head().expect("head").peel_to_commit().expect("c");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let tree = base.tree().expect("tree");
+    repo.commit(None, &sig, &sig, message, &tree, &[&base])
+        .expect("commit")
+}
+
+#[test]
+fn a_commit_only_a_tag_reaches_comes_to_an_existing_target_as_a_branch() {
+    let (src, dest, r, mut idx) = tool_and_target("tag194b");
+    let target = dest.join("Acme").join("Widget");
+    let t = Repository::open(&target).expect("open target");
+    let base = t.head().expect("head").target().expect("tip");
+    t.reference("refs/tags/own", base, false, "t").expect("tag");
+    let tags_before = tag_refs(&t);
+    let light = unnamed_commit(&r, "light");
+    r.reference("refs/tags/v1", light, false, "t").expect("tag");
+    let annotated = unnamed_commit(&r, "annotated");
+    let sig = Signature::new("t", "t@example.invalid", &Time::new(3_000, 0)).expect("sig");
+    let object = r.find_object(annotated, None).expect("object");
+    r.tag("v2", &object, &sig, "a release", false).expect("tag");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{p:#?}");
+    let mut names = all_adds(&p);
+    names.sort();
+    assert_eq!(names.len(), 2, "{p:#?}");
+    assert!(names[0].starts_with("copia/") && names[0].ends_with("/tag/v1"));
+    assert!(names[1].starts_with("copia/") && names[1].ends_with("/tag/v2"));
+    // the tag moves between the plan and the apply: the planned commit comes, no other name leads to it now
+    let meanwhile = unnamed_commit(&r, "meanwhile");
+    r.reference("refs/tags/v1", meanwhile, true, "t")
+        .expect("tag");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    for (name, commit) in names.iter().zip([light, annotated]) {
+        let got = t
+            .find_reference(&format!("refs/heads/{name}"))
+            .expect("branch")
+            .target();
+        assert_eq!(got, Some(commit), "{name}");
+    }
+    assert_eq!(tag_refs(&t), tags_before, "no tag is written");
+
+    r.reference("refs/tags/v1", light, true, "t").expect("tag");
+
+    let again = plan(&idx, &dest).expect("plan");
+    assert_eq!(again.items[0].action, Action::Present, "{again:#?}");
+    assert!(all_adds(&again).is_empty(), "{again:#?}");
+    let rel = organize::release(&idx, &again, &src).expect("release");
+    assert!(rel.releasable, "{rel:#?}");
+
+    // the tag moves to another commit: the name already taken is left, the next free one is used
+    let moved = unnamed_commit(&r, "moved");
+    r.reference("refs/tags/v1", moved, true, "t").expect("tag");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let third = all_adds(&p);
+    assert_eq!(third, [format!("{}-1", names[0])], "{p:#?}");
+}
+
+#[test]
+fn a_tag_on_a_commit_a_branch_brings_or_the_target_has_adds_nothing() {
+    let (src, dest, r, mut idx) = tool_and_target("tag194b-reached");
+    let base = r.head().expect("head").target().expect("tip");
+    let tip = commit(&r, &src.join("tool"), "more.txt", "more\n", 2_000);
+    r.reference("refs/tags/old", base, false, "t").expect("tag");
+    r.reference("refs/tags/new", tip, false, "t").expect("tag");
+    scan(&mut idx, &src);
+
+    let p = plan(&idx, &dest).expect("plan");
+    let names = all_adds(&p);
+    assert_eq!(names.len(), 1, "{p:#?}");
+    assert!(!names[0].contains("/tag/"), "{names:?}");
+}
+
+// ---- BUG-195 (b): later work of a repository with no commit comes as a wip branch ----
+
+#[test]
+fn work_added_to_a_repository_with_no_commit_comes_as_one_wip_branch() {
+    let src = scratch("unborn195b-src");
+    let dest = scratch("unborn195b-dest");
+    let loose = src.join("loose");
+    fs::create_dir_all(&loose).expect("mkdir");
+    Repository::init(&loose).expect("init");
+    fs::write(loose.join("a.txt"), "1\n").expect("write");
+    fs::write(loose.join("crlf.txt"), "x\r\n").expect("write");
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    let target = PathBuf::from(p.items[0].target.as_deref().expect("target"));
+    apply(&idx, &p, None, &mut no_events).expect("apply");
+
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    assert!(all_adds(&p).is_empty(), "{p:#?}");
+
+    fs::write(loose.join("a.txt"), "2\n").expect("write");
+    fs::write(loose.join("new.txt"), "new\n").expect("write");
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::AddBranches, "{p:#?}");
+    let wips = wip_adds(&p);
+    assert_eq!(wips.len(), 1, "{p:#?}");
+    assert!(wips[0].ends_with("/wip"), "{wips:?}");
+    let out = apply(&idx, &p, None, &mut no_events).expect("apply");
+    assert_eq!(out.projects[0].status, ProjectStatus::Done, "{out:#?}");
+    let t = Repository::open(&target).expect("open");
+    assert_eq!(file_in(&t, &wips[0], "a.txt"), "2\n");
+    assert_eq!(file_in(&t, &wips[0], "new.txt"), "new\n");
+    assert_eq!(file_in(&t, "main", "a.txt"), "1\n", "main is not touched");
+
+    scan(&mut idx, &src);
+    let p = plan(&idx, &dest).expect("plan");
+    assert_eq!(p.items[0].action, Action::Present, "{p:#?}");
+    assert!(all_adds(&p).is_empty(), "{p:#?}");
+}

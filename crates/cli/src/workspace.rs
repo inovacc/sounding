@@ -393,7 +393,7 @@ pub fn feature(
         }
     }
     if let Some(h @ ("claude" | "codex")) = harness.map(str::to_lowercase).as_deref() {
-        crate::newproject::launch(h, &f.path)?;
+        crate::newproject::launch(idx, h, &f.path)?;
     }
     println!("cd \"{}\"", f.path.display());
     Ok(())

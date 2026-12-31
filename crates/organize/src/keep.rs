@@ -147,8 +147,12 @@ pub struct Keep {
 /// The verdict for every repository the index holds under `folder`, against the repositories under `dest`; with
 /// `delete`, the folders that go are deleted. `now` is the current time in seconds since the epoch.
 ///
+/// The one folder under `dest` it judges is a submodule's checkout that its repository no longer tracks, in place and
+/// never with `delete`; that repository never counts as holding it.
+///
 /// # Errors
-/// Fails when the index cannot be read or written, or when `folder` and `dest` overlap.
+/// Fails when the index cannot be read or written, when `folder` and `dest` overlap in any other way, or when the
+/// index has no row for such a checkout.
 pub fn keep(
     index: &Index,
     folder: &Path,
@@ -187,7 +191,10 @@ fn judge(
 ) -> Result<Keep, OrganizeError> {
     let folder_s = folder.to_string_lossy().into_owned();
     let dest_s = dest.to_string_lossy().into_owned();
-    crate::release::source_allowed(folder, dest).map_err(OrganizeError::Refused)?;
+    let checkout_of = match crate::release::source_allowed(folder, dest) {
+        Ok(()) => None,
+        Err(why) => Some(judged_in_place(folder, dest, why, delete, moving)?),
+    };
     let owner = index
         .setting(index::SETTING_OWNER_WITHOUT_ORIGIN)?
         .unwrap_or_else(|| crate::plan::OWNER_WITHOUT_ORIGIN.to_owned());
@@ -210,6 +217,15 @@ fn judge(
         .filter(|r| under(&r.root, &folder_s) && Path::new(&r.root).exists())
         .collect();
     mine.sort_by_key(|r| norm(&r.root));
+    // nothing to judge is not an answer for a checkout: a scan of the folder gives it its row
+    if checkout_of.is_some()
+        && !mine.iter().any(|r| same(&r.root, &folder_s))
+        && !index.unreadable()?.iter().any(|u| same(&u.root, &folder_s))
+    {
+        return Err(OrganizeError::Refused(format!(
+            "el índice no tiene {folder_s}: léelo antes con `sounding scan {folder_s}`"
+        )));
+    }
     let ctx = Ctx {
         dest,
         owner: &owner,
@@ -221,6 +237,7 @@ fn judge(
         moving,
         rows: &rows,
         by_path: std::cell::OnceCell::new(),
+        checkout_of: checkout_of.map(|p| p.to_string_lossy().into_owned()),
     };
 
     let bases: Vec<Base> = mine.iter().map(|r| ctx.base(r)).collect();
@@ -315,6 +332,36 @@ fn judge(
         by_folder,
         repos,
     })
+}
+
+/// For a `folder` refused with `why` for lying under `dest`: the repository it is a leftover submodule checkout of,
+/// when `keep` may judge it in place.
+///
+/// # Errors
+/// It may not: `why` for any other folder and for a move, and its own reason for a tracked submodule or a delete.
+fn judged_in_place(
+    folder: &Path,
+    dest: &Path,
+    why: String,
+    delete: bool,
+    moving: bool,
+) -> Result<PathBuf, OrganizeError> {
+    let found = if moving {
+        None
+    } else {
+        crate::release::leftover_checkout(folder, dest)
+    };
+    let refused = match found {
+        None => why,
+        Some(Err(tracked)) => tracked,
+        Some(Ok(parent)) if delete => format!(
+            "{} es un checkout de submódulo que quedó en {parent}: --delete no lo borra, porque su gitdir seguiría en {parent}\\.git\\modules y qué hacer con él no está decidido",
+            folder.display(),
+            parent = parent.display()
+        ),
+        Some(Ok(parent)) => return Ok(parent),
+    };
+    Err(OrganizeError::Refused(refused))
 }
 
 /// The kind of one reason keep writes, in a few fixed words, matched on the fixed part of each phrase this module
@@ -428,6 +475,9 @@ struct Ctx<'a> {
     rows: &'a [RepositoryRow],
     /// What the root manifests of `rows` reach by path, read the first time a copy would go.
     by_path: std::cell::OnceCell<ByPath>,
+    /// The repository whose leftover submodule checkout is judged in place: its `.git\modules` is that checkout's
+    /// own store, so it never holds it.
+    checkout_of: Option<String>,
 }
 
 /// What the root manifests of every indexed repository say.
@@ -858,7 +908,14 @@ impl Ctx<'_> {
             }
         }
         let mut seen = HashSet::new();
-        out.retain(|p| p.exists() && seen.insert(norm(&p.to_string_lossy())));
+        out.retain(|p| {
+            let p_s = p.to_string_lossy();
+            let own_store = self
+                .checkout_of
+                .as_deref()
+                .is_some_and(|parent| same(&p_s, parent));
+            !own_store && p.exists() && seen.insert(norm(&p_s))
+        });
         out
     }
 
