@@ -234,7 +234,9 @@ mod tests {
         let order = run(answer);
         assert_eq!(ids(&order), ["a1", "a2", "a3"]);
         assert!(
-            order.source.starts_with("orden calculado: Lumi no participó ("),
+            order
+                .source
+                .starts_with("orden calculado: Lumi no participó ("),
             "{}",
             order.source
         );

@@ -494,7 +494,12 @@ mod tests {
             created: START,
         };
         let mut f = facts(at(5));
-        for (open, expected) in [(1, None), (2, Some(false)), (3, Some(false)), (4, Some(true))] {
+        for (open, expected) in [
+            (1, None),
+            (2, Some(false)),
+            (3, Some(false)),
+            (4, Some(true)),
+        ] {
             f.pulls = Ok(vec![pull.clone(); open]);
             assert_eq!(found(&f, Code::PullsPiling), expected, "{open}");
         }
@@ -517,7 +522,9 @@ mod tests {
             .find(|s| s.code == code)
             .map(|s| s.what)
             .unwrap_or_default();
-        assert!(what.contains("facturas") && !what.contains("trabajo/") && !what.contains("trabajo\\"));
+        assert!(
+            what.contains("facturas") && !what.contains("trabajo/") && !what.contains("trabajo\\")
+        );
         f.repos[0].last_commit = Some(at(150));
         assert_eq!(found(&f, code), None);
         f.repos[0].uncommitted = 0;

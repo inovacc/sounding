@@ -36,6 +36,10 @@ serde_json.workspace = true
 yaml_serde.workspace = true
 rusqlite.workspace = true
 update.workspace = true
+net.workspace = true
+http.workspace = true
+keyring.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 windows-registry.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_UI_WindowsAndMessaging"] }
 

@@ -62,6 +62,22 @@ enum NotaryPlanCmd {
 }
 
 #[derive(Subcommand)]
+enum NotaryWaveCmd {
+    /// Start the next wave of the plan in force.
+    Start {
+        #[arg(long)]
+        session: String,
+    },
+    /// Deliver the active wave: what was shown and where to look. Only the operator accepts it.
+    Deliver {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        shown: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum NotaryCmd {
     /// Each session of Claude open now: its plan, how long since its last test in Quilate and its last action.
     Status,
@@ -82,6 +98,24 @@ enum NotaryCmd {
         #[command(subcommand)]
         cmd: NotaryPlanCmd,
     },
+    /// What the session may do next, best first, from what Sounding checked itself.
+    Next {
+        /// The session's name or its identifier.
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        json: bool,
+        /// Keep the calculated order; nothing is asked to Lumi.
+        #[arg(long)]
+        no_lumi: bool,
+    },
+    /// The waves of the plan in force: start the next one, deliver the active one.
+    Wave {
+        #[command(subcommand)]
+        cmd: NotaryWaveCmd,
+    },
+    /// The `/project:` commands of this machine that the notary can recommend.
+    Commands,
     /// The last actions of a session and what the notary answered to each.
     Log { session: String },
     /// What Claude Code runs before every tool call; it reads the call from the standard input.

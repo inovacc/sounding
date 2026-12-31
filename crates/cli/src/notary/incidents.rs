@@ -395,8 +395,8 @@ mod tests {
 
     #[test]
     fn only_a_whole_word_in_issues_accepts_an_alert() {
-        let found = parse("o/r", &json!([raw("GHSA-aaaa-bbbb-cccc", "p", "low", OLD)]))
-            .expect("a list");
+        let found =
+            parse("o/r", &json!([raw("GHSA-aaaa-bbbb-cccc", "p", "low", OLD)])).expect("a list");
         for text in ["| GHSA-aaaa-bbbb-cccc |", "see (ghsa-aaaa-bbbb-cccc)."] {
             assert!(accepted(found.clone(), text).is_empty(), "{text}");
         }
@@ -418,9 +418,7 @@ mod tests {
         let repo = Repository::init_opts(&root, &options).expect("init");
         std::fs::write(root.join("docs").join("ISSUES.md"), text).expect("a file");
         let mut index = repo.index().expect("index");
-        index
-            .add_path(Path::new("docs/ISSUES.md"))
-            .expect("added");
+        index.add_path(Path::new("docs/ISSUES.md")).expect("added");
         let tree = repo
             .find_tree(index.write_tree().expect("tree"))
             .expect("found");

@@ -169,7 +169,8 @@ mod tests {
     fn scratch() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!("sounding-notary-scm-{}-{n}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("sounding-notary-scm-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("mkdir");
         d
@@ -316,7 +317,10 @@ mod tests {
 
         let row = one(&dir);
 
-        assert_eq!((row.ahead, row.last_commit, row.last_doc), (1, Some(300), None));
+        assert_eq!(
+            (row.ahead, row.last_commit, row.last_doc),
+            (1, Some(300), None)
+        );
     }
 
     #[test]

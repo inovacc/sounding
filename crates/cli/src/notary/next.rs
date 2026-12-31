@@ -239,7 +239,11 @@ fn names(step: Step) -> (&'static str, &'static str) {
 
 /// What a witness could not read, with its reason.
 fn unknown(f: &Facts) -> Vec<String> {
-    let pulls = f.pulls.as_ref().err().map(|e| format!("pull requests: {e}"));
+    let pulls = f
+        .pulls
+        .as_ref()
+        .err()
+        .map(|e| format!("pull requests: {e}"));
     let incidents = f
         .incidents
         .as_ref()

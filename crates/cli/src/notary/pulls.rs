@@ -172,7 +172,14 @@ pub(super) fn parse(repo: &str, answer: &Value) -> Result<Vec<Pull>, String> {
 /// Unix seconds of `2026-12-31T16:04:55Z`, the one form GitHub writes.
 fn unix_of(stamp: &str) -> Option<i64> {
     let b = stamp.as_bytes();
-    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':'), (19, b'Z')];
+    let marks = [
+        (4, b'-'),
+        (7, b'-'),
+        (10, b'T'),
+        (13, b':'),
+        (16, b':'),
+        (19, b'Z'),
+    ];
     if b.len() != 20 || marks.iter().any(|&(i, c)| b.get(i) != Some(&c)) {
         return None;
     }
@@ -331,7 +338,13 @@ mod tests {
 
     #[test]
     fn a_list_of_a_hundred_rows_is_cut_and_refused() {
-        let rows = |n| Value::Array((0..n).map(|i| row(i, "x", "2026-01-01T00:00:00Z")).collect());
+        let rows = |n| {
+            Value::Array(
+                (0..n)
+                    .map(|i| row(i, "x", "2026-01-01T00:00:00Z"))
+                    .collect(),
+            )
+        };
         assert_eq!(parse("acme/app", &rows(99)).map(|p| p.len()), Ok(99));
         let err = parse("acme/app", &rows(100)).expect_err("cut");
         assert!(err.contains("cortada"), "{err}");

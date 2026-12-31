@@ -78,7 +78,11 @@ fn task_name(command: &str) -> String {
             let is_name = word
                 .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, ':' | '-' | '_' | '.'));
-            return if is_name { word.to_owned() } else { String::new() };
+            return if is_name {
+                word.to_owned()
+            } else {
+                String::new()
+            };
         }
     }
     String::new()
@@ -146,8 +150,8 @@ fn unix_seconds(text: &str) -> Option<i64> {
     let y = if month <= 2 { year - 1 } else { year };
     let of_era = y.rem_euclid(400);
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = y.div_euclid(400) * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year
-        - 719_468;
+    let days =
+        y.div_euclid(400) * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
     Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
@@ -193,8 +197,14 @@ mod tests {
         let log = "2026-12-31T16:24:16+00:00\tdemo\tshop/one\texit=out-of-queue\twaited=30\tplace=2026-12-31T15:54:00+00:00\n";
         let found = runs(log, "demo");
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].exit, found[0].waited, found[0].started), (None, 1800, None));
-        assert_eq!((found[0].task.as_str(), found[0].kind), ("", RunKind::Other));
+        assert_eq!(
+            (found[0].exit, found[0].waited, found[0].started),
+            (None, 1800, None)
+        );
+        assert_eq!(
+            (found[0].task.as_str(), found[0].kind),
+            ("", RunKind::Other)
+        );
     }
 
     #[test]
@@ -214,7 +224,8 @@ mod tests {
 
     #[test]
     fn turns_come_out_oldest_first_and_odd_exits_are_read() {
-        let log = line(5, "shop/one", "-1073740791", "task test") + &line(1, "shop/one", "?", "task test");
+        let log = line(5, "shop/one", "-1073740791", "task test")
+            + &line(1, "shop/one", "?", "task test");
         let exits: Vec<Option<i64>> = runs(&log, "demo").iter().map(|r| r.exit).collect();
         assert_eq!(exits, vec![None, Some(-1_073_740_791)]);
     }
@@ -232,7 +243,14 @@ mod tests {
 
     #[test]
     fn the_kind_comes_from_whole_parts_of_the_name() {
-        for name in ["test", "fmt:check", "test:e2e", "lint:rust", "ui:typecheck", "e2e"] {
+        for name in [
+            "test",
+            "fmt:check",
+            "test:e2e",
+            "lint:rust",
+            "ui:typecheck",
+            "e2e",
+        ] {
             assert_eq!(kind(name), RunKind::Test, "{name}");
         }
         for name in ["build:release", "package", "build:dev"] {
@@ -252,7 +270,15 @@ mod tests {
         assert_eq!(failures(&[]), 0);
         assert_eq!(failures(&[("a/x", "1", t)]), 1);
         assert_eq!(failures(&[("a/x", "1", t), ("a/x", "0", t)]), 0);
-        assert_eq!(failures(&[("a/x", "1", t), ("a/x", "0", t), ("a/x", "101", t), ("a/x", "1", t)]), 2);
+        assert_eq!(
+            failures(&[
+                ("a/x", "1", t),
+                ("a/x", "0", t),
+                ("a/x", "101", t),
+                ("a/x", "1", t)
+            ]),
+            2
+        );
         // another task, another target or a turn that never ran do not break the row
         assert_eq!(
             failures(&[
@@ -268,7 +294,10 @@ mod tests {
 
     #[test]
     fn unnamed_commands_are_never_the_same_one() {
-        assert_eq!(failures(&[("a/x", "1", "cargo test"), ("a/x", "1", "cargo test")]), 1);
+        assert_eq!(
+            failures(&[("a/x", "1", "cargo test"), ("a/x", "1", "cargo test")]),
+            1
+        );
     }
 
     #[test]

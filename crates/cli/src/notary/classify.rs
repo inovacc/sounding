@@ -296,7 +296,11 @@ fn reads(words: &[String]) -> bool {
                     args.as_slice(),
                     ["ask" | "search" | "repos" | "status", ..]
                         | ["sessions", "list", ..]
-                        | ["notary", "status" | "log" | "plan", ..]
+                        | [
+                            "notary",
+                            "status" | "log" | "plan" | "next" | "wave" | "commands",
+                            ..
+                        ]
                 )
         }
         "quilate" => matches!(args.as_slice(), ["build", "list" | "report", ..]),

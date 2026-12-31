@@ -71,8 +71,8 @@ async fn send(client: &net::Client, request: http::Request<net::Body>) -> Result
 }
 
 fn request(key: &str, bytes: Vec<u8>) -> Result<http::Request<net::Body>, String> {
-    let mut authorization = http::HeaderValue::try_from(format!("Bearer {key}"))
-        .map_err(|_| KEY_REFUSED.to_owned())?;
+    let mut authorization =
+        http::HeaderValue::try_from(format!("Bearer {key}")).map_err(|_| KEY_REFUSED.to_owned())?;
     authorization.set_sensitive(true);
     http::Request::builder()
         .method(http::Method::POST)
@@ -207,10 +207,7 @@ mod tests {
         assert_eq!(of_kind(net::Kind::Connect), "sin red");
     }
 
-    fn holding(
-        current: Option<&'static str>,
-        old: Option<&'static str>,
-    ) -> Result<String, String> {
+    fn holding(current: Option<&'static str>, old: Option<&'static str>) -> Result<String, String> {
         stored_key(|service| {
             let held = if service == SERVICE { current } else { old };
             held.map(str::to_owned).ok_or(keyring::Error::NoEntry)
@@ -225,7 +222,10 @@ mod tests {
         );
         assert_eq!(holding(None, Some("de antes")), Ok("de antes".to_owned()));
         assert_eq!(holding(None, None), Err(NO_KEY.to_owned()));
-        assert_eq!(holding(Some("  "), Some("de antes")), Err(NO_KEY.to_owned()));
+        assert_eq!(
+            holding(Some("  "), Some("de antes")),
+            Err(NO_KEY.to_owned())
+        );
     }
 
     #[test]

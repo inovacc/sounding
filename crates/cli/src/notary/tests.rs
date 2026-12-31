@@ -246,3 +246,18 @@ fn status_says_plan_last_run_and_who_does_not_ask() {
         "{said}"
     );
 }
+
+#[test]
+fn a_format_check_is_not_a_test() {
+    for (cmd, want) in [
+        ("task rs:test", Some("rs:test")),
+        ("task check:rust JOBS=1", Some("check:rust")),
+        ("task build:cli test JOBS=2", Some("test")),
+        ("task fmt:check", None),
+        ("task build -- test", None),
+        ("task latest", None),
+        ("", None),
+    ] {
+        assert_eq!(super::tried(cmd), want, "{cmd}");
+    }
+}

@@ -184,7 +184,7 @@ fn folder_ok(folder: &Path, kept: &[PathBuf]) -> Result<PathBuf, &'static str> {
 }
 
 /// A long run of letters of both cases and digits, or a key's header: what a token looks like and a plan does not.
-fn has_secret(text: &str) -> bool {
+pub(super) fn has_secret(text: &str) -> bool {
     text.contains("PRIVATE KEY")
         || text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
             w.len() >= 24

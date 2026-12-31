@@ -249,11 +249,7 @@ pub(super) fn wave_start(conn: &Connection, who: (&str, &str), now: i64) -> Resu
     let wave = waves::start(conn, session, revision, now)?;
     Ok(format!(
         "ola {} «{}» en marcha, {} min.\nEntregable: {}\nSe prueba así: {}\n",
-        wave.number,
-        wave.plan.name,
-        wave.plan.minutes,
-        wave.plan.deliverable,
-        wave.plan.proof
+        wave.number, wave.plan.name, wave.plan.minutes, wave.plan.deliverable, wave.plan.proof
     ))
 }
 
@@ -267,7 +263,9 @@ pub(super) fn wave_deliver(
 ) -> Result<String> {
     let (session, name) = who;
     if plan::has_secret(shown) {
-        bail!("lo que has escrito parece llevar una clave o un token: quítalo. No se ha guardado nada.");
+        bail!(
+            "lo que has escrito parece llevar una clave o un token: quítalo. No se ha guardado nada."
+        );
     }
     let revision = revision_of(conn, session)?;
     waves_of(conn, session, revision, now)?;
@@ -310,8 +308,8 @@ mod tests {
 
     impl Bench {
         fn new(tag: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("notary-manager-{tag}-{}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("notary-manager-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             for d in ["repo", "data", "home/.claude/tmp/build-slots", "temp"] {
                 std::fs::create_dir_all(root.join(d)).expect("dir");
@@ -381,13 +379,25 @@ mod tests {
         let b = Bench::new("road");
         assert_eq!(b.step(900), "hand_in_plan");
         assert!(wave_start(&b.conn, WHO, 900).is_err(), "no plan");
-        assert!(wave_deliver(&b.conn, &b.desk, WHO, "x", 900).is_err(), "no plan");
+        assert!(
+            wave_deliver(&b.conn, &b.desk, WHO, "x", 900).is_err(),
+            "no plan"
+        );
         b.plan(1000);
         assert_eq!(b.step(1000), "start_wave");
-        assert!(wave_start(&b.conn, WHO, 1000).expect("start").contains("«a»"));
+        assert!(
+            wave_start(&b.conn, WHO, 1000)
+                .expect("start")
+                .contains("«a»")
+        );
         assert_eq!(b.step(1100), "go_on_with_wave");
         let early = wave_deliver(&b.conn, &b.desk, WHO, "en la pantalla", 1100);
-        assert!(early.expect_err("no witness").to_string().contains("Quilate"));
+        assert!(
+            early
+                .expect_err("no witness")
+                .to_string()
+                .contains("Quilate")
+        );
         b.tested();
         assert_eq!(b.step(1300), "show_delivery");
         // built here so that no credential-shaped text is in the source
@@ -412,7 +422,10 @@ mod tests {
         let one = next(&b.conn, &b.desk, WHO, false, false, 1000).expect("next");
         let two = next(&b.conn, &b.desk, WHO, false, false, 1000).expect("next");
         assert_eq!(one, two);
-        assert!(one.contains("Siguiente paso: empezar la siguiente ola"), "{one}");
+        assert!(
+            one.contains("Siguiente paso: empezar la siguiente ola"),
+            "{one}"
+        );
         assert_eq!(b.waves(), before);
         let noted: i64 = b
             .conn
@@ -430,7 +443,10 @@ mod tests {
         let b = Bench::new("events");
         let none = facts(&b.conn, &b.desk, WHO, 900).expect("facts");
         assert!(none.plan.is_none() && none.repos.is_empty() && none.actions.is_empty());
-        assert_eq!((none.pulls, none.incidents), (Ok(Vec::new()), Ok(Vec::new())));
+        assert_eq!(
+            (none.pulls, none.incidents),
+            (Ok(Vec::new()), Ok(Vec::new()))
+        );
         b.plan(1000);
         b.write("repo/a.rs", 1000);
         b.write("temp/nota", 1001);
@@ -449,7 +465,13 @@ mod tests {
         let b = Bench::new("old");
         b.plan(1000);
         b.conn.execute("DELETE FROM waves", []).expect("delete");
-        assert_eq!(facts(&b.conn, &b.desk, WHO, 1100).expect("facts").waves.len(), 2);
+        assert_eq!(
+            facts(&b.conn, &b.desk, WHO, 1100)
+                .expect("facts")
+                .waves
+                .len(),
+            2
+        );
         b.conn.execute("DELETE FROM waves", []).expect("delete");
         assert!(wave_start(&b.conn, WHO, 1100).is_ok());
     }
@@ -468,7 +490,9 @@ mod tests {
             Some(|_: &str, _: &str| {
                 let noted: i64 = b
                     .conn
-                    .query_row("SELECT COUNT(*) FROM events WHERE tool = 'Lumi'", [], |r| r.get(0))
+                    .query_row("SELECT COUNT(*) FROM events WHERE tool = 'Lumi'", [], |r| {
+                        r.get(0)
+                    })
                     .expect("count");
                 assert_eq!(noted, 1);
                 wave_deliver(&b.conn, &b.desk, WHO, "vista", 1300).expect("meanwhile");

@@ -13,7 +13,19 @@ use anyhow::{Context as _, Result, bail};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 mod classify;
+mod commands;
+mod facts;
+mod incidents;
+mod lumi;
+mod lumi_call;
+mod manager;
+mod next;
 mod plan;
+mod pulls;
+mod quilate;
+mod route;
+mod scm;
+mod waves;
 
 use classify::{Act, inside, landing};
 
@@ -68,6 +80,7 @@ impl Desk {
         conn.busy_timeout(std::time::Duration::from_millis(1500))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(waves::SCHEMA)?;
         Ok(conn)
     }
 
@@ -393,6 +406,9 @@ fn submit(
             who.1
         ],
     )?;
+    if let Err(e) = manager::lay_out(conn, session, revision, text, now) {
+        desk.failed(&format!("no se pudieron preparar las olas: {e:#}"), now);
+    }
     Ok(format!(
         "plan aceptado, revisión {revision}: {} ola(s). Puedes cambiar archivos en:\n{}",
         plan.waves,
@@ -418,11 +434,8 @@ fn last_run(conn: &Connection, log: &str, name: &str) -> Option<(i64, String, St
     let line = log.lines().rev().find(|l| {
         let mut f = l.split('\t');
         f.nth(1) == Some(name)
-            && l.rsplit_once("cmd=").is_some_and(|(_, c)| {
-                ["test", "check", "e2e", "run"]
-                    .iter()
-                    .any(|w| c.contains(w))
-            })
+            && l.rsplit_once("cmd=")
+                .is_some_and(|(_, c)| tried(c).is_some())
     })?;
     let at: i64 = conn
         .query_row("SELECT unixepoch(?1)", [line.split('\t').next()?], |r| {
@@ -430,8 +443,20 @@ fn last_run(conn: &Connection, log: &str, name: &str) -> Option<(i64, String, St
         })
         .ok()?;
     let exit = line.split('\t').find_map(|f| f.strip_prefix("exit="))?;
-    let task = line.rsplit_once("cmd=")?.1.split_whitespace().nth(1)?;
+    let task = tried(line.rsplit_once("cmd=")?.1)?;
     Some((at, task.to_owned(), exit.to_owned()))
+}
+
+/// The first word of a command, up to `--`, that names a test, a check or a run: `rs:test`, `check:rust`, not `fmt:check`.
+fn tried(cmd: &str) -> Option<&str> {
+    cmd.split_whitespace()
+        .skip(1)
+        .take_while(|w| *w != "--")
+        .find(|w| {
+            let mut parts = w.split(':').peekable();
+            parts.peek() != Some(&"fmt")
+                && parts.any(|p| ["test", "check", "e2e", "run"].contains(&p))
+        })
 }
 
 fn status(conn: &Connection, open: &[Open], quilate: &str, now: i64) -> Result<String> {
@@ -521,7 +546,7 @@ fn log(conn: &Connection, session: &str, now: i64) -> Result<String> {
 
 /// Runs `sounding notary <cmd>`, except the hook.
 pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
-    use crate::{NotaryCmd as N, NotaryPlanCmd as P};
+    use crate::{NotaryCmd as N, NotaryPlanCmd as P, NotaryWaveCmd as W};
     let desk = Desk::here();
     let conn = desk.open()?;
     let now = crate::workspace::now();
@@ -564,19 +589,35 @@ pub(crate) fn run(cmd: &crate::NotaryCmd) -> Result<String> {
         N::Plan {
             cmd: P::Submit { session, file },
         } => {
-            let id = session_id(session, &conn, open_now)?;
+            let (id, name) = manager::named(&conn, session)?;
             let text = match file {
                 Some(f) => std::fs::read_to_string(f)
                     .with_context(|| format!("no se pudo leer {}", f.display()))?,
                 None => std::io::read_to_string(std::io::stdin())?,
             };
-            let name = open_now()
-                .ok()
-                .and_then(|l| l.into_iter().find(|o| o.id == id))
-                .map(|o| o.name)
-                .unwrap_or_default();
             submit(&conn, &desk, (&id, &name), &text, now)
         }
+        N::Next {
+            session,
+            json,
+            no_lumi,
+        } => {
+            let (id, name) = manager::named(&conn, session)?;
+            manager::next(&conn, &desk, (&id, &name), *json, !no_lumi, now)
+        }
+        N::Wave {
+            cmd: W::Start { session },
+        } => {
+            let (id, name) = manager::named(&conn, session)?;
+            manager::wave_start(&conn, (&id, &name), now)
+        }
+        N::Wave {
+            cmd: W::Deliver { session, shown },
+        } => {
+            let (id, name) = manager::named(&conn, session)?;
+            manager::wave_deliver(&conn, &desk, (&id, &name), shown, now)
+        }
+        N::Commands => Ok(commands::render(&manager::known(&desk))),
     }
 }
 

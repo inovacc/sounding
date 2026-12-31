@@ -87,8 +87,7 @@ pub(super) fn catalogue(root: &Path) -> Result<Vec<Known>> {
 /// The first bytes of a file; empty when it cannot be read, so the command is still listed.
 fn head(path: &Path) -> String {
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
-        .and_then(|f| f.take(HEAD_BYTES).read_to_end(&mut bytes));
+    let read = std::fs::File::open(path).and_then(|f| f.take(HEAD_BYTES).read_to_end(&mut bytes));
     match read {
         Ok(_) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(_) => String::new(),
@@ -175,7 +174,9 @@ pub(super) fn render(known: &[Known]) -> String {
         let _ = writeln!(out, "\n{} ({})", first.family, family.len());
         for k in family {
             let recommended = k.replaced_by.is_none()
-                && FOR.iter().any(|(_, names)| names.contains(&k.name.as_str()));
+                && FOR
+                    .iter()
+                    .any(|(_, names)| names.contains(&k.name.as_str()));
             let mark = if recommended { '*' } else { ' ' };
             let _ = write!(out, " {mark} {}", k.name);
             if let Some(other) = &k.replaced_by {
@@ -196,7 +197,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn folder(tag: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("notary-commands-{tag}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("notary-commands-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("dir");
         for (rel, text) in files {
             let path = root.join(rel);
@@ -228,7 +230,10 @@ mod tests {
             &[
                 ("stage/next.md", &doc("Ten next steps")),
                 ("align.md", "# no frontmatter\ndescription: not this\n"),
-                ("docs/update.md", "\u{feff}---\r\ndescription: Plain one\r\n---\r\n"),
+                (
+                    "docs/update.md",
+                    "\u{feff}---\r\ndescription: Plain one\r\n---\r\n",
+                ),
                 ("docs/notes.txt", "x"),
                 ("x/y/z.md", "---\nname: z\n---\ndescription: body\n"),
             ],
@@ -308,7 +313,10 @@ mod tests {
             ]
         );
         let text = render(&known);
-        assert!(text.contains("\ndep (1)\n * /project:dep:audit: Audit dependencies\n"), "{text}");
+        assert!(
+            text.contains("\ndep (1)\n * /project:dep:audit: Audit dependencies\n"),
+            "{text}"
+        );
         assert!(
             text.contains("   /project:security:next (sustituido por /project:taxonomy:apply)"),
             "{text}"
