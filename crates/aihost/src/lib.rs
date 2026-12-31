@@ -715,15 +715,21 @@ pub fn install(host: Host, env: &Env<'_>) -> Result<InstallReport> {
             let id = host.plugin_id();
             let add = step(env, "claude", &["plugin", "marketplace", "add", &t]);
             let inst = step(env, "claude", &["plugin", "install", &id]);
+            // an installed plugin answers `install` and keeps running its old copy
+            let update = step(env, "claude", &["plugin", "update", &id]);
             let hints = host.register_hint(&target);
-            for (s, h) in [(&add, &hints[0]), (&inst, &hints[1])] {
+            for (s, h) in [
+                (&add, &hints[0]),
+                (&inst, &hints[1]),
+                (&update, &format!("claude plugin update {id}")),
+            ] {
                 if !s.outcome.ok() && !already(s) {
                     report.by_hand.push(h.clone());
                 }
             }
             report.registered =
                 (add.outcome.ok() || already(&add)) && (inst.outcome.ok() || already(&inst));
-            report.steps = vec![add, inst];
+            report.steps = vec![add, inst, update];
         }
         Host::Codex => {
             if !doc.contains_key("name") {

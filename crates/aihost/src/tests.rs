@@ -378,9 +378,10 @@ fn c14_without_the_cli_the_install_succeeds_says_not_registered_and_gives_the_co
     let r = install(Host::Claude, &env).expect("install");
     assert!(!r.registered);
     assert!(r.files > 0);
-    assert_eq!(r.by_hand.len(), 2, "{r:#?}");
+    assert_eq!(r.by_hand.len(), 3, "{r:#?}");
     assert!(r.by_hand[0].starts_with("claude plugin marketplace add"));
     assert!(r.by_hand[1].starts_with("claude plugin install sounding@sounding"));
+    assert_eq!(r.by_hand[2], "claude plugin update sounding@sounding");
     let _ = fs::remove_dir_all(h);
 }
 

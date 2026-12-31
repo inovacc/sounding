@@ -75,7 +75,7 @@ pub fn run(action: &str, host: Option<&str>, out: Option<&Path>, json: bool) -> 
                         "añadido al índice local de Codex; que Codex lo cargue no se ha observado (aihost D-2)"
                             .to_owned()
                     } else if r.registered {
-                        "registrado (las dos órdenes de claude respondieron bien)".to_owned()
+                        "registrado (claude aceptó el registro)".to_owned()
                     } else {
                         format!("NO registrado; a mano: {}", r.by_hand.join("  y  "))
                     }
