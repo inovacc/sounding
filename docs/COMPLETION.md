@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:001 (RFC 3339) 2026-12-31T07:20:00Z -->
+<!-- rev:002 (RFC 3339) 2026-12-31T07:26:28Z -->
 
-Dónde está el trabajo (2026-12-31): el shim de `gh` está instalado y sin activar (C-128). Lo siguiente de un agente es C-01.
+Dónde está el trabajo (2026-12-31): el `sounding` instalado ya trae el comando del shim de `gh`, y el shim no está puesto (C-128). Lo siguiente de un agente es C-01.
 
 ## Request
 
@@ -202,4 +202,5 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - `BUGS.md` tiene 221 filas y ninguna se cierra sin la palabra del operador. De ellas, 143 dicen un cambio hecho y no
   nombran nada pendiente, y 6 más (BUG-11, BUG-198, REL-2 a REL-5) las cumple el código o el documento según la lectura
   del 2026-12-31.
-- `BACKLOG.md` tiene 98 filas; 7 están construidas sin nada pendiente (B-10, B-11, B-14, B-27, B-28, B-75, B-90).
+- `BACKLOG.md` tiene 98 filas; 7 están construidas sin trabajo pendiente (B-10, B-11, B-14, B-27, B-28, B-75, B-90). La
+  forma de nombrar las ramas que B-14 dejaba abierta es, en el código, `copia/<copia>/<rama>`.
