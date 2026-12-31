@@ -45,6 +45,22 @@ pub(crate) fn run(act: Act) -> Result<String> {
             tell_open_programs();
         }
     }
+    let (user, entries) = stored()?;
+    let first = entries
+        .iter()
+        .map(|dir| Path::new(dir).join(PROGRAM))
+        .find(|p| p.is_file());
+    let there = user.is_some_and(|s| holds(&s.units, &folder));
+    Ok(render(&folder, there, first.as_deref()))
+}
+
+/// The folders a new terminal searches, in order.
+pub(crate) fn new_terminal_path() -> Result<Vec<String>> {
+    Ok(stored()?.1)
+}
+
+/// The person's PATH as stored, and the folders of the whole PATH a new terminal gets.
+fn stored() -> Result<(Option<Stored>, Vec<String>)> {
     let user = match CURRENT_USER.open(USER_KEY) {
         Ok(key) => read(&key)?,
         Err(e) if e.code().0.cast_unsigned() == NOT_THERE => None,
@@ -59,12 +75,7 @@ pub(crate) fn run(act: Act) -> Result<String> {
     for stored in [&machine, &user].into_iter().flatten() {
         entries.extend(folders(&stored.units));
     }
-    let first = entries
-        .iter()
-        .map(|dir| Path::new(dir).join(PROGRAM))
-        .find(|p| p.is_file());
-    let there = user.is_some_and(|s| holds(&s.units, &folder));
-    Ok(render(&folder, there, first.as_deref()))
+    Ok((user, entries))
 }
 
 fn render(folder: &str, there: bool, first: Option<&Path>) -> String {
@@ -91,7 +102,7 @@ fn render(folder: &str, there: bool, first: Option<&Path>) -> String {
 
 /// The folder this command speaks of: the one of the console program that is running, or the `bin` beside the window's
 /// program when that is the one running.
-fn folder_of(exe: &Path) -> Result<String> {
+pub(crate) fn folder_of(exe: &Path) -> Result<String> {
     let dir = exe.parent().context("este programa no tiene carpeta")?;
     let bin = dir.join("bin");
     let folder: PathBuf = if bin.join(PROGRAM).is_file() {

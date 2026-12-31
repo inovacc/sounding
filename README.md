@@ -1,5 +1,5 @@
 # Sounding
-<!-- rev:029 (RFC 3339) 2026-12-25T01:47:35Z -->
+<!-- rev:030 (RFC 3339) 2026-12-31T03:54:30Z -->
 
 A local desktop app (Windows) for browsing git repositories: history, the diff of each commit, the files at HEAD,
 uncommitted changes, and search across every repository you add. Repositories are opened read-only and are never
@@ -16,6 +16,19 @@ which Windows 11 ships.
 The installer also puts the console program in `%LOCALAPPDATA%\Sounding\bin` and adds that folder to your PATH, so a
 new terminal finds `sounding`; uninstalling takes that entry out and leaves the rest of your PATH as it is.
 `sounding path` says whether the folder is there and which `sounding` a new terminal finds first.
+
+### Sounding in front of `gh`
+
+`sounding shims install gh`, in an administrator's terminal, renames GitHub's `gh.exe` to `orig-gh.exe` and puts a copy
+of Sounding named `gh.exe` in Sounding's own folder. A new terminal's `gh` then runs the original with the arguments as
+typed and gives back its output and exit code. Each call is noted in `%LOCALAPPDATA%\Sounding\passthrough.jsonl`: the
+command, the names of its options, the folder, who called, the exit code and the time; never a value. `sounding shims
+report` lists what was called most. Git's GitHub credentials that name `gh.exe` by its full path are pointed at the new
+name.
+
+`sounding shims status` says whether it is in place: an update of `gh` puts the original back, and the same install
+command takes it again. `sounding shims restore gh` undoes everything; run it before uninstalling Sounding. `git` is
+not installed this way yet.
 
 ## Use
 

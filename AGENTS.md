@@ -1,12 +1,12 @@
 # Sounding: agent instructions
-<!-- rev:028 (RFC 3339) 2026-12-25T01:47:35Z -->
+<!-- rev:029 (RFC 3339) 2026-12-31T03:54:30Z -->
 
 Sounding (named d-coder until 2026-10-26) is a Windows desktop app (Tauri 2, Rust, React, SQLite) that reads git repositories without modifying them,
 with Lumi, the in-app assistant. What it does for a person is in [`README.md`](README.md).
 
 ## Layout
 
-A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/cli/src/workspace.rs` (the job that ends a git with its children), `crates/cli/src/user_path.rs` (telling open programs that the PATH changed), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
+A cargo workspace, edition 2024, `unsafe_code = "deny"` ([`Cargo.toml`](Cargo.toml)); the `allow(unsafe_code)` exceptions are: `crates/app/src/console.rs` (console attach), `crates/app/src/sessions.rs` (sessions), `crates/cli/src/sessions.rs` (sessions), `crates/cli/src/workstream.rs` (workstream), `crates/cli/src/workspace.rs` (the job that ends a git with its children), `crates/cli/src/user_path.rs` (telling open programs that the PATH changed), `crates/cli/src/shims/passthrough.rs` (Ctrl+C and the job that ends the original with its shim), `crates/git/src/lib.rs` (libgit2 owner validation, two places) and `crates/project/src/holders.rs` (process lookup of a held folder):
 
 - `crates/domain`: pure types (commits, diffs, insights);
 - `crates/git`: the read-only git reader (libgit2);
