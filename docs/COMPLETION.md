@@ -1,7 +1,7 @@
 # Sounding: lista de lo que falta
-<!-- rev:005 (RFC 3339) 2026-12-31T10:10:44Z -->
+<!-- rev:006 (RFC 3339) 2026-12-31T14:09:56Z -->
 
-Dónde está el trabajo (2026-12-31): el PR #181 cambia cuatro errores más (C-09, C-10, C-12, C-15). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-11.
+Dónde está el trabajo (2026-12-31): el PR #182 cambia cuatro errores más (C-11, C-13, C-14, C-16). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Lo siguiente de un agente es C-17.
 
 ## Request
 
@@ -42,12 +42,13 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [x] ~~**C-08 · `BUGS BUG-196`** (agent) El índice de palabras lee repositorios reftable — done-signal: un escaneo de uno indexa sus palabras~~ — done 2026-12-31: `0c16c68`, PR #180; en un repositorio reftable de prueba `ask` encuentra la palabra en `a.txt:2` (el programa anterior, en ningún proyecto) (self-verified (same-model); `task check` salida 0)
 - [x] ~~**C-09 · `BUGS BUG-47`** (agent) Releer la punta de la rama justo antes de que `--finish` borre — done-signal: prueba con un commit hecho después de listar~~ — done 2026-12-31: `d64f217`, PR #181; la prueba hace un commit después de listar y la carpeta, la rama y el commit se quedan (self-verified (same-model); `task check` salida 0)
 - [x] ~~**C-10 · `BUGS BUG-143`** (agent) Nombrar la ruta sucia o el submódulo ilegible — done-signal: la línea de lo que se deja lleva la ruta~~ — done 2026-12-31: `d64f217`, PR #181; en una entrega de prueba la línea dice `a.txt (y 1 más)` (self-verified (same-model); `task check` salida 0; sin una entrega real con la base sucia)
-- [ ] **C-11 · `BUGS BUG-153`** (agent) `keep` juzga el checkout suelto de un submódulo — done-signal: `keep` da un destino y no un rechazo
+- [x] ~~**C-11 · `BUGS BUG-153`** (agent) `keep` juzga el checkout suelto de un submódulo — done-signal: `keep` da un destino y no un rechazo~~ — done 2026-12-31: `625f9d7`, PR #182; `keep` da «se va» para `almanac\shared\betterleaks`, sobre una copia del índice, y git encuentra su commit en `inovacc-shared\sieve` (self-verified (same-model); `task check` salida 0)
 - [~] **C-12 · `BUGS BUG-179`** (agent) Limpieza del índice: carpeta inaccesible, alcance y búsqueda sin límite — done-signal: una carpeta inaccesible conserva su fila — since 2026-12-31T10:10:44Z: la carpeta sin permisos conserva su fila, visto con una de prueba (PR #181); falta la búsqueda sin límite (f)
-- [ ] **C-13 · `BUGS BUG-194`** (agent) `apply` trae commits que solo tiene una etiqueta — done-signal: el commit etiquetado está en el destino
-- [ ] **C-14 · `BUGS BUG-195`** (agent) Traer el trabajo posterior de un repositorio sin commits — done-signal: el segundo `apply` añade una rama `wip`
+- [x] ~~**C-13 · `BUGS BUG-194`** (agent) `apply` trae commits que solo tiene una etiqueta — done-signal: el commit etiquetado está en el destino~~ — done 2026-12-31: `625f9d7`, PR #182; en un repositorio de prueba, `apply` deja el commit de la etiqueta en el destino y el plan siguiente no pide nada (self-verified (same-model); `task check` salida 0)
+- [x] ~~**C-14 · `BUGS BUG-195`** (agent) Traer el trabajo posterior de un repositorio sin commits — done-signal: el segundo `apply` añade una rama `wip`~~ — done 2026-12-31: `625f9d7`, PR #182; en una carpeta de prueba, el segundo `apply` añade una rama `wip` con los dos archivos y `main` no cambia (self-verified (same-model); `task check` salida 0)
 - [~] **C-15 · `BUGS BUG-54`** (agent) Distinguir un claude que espera de uno muerto — done-signal: `sessions open` dice vivo pero sin registrar — since 2026-12-31T10:10:44Z: escrito y con pruebas (PR #181); falta abrir una pestaña de claude que espere (C-129)
-- [ ] **C-16 · `BUGS BUG-44`** (agent) `feature --harness` guarda la sesión que abre — done-signal: aparece en `sounding sessions list`
+- [~] **C-16 · `BUGS BUG-44`** (agent) `feature --harness` guarda la sesión que abre — done-signal: aparece en `sounding sessions list` — since 2026-12-31T14:09:56Z: el código está en el PR #182 con su prueba; falta un `feature --harness` real, que abre una pestaña en su cuenta (C-129)
+- [ ] **C-154 · `BUGS BUG-219`** (agent) Al terminar un worktree, quitar la sesión guardada para él — done-signal: tras `feature --done`, `sounding sessions list` ya no la muestra
 - [ ] **C-17 · `BUGS BUG-105`** (agent) `sounding doctor` en la terminal — done-signal: el comando responde
 - [ ] **C-18 · `BUGS BUG-107`** (agent) Un mensaje por causa al comprobar la clave de Lumi — done-signal: el fallo de auditoría tiene el suyo
 - [ ] **C-19 · `BUGS BUG-140`** (agent) `ask`: mejores aciertos por nombre, menos ruido y tiempo — done-signal: el archivo propio del repositorio sale entre los mostrados
