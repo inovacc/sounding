@@ -26,6 +26,7 @@ mod quilate;
 mod route;
 mod scm;
 mod waves;
+mod writes;
 
 use classify::{Act, inside, landing};
 pub(crate) use lumi_call::{has_key, platform};
@@ -185,14 +186,16 @@ fn rule(conn: &Connection, desk: &Desk, session: &str, cwd: &Path, act: &Act) ->
     let files: Vec<PathBuf> = match act {
         Act::Free => return pass("lectura"),
         Act::Control => return control(),
-        Act::Write(files) => files.iter().map(|f| landing(f, cwd)).collect(),
+        Act::Write(files) | Act::Touches(files) => files.iter().map(|f| landing(f, cwd)).collect(),
         Act::Other => Vec::new(),
     };
     let data = landing(&desk.data, &desk.data);
     if files.iter().any(|f| inside(f, &data)) {
         return control();
     }
-    if !files.is_empty() && files.iter().all(|f| desk.own_notes(f)) {
+    // a command that writes a note may do more than that
+    let only_files = matches!(act, Act::Write(_));
+    if only_files && files.iter().all(|f| desk.own_notes(f)) {
         return pass("notas propias");
     }
     let Some(plan) = current_plan(conn, session)? else {
@@ -200,7 +203,7 @@ fn rule(conn: &Connection, desk: &Desk, session: &str, cwd: &Path, act: &Act) ->
             "negado: sin plan",
             format!(
                 "Notario de Sounding: no tienes un plan aceptado, así que no puedes cambiar nada todavía. Leer, buscar y \
-                 hablar con otras sesiones sí puedes. Escribe el plan en tu carpeta temporal y entrégalo con: \
+                 hablar con otras sesiones sí puedes. Escribe el plan en tu carpeta temporal con Write y entrégalo con esta orden sola, sin nada más en la línea: \
                  sounding notary plan submit --session {session} --file <plan.yaml>\nEl plan lleva esto:\n{}",
                 plan::EXAMPLE
             ),
@@ -213,17 +216,17 @@ fn rule(conn: &Connection, desk: &Desk, session: &str, cwd: &Path, act: &Act) ->
         return refuse(
             "negado: fuera del plan",
             format!(
-                "Notario de Sounding: ese archivo está fuera de las carpetas de tu plan (revisión {}). Si el trabajo lo \
+                "Notario de Sounding: lo que quieres cambiar está fuera de las carpetas de tu plan (revisión {}). Si el trabajo lo \
                  necesita, corrige el plan y entrégalo otra vez: sounding notary plan submit --session {session} --file \
                  <plan.yaml>. El plan vigente: sounding notary plan show --session {session}",
                 plan.revision
             ),
         );
     }
-    pass(if files.is_empty() {
-        "con plan, efecto no comprobado"
-    } else {
+    pass(if only_files {
         "con plan"
+    } else {
+        "con plan, efecto no comprobado"
     })
 }
 
