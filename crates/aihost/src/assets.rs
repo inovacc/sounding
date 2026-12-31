@@ -175,7 +175,7 @@ one: ask Sounding, which answers from its index of the strings of every file.
 - `--org <org>` asks one organization; `--all` every repository the index holds, also outside the home;
   `--locations <n>` sets how many files are listed per project (3 by default).
 - `pending` above zero means that many file contents are not in the index of strings yet: run `sounding strings` (it
-  continues where it stopped) and ask again. `sounding scan` and `sounding rescan` fill it for what they read.
+  continues where it stopped) and ask again. `sounding scan` and `sounding repo rescan` fill it for what they read.
 - `--scan` reads the HEAD of every repository instead of the index and looks for the term as a literal, with exact
   line counts. It takes minutes on a large home: use it only when the person wants a literal or the lines counted.
 - Answer with the projects, most files first, and the paths; say which terms were searched.

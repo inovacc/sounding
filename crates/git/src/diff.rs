@@ -384,7 +384,7 @@ mod tests {
         ]);
         let one = commit_diff(&dir, &ids[2], DiffLimits::default()).expect("commit");
         assert_eq!(one.parent.as_deref(), Some(ids[1].as_str()));
-        // the ten characters `sounding log` prints (BUG-204)
+        // the ten characters `sounding repo log` prints (BUG-204)
         let short = commit_diff(&dir, &ids[2][..10], DiffLimits::default()).expect("short id");
         assert_eq!(short.commit, ids[2]);
         assert!(commit_diff(&dir, "", DiffLimits::default()).is_err());

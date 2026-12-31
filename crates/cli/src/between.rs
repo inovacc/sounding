@@ -123,7 +123,7 @@ pub(crate) fn render(r: &Report) -> String {
         if f.gone > 0 {
             let _ = writeln!(
                 out,
-                "     {} archivos del índice ya no están en el repositorio: el índice es más viejo (sounding rescan --repo {})",
+                "     {} archivos del índice ya no están en el repositorio: el índice es más viejo (sounding repo rescan --repo {})",
                 f.gone, c.root
             );
         }

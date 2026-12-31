@@ -84,7 +84,7 @@ Measured on `B:\` on 2026-11-01 (`B:\git-inventory-2026-11-01.md`, produced by `
   the count is a minimum ("at least N own commits") and, with none proven, unknown. The index keeps the commits
   reachable from HEAD: a commit that only a non-HEAD branch of the canonical reaches is not recognized, so the count may
   be too high but never too low, and *redundant* is only said when every branch of the copy is inside the canonical.
-- R-6 Uncommitted changes: what `sounding status` returns today (`crates/cli/src/lib.rs`), including untracked files
+- R-6 Uncommitted changes: what `sounding repo status` returns today (`crates/cli/src/lib.rs`), including untracked files
   and excluding ignored ones. A count and a list of paths, plus a **fingerprint** (`dirty_hash`, R-20): the hash of the
   sorted relative paths with the change class and the content hash of each file. It is equal in two copies exactly when
   they have the same changes, on any machine and under any root; null if the tree is clean or could not be read.

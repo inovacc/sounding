@@ -1,6 +1,5 @@
 # Command names
-<!-- rev:002 (RFC 3339) 2026-12-31T19:50:18Z
- -->
+<!-- rev:003 (RFC 3339) 2026-12-31T20:30:10Z -->
 
 How the commands of `sounding` are named, and the old names that still work.
 
@@ -21,18 +20,18 @@ How the commands of `sounding` are named, and the old names that still work.
 The slash forms were a second way to write commands that already exist. The Lumi chat of the window has its own slash
 commands ([`README.md`](../README.md)), and they do not change.
 
-`<ruta>` is the whole path of the repository's folder; the newest commit is the first line of `sounding log <ruta>`.
+`<ruta>` is the whole path of the repository's folder; the newest commit is the first line of `sounding repo log <ruta>`.
 
 | Old | Now | Old since | Not removed before |
 |---|---|---|---|
 | `sounding /repos` | `sounding repos` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo index destination` | `sounding scan <destino> --depth 2` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo refresh all` | `sounding rescan` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo refresh <nombre>` | `sounding rescan --repo <nombre>` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo status <nombre>` | `sounding status <ruta>` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo history <nombre>` | `sounding log <ruta>` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo files <nombre>` | `sounding files <ruta>` | 2026-12-24 | 2027-01-24 |
-| `sounding /repo diff <nombre>` | `sounding diff <ruta> <commit más reciente>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo refresh all` | `sounding repo rescan` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo refresh <nombre>` | `sounding repo rescan --repo <nombre>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo status <nombre>` | `sounding repo status <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo history <nombre>` | `sounding repo log <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo files <nombre>` | `sounding repo files <ruta>` | 2026-12-24 | 2027-01-24 |
+| `sounding /repo diff <nombre>` | `sounding repo diff <ruta> <commit más reciente>` | 2026-12-24 | 2027-01-24 |
 | `sounding /repo search <texto…>` | `sounding search <texto>` | 2026-12-24 | 2027-01-24 |
 | `sounding /organize duplicates` | `sounding organize duplicates` | 2026-12-24 | 2027-01-24 |
 | `sounding /organize status` | `sounding organize states --json` | 2026-12-24 | 2027-01-24 |
@@ -50,3 +49,9 @@ commands ([`README.md`](../README.md)), and they do not change.
 | `sounding map` | `sounding organize map` | 2026-12-31 | 2027-01-31 |
 | `sounding apply` | `sounding organize apply` | 2026-12-31 | 2027-01-31 |
 | `sounding states` | `sounding organize states` | 2026-12-31 | 2027-01-31 |
+| `sounding rescan` | `sounding repo rescan` | 2026-12-31 | 2027-01-31 |
+| `sounding log` | `sounding repo log` | 2026-12-31 | 2027-01-31 |
+| `sounding files` | `sounding repo files` | 2026-12-31 | 2027-01-31 |
+| `sounding refs` | `sounding repo refs` | 2026-12-31 | 2027-01-31 |
+| `sounding status` | `sounding repo status` | 2026-12-31 | 2027-01-31 |
+| `sounding diff` | `sounding repo diff` | 2026-12-31 | 2027-01-31 |

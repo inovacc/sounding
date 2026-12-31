@@ -1661,7 +1661,7 @@ pub(crate) async fn run(
                 },
                 "cli:log" => {
                     let root2 = root.clone();
-                    match blocking(move || own(&["log", &root2, "-n", "5", "--oids"], None)).await {
+                    match blocking(move || own(&["repo", "log", &root2, "-n", "5", "--oids"], None)).await {
                         Ok(Ok(out)) if out.lines().next() == Some(head.as_str()) => pass(format!("{} commits, el primero HEAD", out.lines().count())),
                         Ok(Ok(out)) => fail(format!("el primero es {:?}", out.lines().next())),
                         Ok(Err(e)) | Err(e) => fail(e),
@@ -1669,7 +1669,7 @@ pub(crate) async fn run(
                 }
                 "cli:files" => {
                     let root2 = root.clone();
-                    match (blocking(move || own(&["files", &root2], None)).await, &o.blobs) {
+                    match (blocking(move || own(&["repo", "files", &root2], None)).await, &o.blobs) {
                         (Ok(Ok(out)), Ok(b)) => compare("archivos", out.lines().count(), b.len()),
                         (Ok(Err(e)) | Err(e), _) => fail(e),
                         (_, Err(e)) => fail(e.clone()),
@@ -1677,7 +1677,7 @@ pub(crate) async fn run(
                 }
                 "cli:refs" => {
                     let root2 = root.clone();
-                    match (blocking(move || own(&["refs", &root2], None)).await, &o.refs) {
+                    match (blocking(move || own(&["repo", "refs", &root2], None)).await, &o.refs) {
                         (Ok(Ok(out)), Ok(g)) if !stale => compare("referencias", out.lines().count(), *g),
                         (Ok(Ok(out)), Ok(g)) => pass(format!("{} referencias (git ahora {g}; el repositorio cambió desde el escaneo)", out.lines().count())),
                         (Ok(Err(e)) | Err(e), _) => fail(e),
@@ -1686,7 +1686,7 @@ pub(crate) async fn run(
                 }
                 "cli:status" => {
                     let root2 = root.clone();
-                    match (blocking(move || own(&["status", &root2], None)).await, &o.status) {
+                    match (blocking(move || own(&["repo", "status", &root2], None)).await, &o.status) {
                         (Ok(Ok(out)), Ok(g)) => match worktree_count {
                             Some(w) if w != out.lines().count() => fail(format!("{} líneas y la ventana {w}", out.lines().count())),
                             _ => compare("archivos sin confirmar", out.lines().count(), *g),
@@ -1697,7 +1697,7 @@ pub(crate) async fn run(
                 }
                 "cli:diff" => {
                     let (root2, head2) = (root.clone(), head.clone());
-                    match (blocking(move || own(&["diff", &root2, &head2, "--numstat"], None)).await, &o.numstat) {
+                    match (blocking(move || own(&["repo", "diff", &root2, &head2, "--numstat"], None)).await, &o.numstat) {
                         (Ok(Ok(out)), Ok(g)) => {
                             let mine: BTreeSet<&str> = out.lines().filter_map(|l| l.splitn(3, '\t').nth(2)).collect();
                             let missing = g.iter().find(|x| !mine.contains(x.2.as_str()));
@@ -2060,6 +2060,10 @@ mod tests {
         // the ten that `Organizing(OrganizeCmd)` puts at the root too, as old forms
         if all.remove("organizing") {
             all.extend(subcommands_of(source, "enum OrganizeCmd {"));
+        }
+        // and the six of `Reading(RepoReadCmd)`
+        if all.remove("reading") {
+            all.extend(subcommands_of(source, "enum RepoReadCmd {"));
         }
         all
     }

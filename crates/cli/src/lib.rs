@@ -714,7 +714,7 @@ enum Cmd {
     /// does not hold yet, beside the path the index already keeps for it, so `sounding ask` answers from the index.
     /// A content shared by several files, copies or submodules is read once; a run that stops is continued by the
     /// next. Binary files and files over 1 MiB are left out. Reads the repositories the index names; writes only the
-    /// index. `sounding scan` and `sounding rescan` do the same for what they read, so this command is for an index
+    /// index. `sounding scan` and `sounding repo rescan` do the same for what they read, so this command is for an index
     /// made before it existed, or a run that was stopped.
     Strings {
         /// Only this organization.
@@ -729,11 +729,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Refresh all indexed repositories, or one indexed repository by name.
-    Rescan {
-        #[arg(long)]
-        repo: Option<String>,
-    },
     /// Organizar: which copies of a project there are, where each would go, and bringing them there.
     Organize {
         #[command(subcommand)]
@@ -742,32 +737,9 @@ enum Cmd {
     /// The same ten written at the root, as they were before `organize`: old forms ([`old_forms`]), not in the help.
     #[command(flatten)]
     Organizing(OrganizeCmd),
-    /// Commits of an indexed repository, newest first.
-    Log {
-        repo: PathBuf,
-        #[arg(short = 'n', long, default_value_t = 20)]
-        limit: i64,
-        #[arg(long, default_value_t = 0)]
-        offset: i64,
-        /// Print only full commit ids.
-        #[arg(long)]
-        oids: bool,
-    },
-    /// Files of the indexed HEAD tree.
-    Files { repo: PathBuf },
-    /// Branches and tags of an indexed repository.
-    Refs { repo: PathBuf },
-    /// Uncommitted changes against HEAD, untracked files included, as
-    /// `added<TAB>removed<TAB>path` (`-` for binary); read from git, not the index.
-    Status { repo: PathBuf },
-    /// Changes a commit introduced against its first parent (read from git, not the index).
-    Diff {
-        repo: PathBuf,
-        commit: String,
-        /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
-        #[arg(long)]
-        numstat: bool,
-    },
+    /// The six reads of [`RepoReadCmd`] written at the root, as they were before `repo`: old forms, not in the help.
+    #[command(flatten)]
+    Reading(RepoReadCmd),
 }
 
 #[derive(Subcommand)]
@@ -840,8 +812,47 @@ enum SessionsCmd {
     Seen,
 }
 
+/// What Sounding reads of one indexed repository. It is named by its folder, by `<org>/<repo>` or by its name
+/// ([`named_repo`]).
+#[derive(Subcommand)]
+enum RepoReadCmd {
+    /// Refresh all indexed repositories, or one: its folder, `<org>/<repo>` or its name.
+    Rescan {
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Commits of an indexed repository, newest first.
+    Log {
+        repo: String,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: i64,
+        #[arg(long, default_value_t = 0)]
+        offset: i64,
+        /// Print only full commit ids.
+        #[arg(long)]
+        oids: bool,
+    },
+    /// Files of the indexed HEAD tree.
+    Files { repo: String },
+    /// Branches and tags of an indexed repository.
+    Refs { repo: String },
+    /// Uncommitted changes against HEAD, untracked files included, as
+    /// `added<TAB>removed<TAB>path` (`-` for binary); read from git, not the index.
+    Status { repo: String },
+    /// Changes a commit introduced against its first parent (read from git, not the index).
+    Diff {
+        repo: String,
+        commit: String,
+        /// Print `added<TAB>removed<TAB>path` per file, like `git diff-tree --numstat`.
+        #[arg(long)]
+        numstat: bool,
+    },
+}
+
 #[derive(Subcommand)]
 enum RepoCmd {
+    #[command(flatten)]
+    Read(RepoReadCmd),
     /// The repositories of an account on GitHub (yours by default), each with where it is on this machine.
     List {
         owner: Option<String>,
@@ -855,7 +866,7 @@ enum RepoCmd {
     Clone {
         repo: String,
         /// The destination for this run; the setting `destination` otherwise.
-        #[arg(long)]
+        #[arg(long, value_parser = folder_arg)]
         dest: Option<PathBuf>,
     },
     /// Moves a repository (`org/repo`) to another organization in one command: transfers it on GitHub, renames its
@@ -1741,7 +1752,7 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
             }
             "refresh" if parts.len() == 3 => {
                 let repo = parts[2].as_str();
-                out.push("rescan".into());
+                out.extend(["repo".into(), "rescan".into()]);
                 if repo != "all" {
                     out.extend(["--repo".into(), repo.into()]);
                 }
@@ -1750,9 +1761,9 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
                 let idx = open_index(&db)?;
                 let root = resolve_repo_name(&idx, &parts[2])?;
                 match action {
-                    "status" => out.extend(["status".into(), root.into()]),
-                    "history" => out.extend(["log".into(), root.into()]),
-                    "files" => out.extend(["files".into(), root.into()]),
+                    "status" => out.extend(["repo".into(), "status".into(), root.into()]),
+                    "history" => out.extend(["repo".into(), "log".into(), root.into()]),
+                    "files" => out.extend(["repo".into(), "files".into(), root.into()]),
                     "diff" => {
                         let id = idx.repository_id(&root)?;
                         let commit = idx
@@ -1760,7 +1771,7 @@ fn expand_slash_command(args: Vec<OsString>) -> Result<Vec<OsString>> {
                             .first()
                             .map(|c| c.id.clone())
                             .context("el repositorio no tiene commits indexados")?;
-                        out.extend(["diff".into(), root.into(), commit.into()]);
+                        out.extend(["repo".into(), "diff".into(), root.into(), commit.into()]);
                     }
                     _ => unreachable!(),
                 }
@@ -2463,6 +2474,7 @@ fn execute(cli: Cli) -> Result<()> {
             println!("{}", workstream::render(&rows, workspace::now(), json)?);
         }
         Cmd::Repo { cmd } => match cmd {
+            RepoCmd::Read(cmd) => read_command(&mut idx, &db, cmd)?,
             RepoCmd::List { owner, limit, json } => {
                 println!("{}", repocmd::list(&idx, owner, limit, json)?);
             }
@@ -2819,56 +2831,6 @@ fn execute(cli: Cli) -> Result<()> {
                     if r.commits_truncated { "+" } else { "" },
                     r.files
                 );
-            }
-        }
-        Cmd::Rescan { repo } => {
-            let roots: Vec<PathBuf> = if let Some(name) = repo {
-                vec![PathBuf::from(resolve_repo_name(&idx, &name)?)]
-            } else {
-                idx.repositories()?
-                    .into_iter()
-                    .map(|r| PathBuf::from(r.root))
-                    .collect()
-            };
-            let mut outcome = ScanOutcome {
-                found: roots.len(),
-                ..ScanOutcome::default()
-            };
-            let total = roots.len();
-            for (n, root) in roots.iter().enumerate() {
-                print!("[{}/{}] ", n + 1, total);
-                let read = read_repo(root, git::ScanLimits::default());
-                store_read(&mut idx, root, &read, &mut outcome)?;
-                match &read {
-                    Read::Snapshot(s) => {
-                        println!(
-                            "ok    {}  commits={}  files={}",
-                            root.display(),
-                            s.commits.len(),
-                            s.files.len()
-                        );
-                        if s.cut_points > 0 {
-                            println!("{}", cut_history_line(s.cut_points));
-                        }
-                    }
-                    Read::Unreadable(u) => println!(
-                        "skip  {}  {}  {}",
-                        root.display(),
-                        u.state.as_str(),
-                        u.detail
-                    ),
-                    Read::Failed(e) => println!("fail  {}  {e}", root.display()),
-                }
-            }
-            println!(
-                "{} repositorios refrescados, {} actualizados, {} fallidos",
-                outcome.found,
-                outcome.indexed,
-                outcome.failed.len()
-            );
-            match roots.as_slice() {
-                [one] => strings_after(&mut idx, &db, strings::Scope::Under(one))?,
-                _ => strings_after(&mut idx, &db, strings::Scope::All)?,
             }
         }
         Cmd::Search { query } => {
@@ -3276,13 +3238,110 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         },
-        Cmd::Log {
+        Cmd::Reading(cmd) => read_command(&mut idx, &db, cmd)?,
+    }
+    Ok(())
+}
+
+/// The folder of the repository `given` names: a path as typed, else the indexed repository of that name, else what
+/// [`workspace::locate`] finds for `<org>/<repo>` or a name under the home.
+///
+/// # Errors
+/// Nothing has that name, or several do.
+fn named_repo(idx: &Index, home: Option<&Path>, given: &str) -> Result<PathBuf> {
+    let given = given.trim();
+    if given.is_empty() {
+        anyhow::bail!("indica el repositorio: su carpeta, <org>/<repo> o su nombre");
+    }
+    if Path::new(given).exists() {
+        return Ok(PathBuf::from(given));
+    }
+    let by_name = match resolve_repo_name(idx, given) {
+        Ok(root) => return Ok(PathBuf::from(root)),
+        Err(e) => e,
+    };
+    workspace::resolve_repo_known(idx, home, Some(given)).map_err(|e| {
+        if given.contains(['/', '\\']) {
+            e
+        } else {
+            by_name
+        }
+    })
+}
+
+/// The root, as the index writes it, of the indexed repository `given` names.
+///
+/// # Errors
+/// As [`named_repo`]; also when the repository found is not in the index.
+fn indexed_repo(idx: &Index, home: Option<&Path>, given: &str) -> Result<String> {
+    resolve_repo_name(idx, given).or_else(|_| {
+        let root = git::canonical_root(&named_repo(idx, home, given)?)?;
+        resolve_repo_name(idx, &root.to_string_lossy())
+    })
+}
+
+/// `sounding repo log|files|refs|status|diff|rescan`, and the same six written at the root.
+fn read_command(idx: &mut Index, db: &Path, cmd: RepoReadCmd) -> Result<()> {
+    let home = newproject::home(db, None).ok();
+    let home = home.as_deref();
+    match cmd {
+        RepoReadCmd::Rescan { repo } => {
+            let roots: Vec<PathBuf> = if let Some(name) = repo {
+                vec![PathBuf::from(indexed_repo(idx, home, &name)?)]
+            } else {
+                idx.repositories()?
+                    .into_iter()
+                    .map(|r| PathBuf::from(r.root))
+                    .collect()
+            };
+            let mut outcome = ScanOutcome {
+                found: roots.len(),
+                ..ScanOutcome::default()
+            };
+            let total = roots.len();
+            for (n, root) in roots.iter().enumerate() {
+                print!("[{}/{}] ", n + 1, total);
+                let read = read_repo(root, git::ScanLimits::default());
+                store_read(idx, root, &read, &mut outcome)?;
+                match &read {
+                    Read::Snapshot(s) => {
+                        println!(
+                            "ok    {}  commits={}  files={}",
+                            root.display(),
+                            s.commits.len(),
+                            s.files.len()
+                        );
+                        if s.cut_points > 0 {
+                            println!("{}", cut_history_line(s.cut_points));
+                        }
+                    }
+                    Read::Unreadable(u) => println!(
+                        "skip  {}  {}  {}",
+                        root.display(),
+                        u.state.as_str(),
+                        u.detail
+                    ),
+                    Read::Failed(e) => println!("fail  {}  {e}", root.display()),
+                }
+            }
+            println!(
+                "{} repositorios refrescados, {} actualizados, {} fallidos",
+                outcome.found,
+                outcome.indexed,
+                outcome.failed.len()
+            );
+            match roots.as_slice() {
+                [one] => strings_after(idx, db, strings::Scope::Under(one))?,
+                _ => strings_after(idx, db, strings::Scope::All)?,
+            }
+        }
+        RepoReadCmd::Log {
             repo,
             limit,
             offset,
             oids,
         } => {
-            let id = repo_id(&idx, &repo)?;
+            let id = repo_id(idx, &named_repo(idx, home, &repo)?)?;
             for c in idx.commits(id, offset, limit)? {
                 if oids {
                     println!("{}", c.id);
@@ -3291,18 +3350,22 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Cmd::Files { repo } => {
-            let id = repo_id(&idx, &repo)?;
+        RepoReadCmd::Files { repo } => {
+            let id = repo_id(idx, &named_repo(idx, home, &repo)?)?;
             for f in idx.files(id)? {
                 println!("{}", f.path);
             }
         }
-        Cmd::Diff {
+        RepoReadCmd::Diff {
             repo,
             commit,
             numstat,
         } => {
-            let d = git::commit_diff(&repo, &commit, git::DiffLimits::default())?;
+            let d = git::commit_diff(
+                &named_repo(idx, home, &repo)?,
+                &commit,
+                git::DiffLimits::default(),
+            )?;
             for f in &d.files {
                 if numstat {
                     if f.binary {
@@ -3329,8 +3392,8 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Cmd::Status { repo } => {
-            let d = git::worktree_diff(&repo, git::DiffLimits::default())?;
+        RepoReadCmd::Status { repo } => {
+            let d = git::worktree_diff(&named_repo(idx, home, &repo)?, git::DiffLimits::default())?;
             for f in &d.files {
                 if f.binary {
                     println!("-\t-\t{}", f.path);
@@ -3339,8 +3402,8 @@ fn execute(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Cmd::Refs { repo } => {
-            let id = repo_id(&idx, &repo)?;
+        RepoReadCmd::Refs { repo } => {
+            let id = repo_id(idx, &named_repo(idx, home, &repo)?)?;
             for r in idx.refs(id)? {
                 println!(
                     "{:6}  {}  {}",
@@ -3698,7 +3761,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_of_organizar_at_the_root_is_the_old_form_of_the_same_one() {
+    fn a_grouped_command_at_the_root_is_the_old_form_of_the_same_one() {
         let args = |a: &[&str]| -> Vec<OsString> { a.iter().map(|s| OsString::from(*s)).collect() };
         let words = |form: &old_forms::OldForm| !form.old.starts_with('/');
         let help = parse(args(&["sounding", "--help"]))
@@ -3706,13 +3769,15 @@ mod tests {
             .expect("help")
             .to_string();
         for form in old_forms::OLD_FORMS.iter().filter(|f| words(f)) {
-            assert_eq!(form.new, format!("organize {}", form.old));
+            let (group, name) = form.new.split_once(' ').expect("a group and a command");
+            assert_eq!(name, form.old);
+            assert!(["organize", "repo"].contains(&group), "{group}");
             let typed = args(&["sounding", "--db", "x", form.old, "--help"]);
             let start = command_start(&typed).expect("a command");
             let found = old_forms::find(&slash_words(&typed, start)).expect("in the table");
             assert_eq!(found.old, form.old);
             let old = parse(typed).err().expect("help").to_string();
-            let new = parse(args(&["sounding", "organize", form.old, "--help"]))
+            let new = parse(args(&["sounding", group, form.old, "--help"]))
                 .err()
                 .expect("help");
             let options = |s: &str| s.split_once("Options:").map(|(_, o)| o.to_owned());
@@ -3720,10 +3785,62 @@ mod tests {
             assert_eq!(options(&old), options(&new.to_string()), "{}", form.old);
             assert!(!help.contains(&format!("\n  {} ", form.old)), "{help}");
         }
-        assert_eq!(old_forms::OLD_FORMS.iter().filter(|f| words(f)).count(), 10);
+        assert_eq!(old_forms::OLD_FORMS.iter().filter(|f| words(f)).count(), 16);
         assert!(help.contains("\n  organize "), "{help}");
         let now = args(&["sounding", "organize", "plan"]);
         assert!(old_forms::find(&slash_words(&now, 1)).is_none());
+    }
+
+    #[test]
+    fn a_repository_is_named_by_its_folder_its_owner_and_name_or_its_name() {
+        let dir = scratch("named-repo");
+        let home = dir.join("home");
+        let root = home.join("acme").join("tool");
+        fs::create_dir_all(&root).expect("repo folder");
+        let repo = Repository::init(&root).expect("init");
+        commit(&repo, &root, "README.md", "fixture\n", 1_000);
+        let mut idx = Index::open(&dir.join("index.sqlite")).expect("index");
+        idx.save_snapshot(&git::snapshot(&root, git::ScanLimits::default()).expect("snapshot"))
+            .expect("save snapshot");
+        let whole = root.to_string_lossy().into_owned();
+        for given in [whole.as_str(), "acme/tool", "tool", " TOOL "] {
+            let found = named_repo(&idx, Some(&home), given).expect(given);
+            assert!(workspace::same_folder(&found, &root), "{given}");
+            let row = indexed_repo(&idx, Some(&home), given).expect(given);
+            assert!(workspace::same_folder(Path::new(&row), &root), "{given}");
+        }
+        for given in ["", "  ", "absent", "acme/absent"] {
+            assert!(named_repo(&idx, Some(&home), given).is_err(), "{given:?}");
+        }
+        // a repository on disk that the index does not hold is read, and `rescan` does not add it
+        let other = home.join("acme").join("other");
+        fs::create_dir_all(&other).expect("repo folder");
+        Repository::init(&other).expect("init");
+        assert!(named_repo(&idx, Some(&home), "acme/other").is_ok());
+        assert!(indexed_repo(&idx, Some(&home), "acme/other").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_destination_of_a_clone_is_made_absolute() {
+        let Cmd::Repo {
+            cmd: RepoCmd::Clone { dest, .. },
+        } = parsed(&[
+            "sounding",
+            "repo",
+            "clone",
+            "acme/tool",
+            "--dest",
+            "somewhere",
+        ])
+        else {
+            panic!("a clone")
+        };
+        let dest = dest.expect("given");
+        assert!(
+            dest.is_absolute() && dest.ends_with("somewhere"),
+            "{dest:?}"
+        );
     }
 
     #[test]
@@ -3794,6 +3911,7 @@ mod tests {
             shown,
             [
                 "sounding",
+                "repo",
                 "rescan",
                 "--repo",
                 "repo-one",
