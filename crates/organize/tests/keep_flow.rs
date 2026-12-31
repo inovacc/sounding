@@ -1523,3 +1523,159 @@ fn a_reftable_copy_whose_home_holds_its_commits_is_not_let_go() {
         "{rel:#?}"
     );
 }
+
+/// The layout BUG-153 found: `<dest>\o\app` with a submodule's checkout at `shared\lib`, whose `.git` is a file
+/// naming `app\.git\modules\shared\lib`, and which `app` does not track. `app` is a clone of the same project, so it
+/// has the checkout's commit too. With `held`, `<dest>\o\lib` has it as well. Returns (dest, app, checkout).
+fn leftover_checkout(name: &str, held: bool) -> (PathBuf, PathBuf, PathBuf) {
+    let src = scratch(&format!("{name}-src"));
+    let dest = scratch(&format!("{name}-dest"));
+    let lib = src.join("lib");
+    repo_at(&lib, 365);
+    let app = dest.join("o").join("app");
+    Repository::clone(&url(&lib), &app).expect("clone app");
+    if held {
+        Repository::clone(&url(&lib), dest.join("o").join("lib")).expect("clone lib");
+    }
+    let checkout = app.join("shared").join("lib");
+    drop(Repository::clone(&url(&lib), &checkout).expect("clone checkout"));
+    let gitdir = app.join(".git").join("modules").join("shared").join("lib");
+    fs::create_dir_all(gitdir.parent().expect("parent")).expect("mkdir");
+    fs::rename(checkout.join(".git"), &gitdir).expect("absorb");
+    fs::write(
+        checkout.join(".git"),
+        "gitdir: ../../.git/modules/shared/lib\n",
+    )
+    .expect("gitfile");
+    Repository::open(&gitdir)
+        .expect("open gitdir")
+        .config()
+        .expect("config")
+        .set_str("core.worktree", "../../../../shared/lib")
+        .expect("worktree");
+    (dest, app, checkout)
+}
+
+fn scanned(dest: &Path) -> Index {
+    let mut idx = Index::open_in_memory().expect("index");
+    scan(&mut idx, dest);
+    idx
+}
+
+fn refusal_of(idx: &Index, folder: &Path, dest: &Path, delete: bool) -> String {
+    keep(idx, folder, dest, NOW, delete)
+        .expect_err("refused")
+        .to_string()
+}
+
+#[test]
+fn a_leftover_submodule_checkout_another_repository_holds_may_go_and_its_parent_is_not_the_holder()
+{
+    let (dest, _, checkout) = leftover_checkout("leftover-held", true);
+    let idx = scanned(&dest);
+    let k = keep(&idx, &checkout, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &checkout), Fate::Goes, "{:?}", k.repos);
+    let held_by: Vec<String> = k.repos[0]
+        .held_by
+        .iter()
+        .map(|h| h.to_lowercase().replace('/', "\\"))
+        .collect();
+    let lib = dest.join("o").join("lib");
+    assert_eq!(held_by, vec![lib.to_string_lossy().to_lowercase()]);
+    assert!(checkout.exists());
+}
+
+#[test]
+fn a_leftover_submodule_checkout_only_its_parent_has_waits() {
+    let (dest, _, checkout) = leftover_checkout("leftover-parent-only", false);
+    let idx = scanned(&dest);
+    let k = keep(&idx, &checkout, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &checkout), Fate::Waits, "{:?}", k.repos);
+}
+
+#[test]
+fn a_leftover_submodule_checkout_with_a_commit_of_its_own_waits_and_names_it() {
+    let (dest, _, checkout) = leftover_checkout("leftover-own", true);
+    let r = Repository::open(&checkout).expect("open");
+    commit(&r, &checkout, "only-here.txt", NOW - 300 * DAY);
+    let branch = r
+        .head()
+        .expect("head")
+        .shorthand()
+        .expect("name")
+        .to_owned();
+    let idx = scanned(&dest);
+    let k = keep(&idx, &checkout, &dest, NOW, false).expect("keep");
+    assert_eq!(fate_of(&k, &checkout), Fate::Waits, "{:?}", k.repos);
+    let why = why_of(&k, &checkout);
+    assert!(
+        why.iter()
+            .any(|w| w.contains(" no tiene: ") && w.contains(&branch)),
+        "{why:?}"
+    );
+}
+
+#[test]
+fn a_submodule_its_parent_tracks_is_not_judged_alone() {
+    let (dest, app, checkout) = leftover_checkout("leftover-tracked", true);
+    let head = Repository::open(&checkout)
+        .expect("open")
+        .head()
+        .expect("head")
+        .target()
+        .expect("oid");
+    let parent = Repository::open(&app).expect("open app");
+    let mut index = parent.index().expect("index");
+    index
+        .add(&git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o160_000,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: head,
+            flags: 0,
+            flags_extended: 0,
+            path: b"shared/lib".to_vec(),
+        })
+        .expect("gitlink");
+    index.write().expect("write index");
+    let why = refusal_of(&scanned(&dest), &checkout, &dest, false);
+    assert!(why.contains("es un submódulo de "), "{why}");
+}
+
+#[test]
+fn a_leftover_submodule_checkout_is_never_deleted_nor_moved() {
+    let (dest, _, checkout) = leftover_checkout("leftover-delete", true);
+    let idx = scanned(&dest);
+    let why = refusal_of(&idx, &checkout, &dest, true);
+    assert!(why.contains("--delete no lo borra"), "{why}");
+    assert!(checkout.join(".git").is_file());
+    let why = organize::moving_out(&idx, &checkout, &dest, NOW, false)
+        .expect_err("refused")
+        .to_string();
+    assert!(why.contains("sounding intake"), "{why}");
+}
+
+#[test]
+fn a_leftover_submodule_checkout_the_index_does_not_have_is_to_be_scanned_first() {
+    let (dest, _, checkout) = leftover_checkout("leftover-unscanned", true);
+    let idx = Index::open_in_memory().expect("index");
+    let why = refusal_of(&idx, &checkout, &dest, false);
+    assert!(why.contains("sounding scan "), "{why}");
+}
+
+#[test]
+fn a_plain_folder_inside_the_destination_is_refused_as_before() {
+    let (dest, app, _) = leftover_checkout("leftover-plain", true);
+    let plain = app.join("plain");
+    fs::create_dir_all(&plain).expect("mkdir");
+    let why = refusal_of(&scanned(&dest), &plain, &dest, false);
+    assert!(
+        why.contains("está dentro del destino") && why.contains("sounding intake"),
+        "{why}"
+    );
+}
