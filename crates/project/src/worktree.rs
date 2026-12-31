@@ -708,7 +708,16 @@ fn kept_elsewhere(sub: &Repository, at: git2::Oid, recorded: Option<git2::Oid>) 
 /// state is unreadable, not uncommitted work (BUG-146). A file modified only in its line endings is not counted
 /// (BUG-167).
 pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
-    let dir = r.workdir()?;
+    uncommitted_paths(r).ok().map(|paths| paths.len())
+}
+
+/// The uncommitted paths of the checkout of `r`, as git names them (a rename by its new path, quotes removed); what
+/// counts is what [`dirty_count`] says.
+///
+/// # Errors
+/// The state cannot be read: the reason, with the path of the file that could not be opened when that is the cause.
+pub fn uncommitted_paths(r: &Repository) -> Result<Vec<String>, String> {
+    let dir = r.workdir().ok_or("no tiene carpeta de trabajo")?;
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -720,20 +729,31 @@ pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
         ])
         .stdin(std::process::Stdio::null())
         .output()
-        .ok()?;
+        .map_err(|e| format!("no se pudo ejecutar git: {e}"))?;
     if !out.status.success() {
-        return None;
+        return Err(format!(
+            "git status falló: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    // `XY path` or `XY old -> new`; a quoted path is left to git's own reading
+    let path_of = |line: &str| {
+        let p = line.get(3..).unwrap_or(line);
+        p.rsplit(" -> ")
+            .next()
+            .unwrap_or(p)
+            .trim_matches('"')
+            .to_owned()
+    };
     for line in &lines {
-        // `XY path` or `XY old -> new`; a quoted path is left to git's own reading
-        let Some(path) = line.get(3..).map(|p| p.rsplit(" -> ").next().unwrap_or(p)) else {
-            continue;
-        };
-        let full = dir.join(path.trim_matches('"'));
-        if full.is_file() && std::fs::File::open(&full).is_err() {
-            return None;
+        let path = path_of(line);
+        let full = dir.join(&path);
+        if full.is_file()
+            && let Err(e) = std::fs::File::open(&full)
+        {
+            return Err(format!("no se pudo abrir {path}: {e}"));
         }
     }
     // a file modified only in the working tree whose diff is empty once a CR at the end of a line is ignored is a
@@ -756,7 +776,11 @@ pub(crate) fn dirty_count(r: &Repository) -> Option<usize> {
                     .is_ok_and(|s| s.success())
             })
     };
-    Some(lines.iter().filter(|l| !line_endings_only(l)).count())
+    Ok(lines
+        .iter()
+        .filter(|l| !line_endings_only(l))
+        .map(|l| path_of(l))
+        .collect())
 }
 
 /// Uncommitted paths of the checkout of `r`, counted by git (see [`dirty_count`]); `None` when it cannot be read.
@@ -1255,44 +1279,74 @@ pub fn list(repo: &Repository) -> Result<Vec<Feature>, ProjectError> {
     let base = base_branch(repo);
     let mut out = Vec::new();
     for name in repo.worktrees()?.iter().flatten() {
-        let Ok(wt) = repo.find_worktree(name) else {
-            continue;
-        };
-        let path = wt.path().to_path_buf();
-        let missing = !path.exists();
-        let leftover = !missing && is_empty_tree(&path);
-        let branch = if missing || leftover {
-            None
-        } else {
-            Repository::open(&path)
-                .ok()
-                .and_then(|r| r.head().ok().and_then(|h| h.shorthand().map(str::to_owned)))
-        };
-        let (merged, ahead) = branch
-            .as_deref()
-            .map_or((false, 0), |b| against_base(repo, b, &base));
-        let (pushed, gone) = branch
-            .as_deref()
-            .map_or((false, false), |b| crate::janitor::on_remote(repo, b));
-        out.push(Feature {
-            pushed,
-            gone,
-            name: name.to_owned(),
-            dirty: if missing || leftover {
-                None
-            } else {
-                dirty_files(&path)
-            },
-            path,
-            branch,
-            missing,
-            leftover,
-            merged,
-            ahead,
-        });
+        out.extend(read_one(repo, &base, name));
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// The linked worktree `name` as it stands now, judged against `base`; `None` when git does not know it.
+fn read_one(repo: &Repository, base: &str, name: &str) -> Option<Feature> {
+    let wt = repo.find_worktree(name).ok()?;
+    let path = wt.path().to_path_buf();
+    let missing = !path.exists();
+    let leftover = !missing && is_empty_tree(&path);
+    let branch = if missing || leftover {
+        None
+    } else {
+        Repository::open(&path)
+            .ok()
+            .and_then(|r| r.head().ok().and_then(|h| h.shorthand().map(str::to_owned)))
+    };
+    let (merged, ahead) = branch
+        .as_deref()
+        .map_or((false, 0), |b| against_base(repo, b, base));
+    let (pushed, gone) = branch
+        .as_deref()
+        .map_or((false, false), |b| crate::janitor::on_remote(repo, b));
+    Some(Feature {
+        pushed,
+        gone,
+        name: name.to_owned(),
+        dirty: if missing || leftover {
+            None
+        } else {
+            dirty_files(&path)
+        },
+        path,
+        branch,
+        missing,
+        leftover,
+        merged,
+        ahead,
+    })
+}
+
+/// Reads the worktree `listed` again, just before its folder goes, and says why it stays when what it was judged on
+/// no longer stands (BUG-47): git no longer knows it, it is on another branch, the branch is not at `tip` (the one
+/// read with the listing), or `holds` refuses its state as it is now. `None` lets the removal go on. «Pushed» is
+/// read from the local remote-tracking reference: the remote itself is not asked.
+pub(crate) fn changed_since_listed(
+    repo: &Repository,
+    listed: &Feature,
+    tip: Option<Oid>,
+    holds: impl Fn(&Feature) -> bool,
+) -> Option<String> {
+    let same = read_one(repo, &base_branch(repo), &listed.name).is_some_and(|now| {
+        now.branch == listed.branch
+            && now
+                .branch
+                .as_deref()
+                .and_then(|b| crate::janitor::tip_of(repo, b))
+                == tip
+            && holds(&now)
+    });
+    (!same).then(|| {
+        format!(
+            "{} cambió desde que se leyó: el worktree no se quitó",
+            listed.path.display()
+        )
+    })
 }
 
 /// Why the folder of `f` may not go yet, when it may not: uncommitted files, or ignored files no build makes again.
@@ -1656,6 +1710,11 @@ pub fn done_against(
     let Some(f) = named(&all, name)? else {
         return done_branch_only(repo, name, earlier);
     };
+    // the tip as listed: `f.merged`, which decides below whether the branch goes, was judged on it
+    let tip = f
+        .branch
+        .as_deref()
+        .and_then(|b| crate::janitor::tip_of(repo, b));
     let mut out = Done {
         worktree: f.name.clone(),
         removed_folder: false,
@@ -1690,6 +1749,13 @@ pub fn done_against(
     if !f.missing
         && let Some(why) = foreign_checkout(repo, f)
     {
+        out.kept.push(why);
+        return Ok(out);
+    }
+    // a commit or a switch since the listing: the branch must not be ended on what was read before it (BUG-47).
+    // Uncommitted and ignored files are read again by `remove_checkout`
+    let still = |now: &Feature| !f.merged || now.merged;
+    if let Some(why) = changed_since_listed(repo, f, tip, still) {
         out.kept.push(why);
         return Ok(out);
     }
@@ -1965,6 +2031,49 @@ mod tests {
         assert_eq!(dirty_count(&repo), Some(0));
         fs::write(dir.join("a.txt"), "one\r\nthree\r\n").expect("edit");
         assert_eq!(dirty_count(&repo), Some(1), "a real change still counts");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_uncommitted_paths_are_the_changed_and_the_untracked_ones() {
+        // BUG-143: the skipped base checkout is named by its file
+        let base = scratch("paths");
+        let dir = base.join("app");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let repo = Repository::init(&dir).expect("init");
+        repo.config()
+            .expect("config")
+            .set_bool("core.autocrlf", false)
+            .expect("autocrlf");
+        commit(&repo, &dir, "a.txt", "one\n");
+        commit(&repo, &dir, "eol.txt", "one\r\ntwo\r\n");
+        commit(&repo, &dir, ".gitattributes", "eol.txt text eol=lf\n");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(dir.join("eol.txt"), "one\r\ntwo\r\n").expect("rewrite");
+        fs::write(dir.join("a.txt"), "changed\n").expect("edit");
+        fs::write(dir.join("new file.txt"), "x\n").expect("untracked");
+        let mut paths = uncommitted_paths(&repo).expect("paths");
+        paths.sort();
+        assert_eq!(
+            paths,
+            ["a.txt", "new file.txt"],
+            "no quotes, no line endings"
+        );
+        assert_eq!(dirty_count(&repo), Some(2));
+
+        // a changed file another process holds: the state is unreadable and the file is named (BUG-146)
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let _hold = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("a.txt"))
+                .expect("hold");
+            let why = uncommitted_paths(&repo).expect_err("unreadable");
+            assert!(why.contains("no se pudo abrir a.txt"), "{why}");
+            assert_eq!(dirty_count(&repo), None);
+        }
         let _ = fs::remove_dir_all(base);
     }
 
