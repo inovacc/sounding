@@ -169,6 +169,38 @@ pub(crate) fn repoint(idx: &Index, old: &Path, new: &Path, apply: bool) -> Resul
     Ok(n)
 }
 
+/// The saved sessions whose folder is on disk under one of `folders`, for the command about to remove worktrees there.
+///
+/// # Errors
+/// The saved sessions cannot be read.
+pub(crate) fn present_under(idx: &Index, folders: &[PathBuf]) -> Result<Vec<Saved>> {
+    let mut all = load(idx)?;
+    all.retain(|s| {
+        s.dir.is_dir()
+            && folders
+                .iter()
+                .any(|f| organize::is_under(&s.dir.to_string_lossy(), &f.to_string_lossy()))
+    });
+    Ok(all)
+}
+
+/// Drops the saved sessions of `before` ([`present_under`], read before the removal) whose folder went with it
+/// (BUG-219). One whose folder was already gone before is not of `before` and stays, marked in the list. Returns the
+/// names dropped.
+///
+/// # Errors
+/// The saved sessions cannot be read or written.
+pub(crate) fn forget_gone(idx: &Index, before: &[Saved]) -> Result<Vec<String>> {
+    let (gone, left): (Vec<Saved>, Vec<Saved>) = load(idx)?.into_iter().partition(|s| {
+        before.iter().any(|b| b.name == s.name && b.dir == s.dir)
+            && organize::folder_is_gone(&s.dir)
+    });
+    if !gone.is_empty() {
+        store(idx, &left)?;
+    }
+    Ok(gone.into_iter().map(|s| s.name).collect())
+}
+
 /// The form of `p` in which two paths Windows takes as one are the same text.
 fn fold(p: &Path) -> String {
     p.to_string_lossy()
@@ -767,8 +799,13 @@ fn table(all: &[Saved], open: &[Live]) -> String {
             .filter(|(name, _, _)| name != &s.name)
             .map(|(name, _, _)| format!("  (claude la llama {name})"))
             .unwrap_or_default();
+        let gone = if organize::folder_is_gone(&s.dir) {
+            "  (la carpeta ya no existe)"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "{:>3}  {:<w$}  {:<6}  {:<8}  {}{other}\n",
+            "{:>3}  {:<w$}  {:<6}  {:<8}  {}{gone}{other}\n",
             i + 1,
             s.name,
             s.harness,
@@ -1317,6 +1354,11 @@ fn open_chosen(
                 ));
             } else if let Some(why) = refusal(s).filter(|_| dry_run) {
                 say(&format!("{at}: no se abriría: {why}"));
+            } else if dry_run && organize::folder_is_gone(&s.dir) {
+                say(&format!(
+                    "{at}: no se abriría: la carpeta {} ya no existe",
+                    s.dir.display()
+                ));
             } else if dry_run {
                 say(&format!(
                     "{at}: wt {}",
@@ -1428,6 +1470,20 @@ mod tests {
             last_open: None,
             opened_pid: None,
         }
+    }
+
+    /// BUG-219: the list marks the session whose folder is gone, and only that one.
+    #[test]
+    fn the_list_marks_a_session_with_no_folder() {
+        let (mut here, mut gone) = (saved("here", "claude", &[]), saved("gone", "claude", &[]));
+        here.dir = std::env::temp_dir();
+        gone.dir = std::env::temp_dir().join("sounding-219-no-such-folder");
+        let text = table(&[here, gone], &[]);
+        let marked: Vec<bool> = text
+            .lines()
+            .map(|l| l.contains("la carpeta ya no existe"))
+            .collect();
+        assert_eq!(marked, [false, true], "{text}");
     }
 
     fn seen(name: &str, at: Option<u64>) -> Saved {
