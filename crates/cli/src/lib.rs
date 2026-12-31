@@ -964,8 +964,9 @@ pub enum RepoEvent<'a> {
     Pruned(&'a str),
 }
 
-/// Removes the repository rows under `root` whose folder does not exist or no longer holds a Git tree, and returns
-/// their roots. Rows of folders recorded as unreadable are left: they exist because a `.git` was there and their
+/// Removes the repository rows under `root` whose folder is gone ([`organize::folder_is_gone`]) or is there and no
+/// longer holds a Git tree, and returns their roots. A folder the disk cannot be asked about (no permission, a drive
+/// that is not connected) keeps its row (BUG-179). Rows of folders recorded as unreadable are left: they exist because a `.git` was there and their
 /// state is the record `states` reports.
 ///
 /// # Errors
@@ -974,15 +975,36 @@ pub fn prune_gone_under(idx: &Index, root: &Path) -> Result<Vec<String>> {
     let prefix = root.to_string_lossy();
     let mut removed = Vec::new();
     for row in idx.repositories()? {
-        let folder = Path::new(&row.root);
-        if organize::is_under(&row.root, &prefix)
-            && !(folder.exists() && organize::holds_git_tree(folder))
-        {
+        if organize::is_under(&row.root, &prefix) && repository_is_gone(Path::new(&row.root)) {
             idx.remove_repository(row.id)?;
             removed.push(row.root);
         }
     }
     Ok(removed)
+}
+
+/// True only when the disk answers that `folder` holds no repository any more: it is not there
+/// ([`organize::folder_is_gone`]), or it is there and [`organize::holds_git_tree`] says no of entries that could all
+/// be asked about.
+fn repository_is_gone(folder: &Path) -> bool {
+    match folder.try_exists() {
+        Ok(true) => !organize::holds_git_tree(folder) && git_entries_answer(folder),
+        _ => organize::folder_is_gone(folder),
+    }
+}
+
+/// Whether the disk says «there» or «not there» for every entry [`organize::holds_git_tree`] looks at: its `no` for
+/// an entry that cannot be asked about says nothing about the folder.
+fn git_entries_answer(folder: &Path) -> bool {
+    [".git", "HEAD", "objects", "refs"].iter().all(|name| {
+        match std::fs::metadata(folder.join(name)) {
+            Ok(_) => true,
+            Err(e) => matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ),
+        }
+    })
 }
 
 /// What an intake does to the index rows of one source: a source that was deleted (`Moved`) loses its rows (`rows`
@@ -1025,7 +1047,8 @@ pub fn cut_history_line(points: usize) -> String {
 
 /// What a command that removes worktree folders does to the index once its act has returned (BUG-175): the rows
 /// under each of `folders` (the folders worktrees live in, [`workspace::worktree_folders`]) whose folder no longer
-/// holds a repository go, through [`prune_gone_under`]. Returns the roots removed. A failure here is a warning on
+/// holds a repository go, through [`prune_gone_under`]: any such row under them, not only that of the worktree just
+/// removed. Returns the roots removed. A failure here is a warning on
 /// stderr and never the command's failure: the removal it follows has already happened.
 fn forget_removed_worktrees(idx: &Index, folders: &[PathBuf]) -> Vec<String> {
     let mut removed = Vec::new();
@@ -4077,6 +4100,17 @@ mod tests {
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert_eq!(roots_of(&idx).len(), 1);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// BUG-179 (b): only an answer of the disk removes a row. A name with a NUL cannot be asked about on any
+    /// system, and a relative path none of whose folders exists stands for a drive that is not connected.
+    #[test]
+    fn a_folder_that_cannot_be_asked_about_is_not_gone() {
+        let unaskable = Path::new("sounding-179\0");
+        assert!(unaskable.try_exists().is_err());
+        assert!(!git_entries_answer(unaskable));
+        assert!(!repository_is_gone(unaskable));
+        assert!(!repository_is_gone(Path::new("sounding-179-no-drive/repo")));
     }
 
     /// BUG-175 (b): what `feature --done`, `feature --deliver`, `worktrees --finish` and `remove-worktree` run once
