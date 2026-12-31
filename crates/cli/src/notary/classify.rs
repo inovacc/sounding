@@ -6,6 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use super::writes::{self, Shell};
+
 /// What a call does.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -17,6 +19,8 @@ pub(super) enum Act {
     Write(Vec<PathBuf>),
     /// Anything else: a command that changes something, or one whose effect is not known.
     Other,
+    /// The same, when its text names files it changes for certain. It may do more than that.
+    Touches(Vec<PathBuf>),
 }
 
 /// Tools that change nothing outside the conversation. `Agent` is here because each call its agent makes comes through
@@ -81,7 +85,27 @@ pub(super) fn act(tool: &str, input: &Value) -> Act {
                 Act::Write(files)
             }
         }
-        "Bash" | "PowerShell" | "Monitor" => input["command"].as_str().map_or(Act::Other, shell),
+        "Bash" | "PowerShell" | "Monitor" => {
+            let Some(command) = input["command"].as_str() else {
+                return Act::Other;
+            };
+            let kind = if tool == "PowerShell" {
+                Shell::Power
+            } else {
+                Shell::Posix
+            };
+            match shell(command) {
+                Act::Other => {
+                    let files = writes::targets(command, kind);
+                    if files.is_empty() {
+                        Act::Other
+                    } else {
+                        Act::Touches(files)
+                    }
+                }
+                known => known,
+            }
+        }
         _ => {
             let verb = tool
                 .strip_prefix("mcp__")
@@ -452,7 +476,7 @@ mod tests {
             "A=b ls",
             "echo 'open",
         ] {
-            assert_eq!(sh(c), Act::Other, "{c}");
+            assert!(matches!(sh(c), Act::Other | Act::Touches(_)), "{c}");
         }
     }
 
@@ -460,14 +484,14 @@ mod tests {
     fn a_plan_comes_in_by_heredoc_and_nothing_else_does() {
         let ok = "sounding notary plan submit --session s <<'PLAN'\nvalue: \"a; rm b\"\nPLAN";
         assert_eq!(sh(ok), Act::Free);
-        assert_eq!(sh(&format!("{ok}\nrm x")), Act::Other);
+        assert_eq!(sh(&format!("{ok}\nrm x")), Act::Touches(vec!["x".into()]));
         assert_eq!(
             sh("sounding notary plan submit <<'P'\na\nP\nrm x\nP"),
-            Act::Other
+            Act::Touches(vec!["x".into()])
         );
         assert_eq!(
             sh("sounding notary plan submit; rm x <<'P'\na\nP"),
-            Act::Other
+            Act::Touches(vec!["x".into()])
         );
         assert_eq!(
             sh("sounding notary plan submit <<P\n$(rm x)\nP"),

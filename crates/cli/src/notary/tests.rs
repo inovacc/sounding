@@ -104,6 +104,25 @@ fn no_plan_no_change_then_the_corrected_plan_opens_its_folder_only() {
             .contains("fuera de las carpetas")
     );
     assert_eq!(b.call("Bash", &json!({"command": "git push"})), None);
+    let run = |c: String| b.call("Bash", &json!({ "command": c }));
+    let other = b
+        .root
+        .join("other")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    for c in [
+        format!("echo x > '{other}/a.rs'"),
+        format!("cd '{other}' && rm a.rs"),
+        "rm ../other/a.rs".to_owned(),
+    ] {
+        let why = run(c.clone()).expect("outside from the terminal");
+        assert!(why.contains("fuera de las carpetas"), "{c}: {why}");
+    }
+    for c in ["echo x > a.rs", "rm -rf target", "rm \"$SOMEWHERE/a\""] {
+        assert_eq!(run(c.to_owned()), None, "{c}");
+    }
+    assert!(run("rm ../data/notary.sqlite".to_owned()).is_some());
 
     let bad = submit(&conn, &b.desk, ("s1", "uno"), "value: x\n", 1_000)
         .expect_err("bad")
