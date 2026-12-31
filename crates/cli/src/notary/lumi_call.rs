@@ -31,15 +31,7 @@ const UNREADABLE: &str = "respuesta ilegible";
 pub(super) fn ask(system: &str, question: &str, limit: Duration) -> Result<String, String> {
     let started = Instant::now();
     let key = stored_key(|service| keyring::Entry::new(service, USER)?.get_password())?;
-    // the default retries a request that carries an operation id: one request only
-    let client = net::Config::new(net::UserAgent::new("sounding", env!("CARGO_PKG_VERSION")))
-        .trust(net::TrustProfile::Public)
-        .provider(net::Provider::AwsLc)
-        .proxy(net::ProxyMode::System)
-        .timeouts(net::Timeouts::new(limit, limit).deadline(limit))
-        .retry(net::RetryPolicy::none())
-        .build()
-        .map_err(|e| of_kind(e.kind()))?;
+    let client = config(limit).build().map_err(|e| of_kind(e.kind()))?;
     let request = request(&key, body(system, question).to_string().into_bytes())?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -54,6 +46,40 @@ pub(super) fn ask(system: &str, question: &str, limit: Duration) -> Result<Strin
     // dropping the runtime would wait for a name lookup still running, past the limit
     runtime.shutdown_background();
     text_of(&answered?)
+}
+
+fn config(limit: Duration) -> net::Config {
+    net::Config::new(net::UserAgent::new("sounding", env!("CARGO_PKG_VERSION")))
+        .trust(net::TrustProfile::Public)
+        .provider(net::Provider::AwsLc)
+        .proxy(net::ProxyMode::System)
+        .timeouts(net::Timeouts::new(limit, limit).deadline(limit))
+        // the default retries a request that carries an operation id: one request only
+        .retry(net::RetryPolicy::none())
+}
+
+/// Whether a key is stored; never the key.
+pub(crate) fn has_key() -> Result<(), String> {
+    stored_key(|service| keyring::Entry::new(service, USER)?.get_password()).map(|_| ())
+}
+
+/// Asks the platform's public health address, with no key, and waits for at most `limit`.
+pub(crate) fn platform(limit: Duration) -> Result<(), String> {
+    let client = config(limit)
+        .build_blocking()
+        .map_err(|e| of_kind(e.kind()))?;
+    let request = http::Request::get(format!("{BASE_URL}/v1/health"))
+        .body(net::Body::empty())
+        .map_err(|_| NO_NETWORK.to_owned())?;
+    let status = client
+        .send(request, net::RequestOptions::default())
+        .map_err(|e| of_kind(e.kind()))?
+        .status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(of_status(status.as_u16()))
+    }
 }
 
 async fn send(client: &net::Client, request: http::Request<net::Body>) -> Result<Value, String> {

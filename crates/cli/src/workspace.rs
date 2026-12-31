@@ -1358,7 +1358,7 @@ fn git_remote(dir: &Path, args: &[&str], deadline: std::time::Duration) -> Resul
 /// Runs `command`, which the messages call `what`, and gives what it wrote on stdout when it ends well. After
 /// `deadline` the process and the ones it started are ended ([`end_tree`]) and the error says the seconds. The wait
 /// is on the process's exit, never on its pipes; it gets no stdin.
-fn run_within(
+pub(crate) fn run_within(
     command: &mut std::process::Command,
     what: &str,
     deadline: std::time::Duration,

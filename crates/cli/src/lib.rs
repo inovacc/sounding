@@ -7,6 +7,7 @@ pub mod almanac;
 mod app_install;
 pub mod ask;
 mod between;
+mod doctor;
 pub mod newproject;
 mod notary;
 mod old_forms;
@@ -491,6 +492,12 @@ enum Cmd {
         host: Option<String>,
         #[arg(long)]
         out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Whether what Sounding needs here answers: the index, git, GitHub, Lumi's platform and key, the notary and the
+    /// plugins, each with what to do when it does not. Exits with an error when one fails.
+    Doctor {
         #[arg(long)]
         json: bool,
     },
@@ -2163,6 +2170,13 @@ fn execute(cli: Cli) -> Result<()> {
     }
 
     let db = cli.db.unwrap_or_else(index::default_path);
+    // Read before the index is opened: opening it would create a missing one.
+    if let Cmd::Doctor { json } = cli.cmd {
+        let (said, failed) = doctor::run(&db, json)?;
+        print!("{said}");
+        anyhow::ensure!(failed == 0, "{failed} comprobaciones fallan");
+        return Ok(());
+    }
     // The evidence store has its own file and never opens the index, so ingestion never holds the index's lock.
     if let Cmd::Evidence { cmd } = cli.cmd {
         return evidence_command(&evidence_dir(&db), cmd);
@@ -2175,6 +2189,9 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Evidence { .. } => {
             anyhow::bail!("sounding evidence is handled before opening the index")
+        }
+        Cmd::Doctor { .. } => {
+            anyhow::bail!("sounding doctor is handled before opening the index")
         }
         Cmd::Path { .. } => {
             anyhow::bail!("sounding path is handled before opening the index")

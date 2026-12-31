@@ -25,6 +25,19 @@ fn outcome(o: &Outcome) -> String {
     }
 }
 
+/// One check of a doctor and, when it has one, its way out.
+pub(crate) fn check_line(text: &mut String, c: &aihost::Check) {
+    let mark = match c.verdict {
+        Verdict::Pass => "ok  ",
+        Verdict::Warn => "aviso",
+        Verdict::Fail => "FALLA",
+    };
+    let _ = writeln!(text, "  {mark} {}: {}", c.what, c.observed);
+    if !c.fix.is_empty() {
+        let _ = writeln!(text, "        → {}", c.fix);
+    }
+}
+
 /// `sounding plugin <action>`.
 ///
 /// # Errors
@@ -126,15 +139,7 @@ pub fn run(action: &str, host: Option<&str>, out: Option<&Path>, json: bool) -> 
                     }
                 );
                 for c in &d.checks {
-                    let mark = match c.verdict {
-                        Verdict::Pass => "ok  ",
-                        Verdict::Warn => "aviso",
-                        Verdict::Fail => "FALLA",
-                    };
-                    let _ = writeln!(text, "  {mark} {}: {}", c.what, c.observed);
-                    if !c.fix.is_empty() {
-                        let _ = writeln!(text, "        → {}", c.fix);
-                    }
+                    check_line(&mut text, c);
                 }
                 values.push(serde_json::json!({ "doctor": d, "verdict": v }));
             }
