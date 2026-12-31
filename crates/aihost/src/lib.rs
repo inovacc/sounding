@@ -456,6 +456,7 @@ pub struct Env<'a> {
 
 /// The real CLIs, found on `PATH` as the bare name, `.exe`, `.cmd` or `.bat`; a shim runs through `cmd.exe /C`
 /// without a console window.
+#[derive(Clone)]
 pub struct SystemCli;
 
 impl SystemCli {

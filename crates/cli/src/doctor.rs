@@ -3,17 +3,19 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
-use aihost::{Check, Env, Host, SystemCli, Verdict};
+use aihost::{Check, Cli, Env, Host, Outcome, SystemCli, Verdict};
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::{notary, plugin};
+use crate::{notary, plugin, workspace};
 
 /// The window's bound for the same question (`crates/app/src/net_config.rs`).
 const PLATFORM_LIMIT: Duration = Duration::from_secs(8);
+/// A program that has not answered by then is reported as such.
+const PROGRAM_LIMIT: Duration = Duration::from_secs(20);
 
 fn check(what: &str, verdict: Verdict, observed: impl Into<String>, fix: &str) -> Check {
     Check {
@@ -57,22 +59,50 @@ fn index_of(db: &Path) -> Check {
 }
 
 /// Runs `program` and tells only how it ended: what it prints can name an account.
-fn answers(what: &str, program: &str, args: &[&str], no: &str, fix: &str) -> Check {
-    let ended = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match ended {
-        Ok(s) if s.success() => check(what, Verdict::Pass, "responde", ""),
-        Ok(_) => check(what, Verdict::Fail, no, fix),
-        Err(_) => check(
+fn answers(
+    what: &str,
+    (program, args): (&str, &[&str]),
+    limit: Duration,
+    no: &str,
+    fix: &str,
+) -> Check {
+    match workspace::run_within(Command::new(program).args(args), what, limit) {
+        Ok(_) => check(what, Verdict::Pass, "responde", ""),
+        Err(e) if e.root_cause().is::<std::io::Error>() => check(
             what,
             Verdict::Fail,
-            format!("«{program}» no está en el PATH"),
-            &format!("instala {program}"),
+            format!("«{program}» no se puede ejecutar"),
+            &format!("instala {program} o ponlo en el PATH"),
         ),
+        Err(e) if e.to_string().contains("sin respuesta en") => check(
+            what,
+            Verdict::Fail,
+            format!("no contesta en {} s", limit.as_secs()),
+            fix,
+        ),
+        Err(_) => check(what, Verdict::Fail, no, fix),
+    }
+}
+
+/// The harness's own command line, waited for at most [`PROGRAM_LIMIT`].
+struct Patient<C>(C, Duration);
+
+impl<C: Cli + Clone + Send + 'static> Cli for Patient<C> {
+    fn run(&self, program: &str, args: &[&str]) -> Outcome {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (cli, name) = (self.0.clone(), program.to_owned());
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        std::thread::spawn(move || {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let _ = tx.send(cli.run(&name, &args));
+        });
+        rx.recv_timeout(self.1).unwrap_or_else(|_| {
+            Outcome::Failed(format!("«{program}» no contesta en {} s", self.1.as_secs()))
+        })
+    }
+
+    fn on_path(&self, program: &str) -> bool {
+        self.0.on_path(program)
     }
 }
 
@@ -87,11 +117,17 @@ fn optional(what: &str, found: Result<String, String>, fix: &str) -> Check {
 fn checks(db: &Path) -> Vec<Check> {
     let mut all = vec![
         index_of(db),
-        answers("git", "git", &["--version"], "no responde", "reinstala git"),
+        answers(
+            "git",
+            ("git", &["--version"]),
+            PROGRAM_LIMIT,
+            "no responde",
+            "reinstala git",
+        ),
         answers(
             "GitHub",
-            "gh",
-            &["auth", "status"],
+            ("gh", &["auth", "status"]),
+            PROGRAM_LIMIT,
             "gh no tiene una sesión válida",
             "gh auth login",
         ),
@@ -114,7 +150,7 @@ fn checks(db: &Path) -> Vec<Check> {
     if let Ok(home) = aihost::real_home() {
         let env = Env {
             home,
-            cli: &SystemCli,
+            cli: &Patient(SystemCli, PROGRAM_LIMIT),
         };
         for host in Host::ALL {
             // a harness that is not here owes nothing
@@ -198,16 +234,64 @@ mod tests {
     }
 
     #[test]
-    fn a_program_answers_refuses_or_is_not_there() {
-        let git = |arg: &str| answers("git", "git", &[arg], "no", "arréglalo");
-        assert_eq!(git("--version").verdict, Verdict::Pass);
-        let refused = git("--no-such-option");
-        assert_eq!(
-            (refused.verdict, refused.fix.as_str()),
-            (Verdict::Fail, "arréglalo")
+    fn a_program_answers_refuses_hangs_or_is_not_there() {
+        let git = |args: &[&str]| {
+            answers(
+                "git",
+                ("git", args),
+                Duration::from_secs(1),
+                "no",
+                "arréglalo",
+            )
+        };
+        let said = answers("git", ("git", &["--version"]), PROGRAM_LIMIT, "no", "");
+        assert_eq!(said.verdict, Verdict::Pass);
+        let refused = answers(
+            "git",
+            ("git", &["--no-such"]),
+            PROGRAM_LIMIT,
+            "no",
+            "arréglalo",
         );
-        let gone = answers("x", "sounding-no-such-program", &[], "no", "");
-        assert!(gone.observed.contains("no está en el PATH"), "{gone:?}");
+        assert_eq!(
+            (refused.observed.as_str(), refused.fix.as_str()),
+            ("no", "arréglalo")
+        );
+        let hung = git(&["-c", "alias.never=!sleep 6", "never"]);
+        assert_eq!(hung.observed, "no contesta en 1 s");
+        let gone = answers(
+            "x",
+            ("sounding-no-such-program", &[]),
+            PROGRAM_LIMIT,
+            "no",
+            "",
+        );
+        assert!(gone.observed.contains("no se puede ejecutar"), "{gone:?}");
+    }
+
+    #[derive(Clone)]
+    struct Slow(Duration);
+
+    impl Cli for Slow {
+        fn run(&self, _: &str, args: &[&str]) -> Outcome {
+            std::thread::sleep(self.0);
+            Outcome::Ok(args.join(" "))
+        }
+        fn on_path(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_harness_that_hangs_is_not_waited_for() {
+        let quick = Patient(Slow(Duration::ZERO), PROGRAM_LIMIT);
+        assert!(
+            matches!(quick.run("claude", &["plugin", "list"]), Outcome::Ok(s) if s == "plugin list")
+        );
+        let slow = Patient(Slow(Duration::from_secs(5)), Duration::from_millis(100));
+        assert!(
+            matches!(slow.run("claude", &[]), Outcome::Failed(why) if why.contains("no contesta"))
+        );
     }
 
     #[test]
