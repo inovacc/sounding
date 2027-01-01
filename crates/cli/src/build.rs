@@ -296,10 +296,10 @@ mod tests {
         assert!(order.find("uno") < order.find("dos") && order.contains("uno"));
         assert_eq!(run_in(typed("priority clear")?, &dir, None)?, 0);
         assert!(!file.exists());
-        assert!(matches!(
-            typed("priority set --only uno --until 23:59")?,
-            BuildCmd::Priority { cmd } if matches!(priority(cmd), Action::PriorityOnly { .. })
-        ));
+        let BuildCmd::Priority { cmd } = typed("priority set --only uno --until 23:59")? else {
+            anyhow::bail!("not read as a priority command");
+        };
+        assert!(matches!(priority(cmd), Action::PriorityOnly { .. }));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

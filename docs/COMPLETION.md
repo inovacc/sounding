@@ -140,7 +140,7 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 
 ## Trabajo futuro: Quilate dentro de Sounding
 
-- [~] **C-157 · `BACKLOG B-105`** (agent) Los turnos de compilación, dentro de Sounding — done-signal: con el programa instalado, `sounding build list` da la misma cola que `quilate build list` y una tarea real corre con `sounding build run` y queda en el historial — since 2027-01-01T01:04:00Z
+- [~] **C-157 · `BACKLOG B-105`** (agent) Los turnos de compilación, dentro de Sounding — done-signal: con el programa instalado, `sounding build list` da la misma cola que `quilate build list` y una tarea real corre con `sounding build run` y queda en el historial — since 2027-01-01T01:04:00Z: escrito (PR #197, en borrador) y parado por orden del operador el 2026-12-31; falta repetir `task check`, traer a `turns` el PR #119 de Quilate antes de instalar (dos programas con reglas de orden distintas pueden esperarse uno al otro) y decidir si se parte de las versiones de su `Cargo.lock`
 - [ ] **C-158 · `BACKLOG B-105`** (agent) Quilate usa la misma biblioteca — done-signal: el Quilate instalado da un turno real y su repositorio ya no tiene los archivos que pasaron
 - [ ] **C-159 · `BACKLOG B-105`** (agent) Verificar un repositorio desde Sounding — done-signal: `sounding verify` sobre un repositorio real da lo mismo que `quilate verify`
 
