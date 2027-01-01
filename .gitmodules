@@ -19,3 +19,6 @@
 [submodule "shared/github"]
 	path = shared/github
 	url = https://github.com/inovacc-shared/github.git
+[submodule "shared/turns"]
+	path = shared/turns
+	url = https://github.com/inovacc-shared/turns.git

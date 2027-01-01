@@ -280,10 +280,7 @@ pub(crate) const COMPONENTS: &[(&str, &str)] = &[
     ("cli:rescan", "Línea de órdenes"),
     ("cli:search", "Línea de órdenes"),
     ("cli:remove-worktree", "Línea de órdenes"),
-    ("cli:sessions", "Línea de órdenes"),
-    ("cli:rescan", "Línea de órdenes"),
-    ("cli:search", "Línea de órdenes"),
-    ("cli:remove-worktree", "Línea de órdenes"),
+    ("cli:build", "Línea de órdenes"),
     ("mcp:bridge", "sounding mcp: initialize y tools/list"),
     ("mcp:pairing", "sounding mcp: pair_begin y pair_claim"),
     ("sesiones:registro", "Registro de sesiones del equipo"),
@@ -1512,7 +1509,7 @@ pub(crate) async fn run(
                     Ok(Ok(_)) => fail("la salida no es el JSON de la spec".to_owned()),
                     Ok(Err(e)) | Err(e) => fail(e),
                 },
-                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:notary" | "cli:organize" | "cli:doctor" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
+                "cli:new" | "cli:projects" | "cli:feature" | "cli:janitor" | "cli:land" | "cli:synergy" | "cli:plugin" | "cli:setting" | "cli:path" | "cli:shims" | "cli:build" | "cli:notary" | "cli:organize" | "cli:doctor" | "cli:evidence" | "cli:app" | "cli:org" | "cli:ask" | "cli:strings" => {
                     // their real work writes (a project, a worktree, a plugin) or reads every repository; the help
                     // shows the subcommand is there and answers
                     let sub = id.trim_start_matches("cli:").to_owned();
