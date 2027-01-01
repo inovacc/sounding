@@ -49,14 +49,6 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Checkout pinned shared GitHub crate
-        uses: actions/checkout@v5
-        with:
-          repository: inovacc-shared/github
-          ref: 14509fc62fe940ece29390972d8ef146860289eb
-          token: ${{ secrets.RELEASES_REPO_TOKEN }}
-          path: inovacc-shared/github
-
       - name: Set Cargo target directory outside the checkout
         shell: pwsh
         run: |
