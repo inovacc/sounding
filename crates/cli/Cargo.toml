@@ -28,6 +28,7 @@ project.workspace = true
 synergy.workspace = true
 aihost.workspace = true
 github.workspace = true
+turns.workspace = true
 git2.workspace = true
 anyhow.workspace = true
 clap.workspace = true

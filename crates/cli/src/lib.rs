@@ -7,6 +7,7 @@ pub mod almanac;
 mod app_install;
 pub mod ask;
 mod between;
+mod build;
 mod doctor;
 pub mod newproject;
 mod notary;
@@ -676,6 +677,11 @@ enum Cmd {
     Shims {
         #[command(subcommand)]
         cmd: ShimsCmd,
+    },
+    /// The compile turns of this machine: one queue for every session, shared with `quilate build`.
+    Build {
+        #[command(subcommand)]
+        cmd: build::BuildCmd,
     },
     /// The notary: a session hands in its plan before it changes anything, and Sounding writes down what it does.
     Notary {
@@ -2417,6 +2423,15 @@ fn execute(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    // The turns are the machine's: nothing of the index is read.
+    if let Cmd::Build { cmd } = cli.cmd {
+        let code = build::run(cmd)?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+
     // The PATH is the machine's, not the index's: the installer runs this before there is an index.
     if let Cmd::Path { add, remove } = &cli.cmd {
         let act = match (add, remove) {
@@ -2454,6 +2469,9 @@ fn execute(cli: Cli) -> Result<()> {
         }
         Cmd::Path { .. } => {
             anyhow::bail!("sounding path is handled before opening the index")
+        }
+        Cmd::Build { .. } => {
+            anyhow::bail!("sounding build is handled before opening the index")
         }
         Cmd::Notary { .. } => {
             anyhow::bail!("sounding notary is handled before opening the index")

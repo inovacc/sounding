@@ -21,6 +21,7 @@ aihost = { path = "crates/aihost" }
 # git primitives (objects-only reads, object copy, reftable read and ref creation) and the walk of a disk:
 # github.com/inovacc-shared/github, submodule at shared/github (pinned commit; update it deliberately).
 github = { path = "shared/github" }
+turns = { path = "shared/turns" }
 cli = { path = "crates/cli" }
 complexity = { path = "shared/complexity/complexity" }
 anyhow = "1"

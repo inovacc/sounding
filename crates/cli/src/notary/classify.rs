@@ -320,6 +320,7 @@ fn reads(words: &[String]) -> bool {
                     args.as_slice(),
                     ["ask" | "search" | "repos" | "status", ..]
                         | ["sessions", "list", ..]
+                        | ["build", "list" | "report", ..]
                         | [
                             "notary",
                             "status" | "log" | "plan" | "next" | "wave" | "commands",

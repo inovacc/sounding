@@ -36,6 +36,13 @@ It needs Sounding's plugin in Claude Code (`sounding plugin install --host claud
 plugin arrived asks the notary only after `/reload-plugins` is typed in it, and `status` says so. The rules are in
 [the notary's design](docs/designs/2026-12-31-notary.md).
 
+### Compile turns
+
+`sounding build run --session <name> --target <repository/task> -- <command>` reads the memory, waits for a turn, runs
+the command and gives the turn back. `sounding build list` says who holds a turn and who waits. It is the same queue as
+`quilate build`: [the note of what came in](docs/absorption/2026-12-31-quilate-turns.md).
+
+
 ### Sounding in front of `gh`
 
 `sounding shims install gh`, in an administrator's terminal, renames GitHub's `gh.exe` to `orig-gh.exe` and puts a copy

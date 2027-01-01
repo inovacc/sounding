@@ -1,5 +1,5 @@
 # Sounding: lista de lo que falta
-<!-- rev:016 (RFC 3339) 2027-01-01T00:40:00Z -->
+<!-- rev:017 (RFC 3339) 2027-01-01T01:20:00Z -->
 
 Dónde está el trabajo (2026-12-31): las 81 líneas sin empezar se compararon con el código de `main` (`9153f4f`): 2 estaban hechas (C-28 y C-36), 10 solo esperan una ejecución o una medida (C-29, C-30, C-32 a C-35, C-37 a C-39 y C-105) y las demás faltan enteras o en parte. el notario de sesiones (C-155) está instalado (PR #185, #186 y #191) y gobierna dos sesiones, `legein` y `sounding`. Las demás sesiones de la máquina tienen el aviso y entregan su plan (cinco ya lo hicieron); encenderlo en todas es del operador (`sounding notary on --all` y `/reload-plugins` en cada pestaña). `sounding doctor` (C-17) está instalado. Los comandos de Organizar, las lecturas de un repositorio y `worktrees remove` tienen su nombre nuevo (C-50, PR #188, #190, #192 y #193). Una ola solo de documentos se entrega al notario sin prueba de compilación (PR #193). El shim de `gh` está en el `sounding` instalado y no está puesto (C-128). Después: los avisos de opciones que no hacen nada (filas R-1 a R-11 de la lista de nombres).
 
@@ -137,6 +137,12 @@ Esta lista cita los registros ([`BUGS.md`](BUGS.md), [`BACKLOG.md`](BACKLOG.md))
 - [ ] **C-91 · `BACKLOG B-83`** (agent) `repo info`, y no entregar a un repositorio archivado — done-signal: rechazado antes de subir
 - [ ] **C-92 · `BACKLOG B-42`** (agent) Mover las carpetas ignoradas de una copia — done-signal: dos movidas y el conflicto la conserva
 - [ ] **C-93 · `BACKLOG B-19`** (agent) Llevar las escrituras de git a `inovacc-shared/github` (varias entregas) — done-signal: `crates/project` llama a la biblioteca
+
+## Trabajo futuro: Quilate dentro de Sounding
+
+- [~] **C-157 · `BACKLOG B-105`** (agent) Los turnos de compilación, dentro de Sounding — done-signal: con el programa instalado, `sounding build list` da la misma cola que `quilate build list` y una tarea real corre con `sounding build run` y queda en el historial — since 2027-01-01T01:04:00Z: escrito (PR #197, en borrador) y parado por orden del operador el 2026-12-31; falta repetir `task check`, traer a `turns` el PR #119 de Quilate antes de instalar (dos programas con reglas de orden distintas pueden esperarse uno al otro) y decidir si se parte de las versiones de su `Cargo.lock`
+- [ ] **C-158 · `BACKLOG B-105`** (agent) Quilate usa la misma biblioteca — done-signal: el Quilate instalado da un turno real y su repositorio ya no tiene los archivos que pasaron
+- [ ] **C-159 · `BACKLOG B-105`** (agent) Verificar un repositorio desde Sounding — done-signal: `sounding verify` sobre un repositorio real da lo mismo que `quilate verify`
 
 ## Trabajo futuro: índice, ventana y Lumi
 
