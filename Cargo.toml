@@ -18,8 +18,9 @@ organize = { path = "crates/organize" }
 project = { path = "crates/project" }
 synergy = { path = "crates/synergy" }
 aihost = { path = "crates/aihost" }
-# git primitives (objects-only reads, object copy, reftable read and ref creation): the inovacc-shared/github crate, main (integ/sounding merged at 03253b4, 2026-11-13; path dep, local checkout)
-github = { path = "../../inovacc-shared/github" }
+# git primitives (objects-only reads, object copy, reftable read and ref creation) and the walk of a disk:
+# github.com/inovacc-shared/github, submodule at shared/github (pinned commit; update it deliberately).
+github = { path = "shared/github" }
 cli = { path = "crates/cli" }
 complexity = { path = "shared/complexity/complexity" }
 anyhow = "1"

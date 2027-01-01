@@ -1434,6 +1434,33 @@ fn plan_progress_printer() -> impl FnMut(organize::PlanProgress) {
     }
 }
 
+/// The progress of a map on stderr (BUG-224): which folder is being read, at once and then at most once a second.
+fn map_progress_printer() -> impl FnMut(git::SurveyStep<'_>) {
+    let start = std::time::Instant::now();
+    let mut last: Option<std::time::Instant> = None;
+    move |step| {
+        if last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
+            last = Some(std::time::Instant::now());
+            eprintln!("{}", map_progress_line(&step, start.elapsed()));
+        }
+    }
+}
+
+fn map_progress_line(step: &git::SurveyStep<'_>, elapsed: std::time::Duration) -> String {
+    format!(
+        "mapa: {} de {} · {} · {} archivos, {} · {} s",
+        step.number,
+        step.total,
+        step.entry
+            .file_name()
+            .unwrap_or(step.entry.as_os_str())
+            .to_string_lossy(),
+        step.files,
+        human_bytes(step.bytes),
+        elapsed.as_secs()
+    )
+}
+
 /// The plan of everything indexed, or of what is under `under`, saying its progress on stderr.
 fn plan_saying_progress(
     idx: &Index,
@@ -3302,7 +3329,7 @@ fn execute(cli: Cli) -> Result<()> {
                 all,
                 json,
             } => {
-                let s = git::survey(&folder)
+                let s = git::survey_with(&folder, map_progress_printer())
                     .with_context(|| format!("listing {}", folder.display()))?;
                 let Some(dest) = dest else {
                     if json {
@@ -3870,6 +3897,22 @@ mod tests {
     use git2::{Repository, Signature, Time};
 
     use super::*;
+
+    #[test]
+    fn the_map_says_which_folder_it_reads_how_far_it_is_and_for_how_long() {
+        // BUG-224: the map of a whole disk said nothing for more than 14 minutes
+        let step = git::SurveyStep {
+            entry: std::path::Path::new("disk/platform"),
+            number: 3,
+            total: 24,
+            files: 1200,
+            bytes: 3 * 1024 * 1024,
+        };
+        assert_eq!(
+            map_progress_line(&step, std::time::Duration::from_millis(12_900)),
+            "mapa: 3 de 24 · platform · 1200 archivos, 3.0 MB · 12 s"
+        );
+    }
 
     #[test]
     fn shard_takes_i_of_n_from_zero() {

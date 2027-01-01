@@ -16,3 +16,6 @@
 [submodule "shared/peers"]
 	path = shared/peers
 	url = https://github.com/inovacc-shared/peers.git
+[submodule "shared/github"]
+	path = shared/github
+	url = https://github.com/inovacc-shared/github.git

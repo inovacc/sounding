@@ -13,7 +13,7 @@ Release assets and automatic updater downloads are public.
    updater summary and release body; describe user-visible changes, not files or commits.
 4. Commit the version files and notes to `main`, then push tag `vX.Y.Z` to `inovacc/sounding`. The tag starts
    `.github/workflows/release.yml` on GitHub's Windows runner; the workflow builds and publishes the release.
-5. The workflow checks out Sounding's private submodules and the pinned `inovacc-shared/github` path dependency,
+5. The workflow checks out Sounding's private submodules (`shared/github` among them),
    builds the UI and NSIS packages with the console program inside (`crates/app/installer/`), observes the built
    executable's startup, and scans both executables and `ui/dist`
    for client terms if `LEAK_TERMS` is configured in Sounding. It then creates a portable ZIP, a signed NSIS setup

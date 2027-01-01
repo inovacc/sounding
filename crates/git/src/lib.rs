@@ -122,8 +122,8 @@ pub fn canonical_root(path: &Path) -> Result<PathBuf, GitError> {
 // The walk of a disk lives in the shared `github` crate (`github::disk`, 2026-11-14: one place for the logic): which
 // folders are repositories, which are skipped, and what a folder holds besides its repositories.
 pub use github::disk::{
-    Entry as SurveyEntry, Kind as SurveyKind, SKIPPED_DIRS, Survey, is_bare_repository,
-    is_git_entry, is_skipped, survey,
+    Entry as SurveyEntry, Kind as SurveyKind, SKIPPED_DIRS, Step as SurveyStep, Survey,
+    is_bare_repository, is_git_entry, is_skipped, survey, survey_with,
 };
 
 /// Classifies a folder whose repository could not be read, from its `.git` itself, so it is recorded with a state
